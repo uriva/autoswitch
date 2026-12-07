@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Deque, Dict, List, Optional, Set, Tuple
 
@@ -29,6 +29,7 @@ from .keycodes import (
     ALT_KEYS,
     CTRL_KEYS,
     DIGIT_KEYS,
+    KEY_1,
     KEY_A,
     KEY_APOSTROPHE,
     KEY_BACKSLASH,
@@ -139,6 +140,12 @@ _SINGLE_KEY_HOTKEY_CODE = {
 }
 
 
+def _is_layout_invariant_punct_trigger(trigger: KeyStroke) -> bool:
+    """Return True for sentence-ending word-trigger punctuation ('?' and '!') that produces
+    the exact same character under both US and Hebrew layouts."""
+    return bool(trigger.shift) and trigger.code in (KEY_SLASH, KEY_1)
+
+
 @dataclass
 class CompletedWord:
     keys: List[KeyStroke]
@@ -147,6 +154,21 @@ class CompletedWord:
     text: str
     timestamp: float
     back_correctable: bool = True
+    extra_triggers: List[KeyStroke] = field(default_factory=list)
+
+    def all_triggers(self) -> List[KeyStroke]:
+        if self.trigger is None:
+            return []
+        if not self.extra_triggers:
+            return [self.trigger]
+        return [self.trigger, *self.extra_triggers]
+
+    def can_back_correct_trigger(self) -> bool:
+        if self.trigger is None:
+            return False
+        if self.trigger.code == KEY_SPACE:
+            return True
+        return _is_layout_invariant_punct_trigger(self.trigger) and bool(self.extra_triggers)
 
 
 @dataclass
@@ -274,6 +296,7 @@ class AutoSwitchDaemon:
         self._pending_typo_undo: Optional[Tuple[str, str, float, int, bool]] = None
         self._recent_typo_fixes: Deque[Tuple[str, str, float]] = deque(maxlen=15)
         self._cursor_edited_at: float = 0.0
+        self._words_since_cursor_edit: int = 0
         self._recent_switches: Deque[dict] = deque(maxlen=15)
         self._switch_count = 0
         self._started_at = time.time()
@@ -372,6 +395,10 @@ class AutoSwitchDaemon:
             )
         self._pending_typo_undo = None
 
+    def _mark_cursor_edit(self, ts: Optional[float] = None) -> None:
+        self._cursor_edited_at = time.monotonic() if ts is None else ts
+        self._words_since_cursor_edit = 0
+
     def _is_typo_blocked_by_user(self, layout: str, from_text: str, now: float) -> bool:
         key = _typo_suppression_key(layout, from_text)
         if key in self._suppressed_typos:
@@ -381,7 +408,11 @@ class AutoSwitchDaemon:
             if (now - t_ts) <= _TYPO_UNDO_WINDOW_S and key == (t_lay, t_norm):
                 self._suppress_typo(t_lay, t_norm, "retyped")
                 return True
-        if self._cursor_edited_at > 0.0 and (now - self._cursor_edited_at) <= _TYPO_EDIT_RETYPE_WINDOW_S:
+        if (
+            self._cursor_edited_at > 0.0
+            and self._words_since_cursor_edit <= 1
+            and (now - self._cursor_edited_at) <= _TYPO_EDIT_RETYPE_WINDOW_S
+        ):
             for r_lay, r_norm, r_ts in reversed(self._recent_typo_fixes):
                 if (now - r_ts) > _TYPO_RECENT_WINDOW_S:
                     break
@@ -662,12 +693,12 @@ class AutoSwitchDaemon:
         ref_time = now
         total_chars = 0
         for prev_word in reversed(prior_chain):
-            word_chars = len(prev_word.keys) + 1
+            trig_len = len(prev_word.all_triggers())
+            word_chars = len(prev_word.keys) + trig_len
             if (
                 prev_word.back_correctable
                 and prev_word.layout == from_layout
-                and prev_word.trigger is not None
-                and prev_word.trigger.code == KEY_SPACE
+                and prev_word.can_back_correct_trigger()
                 and (ref_time - prev_word.timestamp) <= 6.0
                 and (total_chars + word_chars) <= 45
             ):
@@ -720,8 +751,8 @@ class AutoSwitchDaemon:
         for pw, bc_keys in prefix_words:
             replay_keys.extend(bc_keys)
             delete_count += len(pw.keys)
-            if pw.trigger is not None:
-                replay_keys.append(pw.trigger)
+            for tks in pw.all_triggers():
+                replay_keys.append(tks)
                 delete_count += 1
             from_parts.append(pw.text)
             to_parts.append(render_keystrokes(bc_keys, decision.to_layout))
@@ -828,18 +859,29 @@ class AutoSwitchDaemon:
             return False
 
         is_prefix = self.detector.is_known_prefix(keys, current_layout)
+        is_common_prefix = self.detector.is_common_prefix(keys, current_layout) if is_prefix else False
 
         gnome_sources = self.layout_mgr.get_sources()
         available = [l for l in gnome_sources if l in self.config.layouts]
         prior_chain = list(self._word_chain)
         context_words = self._count_context_words(prior_chain, current_layout, available, now_ts)
 
-        # 1) Wrong-layout word sitting at end of input (e.g. 'cuer' -> 'בוקר', 'גקנוע' -> 'debug')
-        #    Never rewrite a prefix of a real word in the current language while the user may be thinking.
-        if not self._word_mid_switched and not is_prefix:
+        # 1) Wrong-layout word sitting at end of input (e.g. 'cuer' -> 'בוקר', 'גקנוע' -> 'debug',
+        #    or rare-prefix-only high-frequency target like 'euk' -> 'קול' / 'yuc' -> 'טוב' whose
+        #    only English continuations are obscure words like 'eukaryotic' / 'yucca').
+        #    Never rewrite a prefix of a common word in the current language while the user may be thinking.
+        if not self._word_mid_switched and (not is_prefix or not is_common_prefix):
             decision = self.detector.detect(
                 keys, current_layout, available, context_words=context_words
             )
+            if decision is not None and is_prefix:
+                cur_sc = self.detector.score_candidate(rendered, current_layout)
+                if not (
+                    cur_sc.zipf == 0.0
+                    and cur_sc.lm_score <= -3.50
+                    and decision.to_zipf >= 4.8
+                ):
+                    decision = None
             if decision is not None:
                 prefix_words = self._collect_back_correct_prefixes(
                     prior_chain, decision.from_layout, decision.to_layout, now_ts
@@ -851,8 +893,8 @@ class AutoSwitchDaemon:
                 for pw, bc_keys in prefix_words:
                     replay_keys.extend(bc_keys)
                     delete_count += len(pw.keys)
-                    if pw.trigger is not None:
-                        replay_keys.append(pw.trigger)
+                    for tks in pw.all_triggers():
+                        replay_keys.append(tks)
                         delete_count += 1
                     from_parts.append(pw.text)
                     to_parts.append(render_keystrokes(bc_keys, decision.to_layout))
@@ -1490,6 +1532,7 @@ class AutoSwitchDaemon:
         text: str,
         trailing: Optional[List[KeyStroke]] = None,
     ) -> None:
+        self._words_since_cursor_edit += 1
         self._extra_space_at = 0.0
         if not self._has_letter(text):
             self._single_space_at = 0.0
@@ -1627,26 +1670,49 @@ class AutoSwitchDaemon:
                 and trigger.code == KEY_SPACE
                 and not trigger.shift
                 and self.enabled
-                and self.config.minor_typo_correction
                 and not self.monitor.is_capslock_on()
             ):
-                if self._post_punct_at > 0.0 and (now - self._post_punct_at) <= 10.0:
-                    self._post_punct_at = 0.0
-                    self._single_space_at = now
-                    self._extra_space_at = 0.0
-                    self._last_completed = None
-                    self._word_chain.clear()
-                    self._last_auto = None
-                    return
                 if (
-                    self._single_space_at > 0.0
-                    and (now - self._single_space_at) <= 10.0
-                    and self._extra_space_at == 0.0
+                    self._word_chain
+                    and self._word_chain[-1].back_correctable
+                    and self._word_chain[-1].trigger is not None
+                    and _is_layout_invariant_punct_trigger(self._word_chain[-1].trigger)
+                    and not self._word_chain[-1].extra_triggers
+                    and (now - self._word_chain[-1].timestamp) <= 6.0
                 ):
-                    self._single_space_at = 0.0
-                    self._extra_space_at = now
+                    self._word_chain[-1].extra_triggers.append(KeyStroke(KEY_SPACE, False))
+                    self._word_chain[-1].timestamp = now
+                    if (
+                        self.config.minor_typo_correction
+                        and self._post_punct_at > 0.0
+                        and (now - self._post_punct_at) <= 10.0
+                    ):
+                        self._post_punct_at = 0.0
+                        self._single_space_at = now
+                        self._extra_space_at = 0.0
+                    else:
+                        self._reset_space_tracking()
+                    self._last_completed = None
                     self._last_auto = None
                     return
+                if self.config.minor_typo_correction:
+                    if self._post_punct_at > 0.0 and (now - self._post_punct_at) <= 10.0:
+                        self._post_punct_at = 0.0
+                        self._single_space_at = now
+                        self._extra_space_at = 0.0
+                        self._last_completed = None
+                        self._word_chain.clear()
+                        self._last_auto = None
+                        return
+                    if (
+                        self._single_space_at > 0.0
+                        and (now - self._single_space_at) <= 10.0
+                        and self._extra_space_at == 0.0
+                    ):
+                        self._single_space_at = 0.0
+                        self._extra_space_at = now
+                        self._last_auto = None
+                        return
             self._reset_space_tracking()
             self._last_completed = None
             self._word_chain.clear()
@@ -1669,7 +1735,9 @@ class AutoSwitchDaemon:
             layout=current_layout,
             text=rendered,
             timestamp=now,
-            back_correctable=(trigger.code == KEY_SPACE),
+            back_correctable=(
+                trigger.code == KEY_SPACE or _is_layout_invariant_punct_trigger(trigger)
+            ),
         )
         self._last_completed = completed
         self._last_auto = None
@@ -2014,12 +2082,12 @@ class AutoSwitchDaemon:
         ref_time = seq_prefix_words[0].timestamp if seq_prefix_words else now
         total_prefix_chars = sum(len(pw.keys) + 1 for pw in seq_prefix_words)
         for prev_word in reversed(remaining_prior):
-            word_chars = len(prev_word.keys) + 1
+            trig_len = len(prev_word.all_triggers())
+            word_chars = len(prev_word.keys) + trig_len
             if (
                 prev_word.back_correctable
                 and prev_word.layout == decision.from_layout
-                and prev_word.trigger is not None
-                and prev_word.trigger.code == KEY_SPACE
+                and prev_word.can_back_correct_trigger()
                 and (ref_time - prev_word.timestamp) <= 6.0
                 and (total_prefix_chars + word_chars) <= 45
             ):
@@ -2047,9 +2115,9 @@ class AutoSwitchDaemon:
             replace_keys.extend(bc_keys)
             restore_keys.extend(pw.keys)
             delete_count += len(pw.keys)
-            if pw.trigger is not None:
-                replace_keys.append(pw.trigger)
-                restore_keys.append(pw.trigger)
+            for tks in pw.all_triggers():
+                replace_keys.append(tks)
+                restore_keys.append(tks)
                 delete_count += 1
             from_parts.append(pw.text)
             to_parts.append(render_keystrokes(bc_keys, decision.to_layout))
@@ -2495,7 +2563,7 @@ class AutoSwitchDaemon:
         # Mouse button press clears buffer (pointer devices are never grabbed)
         if code in MOUSE_BUTTONS:
             if val == 1:
-                self._cursor_edited_at = time.monotonic()
+                self._mark_cursor_edit()
                 self._clear_buffer(clear_history=True)
             return
 
@@ -2623,7 +2691,7 @@ class AutoSwitchDaemon:
                 if code == KEY_BACKSPACE:
                     self._poison_bs_count += 2
                     self._last_bs_time = time.monotonic()
-                    self._cursor_edited_at = self._last_bs_time
+                    self._mark_cursor_edit(self._last_bs_time)
             self._forward(code, 0)
             if self._last_unshifted_sym is not None and self._last_unshifted_sym[0] == code:
                 self._last_unshifted_sym = None
@@ -2657,7 +2725,7 @@ class AutoSwitchDaemon:
                     and not (self._held_mods & ALT_KEYS)
                 )
             ):
-                self._cursor_edited_at = time.monotonic()
+                self._mark_cursor_edit()
             if val == 1 and self._pending_typo_undo is not None:
                 t_lay, t_norm, t_ts, _, t_bs_active = self._pending_typo_undo
                 if (time.monotonic() - t_ts) <= _TYPO_UNDO_WINDOW_S and t_bs_active:
@@ -2711,7 +2779,7 @@ class AutoSwitchDaemon:
         # Navigation / control keys: forward and clear buffer
         if code in RESET_KEYS:
             if code in _CURSOR_EDIT_KEYS:
-                self._cursor_edited_at = time.monotonic()
+                self._mark_cursor_edit()
             self._forward(code, val)
             self._clear_buffer(clear_history=True)
             return
@@ -2764,7 +2832,7 @@ class AutoSwitchDaemon:
                 self._poison_saw_char = False
                 self._poison_bs_count += 2
                 self._last_bs_time = time.monotonic()
-                self._cursor_edited_at = self._last_bs_time
+                self._mark_cursor_edit(self._last_bs_time)
                 return
             if self._word_buf:
                 self._word_buf.pop()
@@ -2772,17 +2840,24 @@ class AutoSwitchDaemon:
                 if not self._word_buf:
                     self._word_mid_switched = False
             elif self._word_chain:
-                prev = self._word_chain.pop()
-                last_space = -1
-                for idx, ks in enumerate(prev.keys):
-                    if ks.code == KEY_SPACE:
-                        last_space = idx
-                self._word_buf = list(prev.keys[last_space + 1 :])
-                self._bs_popped_count += 1
-                self._word_mid_switched = False
-                self._buf_poisoned = False
-                self._poison_bs_count = 0
-                self._poison_saw_char = False
+                if self._word_chain[-1].extra_triggers:
+                    self._word_chain[-1].extra_triggers.pop()
+                    self._bs_popped_count += 1
+                    self._buf_poisoned = False
+                    self._poison_bs_count = 0
+                    self._poison_saw_char = False
+                else:
+                    prev = self._word_chain.pop()
+                    last_space = -1
+                    for idx, ks in enumerate(prev.keys):
+                        if ks.code == KEY_SPACE:
+                            last_space = idx
+                    self._word_buf = list(prev.keys[last_space + 1 :])
+                    self._bs_popped_count += 1
+                    self._word_mid_switched = False
+                    self._buf_poisoned = False
+                    self._poison_bs_count = 0
+                    self._poison_saw_char = False
             else:
                 if val == 2:
                     self._bs_popped_count = 0
@@ -2791,7 +2866,7 @@ class AutoSwitchDaemon:
                 self._poison_bs_count += 2 if val == 2 else 1
                 self._last_bs_time = time.monotonic()
                 if self._poison_bs_count >= 2:
-                    self._cursor_edited_at = self._last_bs_time
+                    self._mark_cursor_edit(self._last_bs_time)
             return
 
         # Printable character: forward and record in buffer (with live mid-word switch in pass-through)

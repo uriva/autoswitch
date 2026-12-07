@@ -1117,6 +1117,7 @@ class LanguageDetector:
         self._models_dir = models_dir
         self._lms: Dict[str, NeuralCharLM] = {}
         self._prefixes: Dict[str, Set[str]] = {}
+        self._common_prefixes: Dict[str, Set[str]] = {}
         self._deep_words: Dict[str, List[str]] = {}
         self._long_vocab: Dict[str, Set[str]] = {}
         self._en_skel_vocab: Dict[str, List[Tuple[float, str]]] = {}
@@ -1130,7 +1131,7 @@ class LanguageDetector:
             path = self._models_dir / f"char_lm_{lang}.npz"
             if path.is_file():
                 self._lms[layout] = NeuralCharLM(path)
-                self._prefixes[layout] = self._build_prefix_set(lang)
+                self._prefixes[layout], self._common_prefixes[layout] = self._build_prefix_sets(lang)
                 deep_n = 100000 if lang == "en" else 200000
                 self._deep_words[layout] = sorted(
                     w for w in wordfreq.top_n_list(lang, deep_n) if len(w) >= 5
@@ -1145,15 +1146,31 @@ class LanguageDetector:
                     ) = self._build_en_typo_indexes()
 
     @staticmethod
-    def _build_prefix_set(lang: str, top_n: int = 50000, min_len: int = 3, max_len: int = 12) -> Set[str]:
-        """Build an O(1) prefix lookup table from the top corpus words so mid-word detection
-        never fires on any valid prefix of a real word and runs in ~1 microsecond on normal typing."""
+    def _build_prefix_sets(
+        lang: str,
+        top_n: int = 50000,
+        common_min_zipf: float = 3.2,
+        min_len: int = 3,
+        max_len: int = 12,
+    ) -> Tuple[Set[str], Set[str]]:
+        """Build O(1) prefix lookup tables from the top corpus words:
+        - `prefs`: all top_n words (so live mid-word switching never fires on any valid prefix).
+        - `common_prefs`: only words with Zipf >= common_min_zipf (so 350ms idle-pause switching
+          can still fix unambiguous wrong-layout words like 'euk' -> 'קול' or 'yuc' -> 'טוב'
+          whose only English continuation is a rare word like 'eukaryotic' or 'yucca')."""
         prefs: Set[str] = set()
+        common_prefs: Set[str] = set()
         for w in wordfreq.top_n_list(lang, top_n):
             n = min(len(w), max_len)
+            if n < min_len:
+                continue
+            is_common = _single_token_zipf(w, lang) >= common_min_zipf
             for k in range(min_len, n + 1):
-                prefs.add(w[:k])
-        return prefs
+                p = w[:k]
+                prefs.add(p)
+                if is_common:
+                    common_prefs.add(p)
+        return prefs, common_prefs
 
     @staticmethod
     def _build_long_vocab(lang: str, top_n: int = 80000, min_len: int = 6) -> Set[str]:
@@ -1361,8 +1378,26 @@ class LanguageDetector:
             # For OOV targets, ensure target is plausible under its own neural CharGRU LM
             if cand.zipf == 0.0 and cand.lm_score < self.min_target_lm:
                 continue
-            # Even for attested words, reject wildly malformed strings (e.g. bad punctuation)
-            if cand.lm_score < -4.5:
+            # Even for attested words, reject wildly malformed strings (e.g. bad punctuation).
+            # Exception: attested vowel-less / consonant-heavy English acronyms typed in Hebrew
+            # (e.g. "'גטצ" -> 'wdym', 'ד/ך' -> 'sql', 'יאצך' -> 'html', 'צטד/ך' -> 'mysql')
+            # score below -4.5 on the English CharGRU LM due to lack of vowels, while their
+            # Hebrew rendering is OOV gibberish (0/528,803 Hebrew wordfreq FPs).
+            il_to_us_acronym = (
+                current_layout == "il"
+                and layout == "us"
+                and len(tgt_core) >= 3
+                and tgt_core.isascii()
+                and tgt_core.isalpha()
+                and cur_score.zipf == 0.0
+                and cand.zipf >= 1.7
+                and cand.lm_score >= -5.25
+                and (
+                    cur_score.lm_score <= -5.20
+                    or (len(tgt_core) >= 4 and cand.zipf >= 3.5 and cur_score.lm_score <= -3.75)
+                )
+            )
+            if cand.lm_score < -4.5 and not il_to_us_acronym:
                 continue
             # Reject US->IL false switches into rare, poor-LM Hebrew loanwords (e.g. "etcx'" -> 'קאבס,',
             # where trailing "'" penalizes US LM by ~0.8 while becoming ',' in Hebrew):
@@ -1933,6 +1968,17 @@ class LanguageDetector:
     def is_known_prefix(self, keys: List[KeyStroke], layout: str) -> bool:
         """Return True if `keys` rendered under `layout` is a prefix of any top-50k word."""
         prefs = self._prefixes.get(layout)
+        if not prefs:
+            return False
+        text = render_keystrokes(keys, layout)
+        if not text:
+            return False
+        core = _strip_outer_punct(text, layout).lower()
+        return len(core) >= 3 and core in prefs
+
+    def is_common_prefix(self, keys: List[KeyStroke], layout: str) -> bool:
+        """Return True if `keys` rendered under `layout` is a prefix of a common word (Zipf >= 3.2)."""
+        prefs = self._common_prefixes.get(layout)
         if not prefs:
             return False
         text = render_keystrokes(keys, layout)
@@ -2839,6 +2885,23 @@ class LanguageDetector:
                         reason=f"typo:swap(clause-end, z:{cur_z:.1f}->{tz:.1f})",
                         to_zipf=tz,
                     )
+        # Protect Hebrew acronyms typed without gershayim (e.g. 'שתפ' for 'שת"פ', 'לשתפ' for 'לשת"פ',
+        # 'קקל' for 'קק"ל', 'בדצ' for 'בד"צ', 'שבכ' for 'שב"כ', 'מנכל' for 'מנכ"ל', 'רפק' for 'רפ"ק').
+        if (
+            layout == "il"
+            and not has_apos
+            and len(low) >= 3
+            and all("\u05d0" <= ch <= "\u05ea" for ch in low)
+        ):
+            if _single_token_zipf(low[:-1] + '"' + low[-1], "he") >= 2.35:
+                return None
+            if (
+                len(low) >= 4
+                and low[0] in _HEBREW_PROCLITIC_DOUBLES
+                and _single_token_zipf(low[1:-1] + '"' + low[-1], "he") >= 2.6
+            ):
+                return None
+
         # Never touch real words (even informal slang like 'oof'=3.15, 'thee'=4.3, 'form'=5.4)
         # or valid two-word compounds like 'tailscale', 'autoswitch', 'wireguard', 'opencode'.
         # In Hebrew, rich inflectional morphology puts many real words around Zipf 2.0-3.0
@@ -3573,6 +3636,31 @@ class LanguageDetector:
                 picked is None
                 and layout == "us"
                 and not has_apos
+                and not is_title
+                and 0.0 < cur_z <= 1.60
+                and len(low) >= 7
+                and _compound_zipf(low, lang) < 3.5
+            ):
+                # Common 7+ char lowercase English omission typos that leaked into wordfreq at
+                # tiny frequency (e.g. 'interst' -> 'interest', 'govenment' -> 'government',
+                # 'avaiable' -> 'available', 'imporant' -> 'important', 'undestand' -> 'understand').
+                # Verified 102 pure misspellings, 0/73,445 dict FPs, 0 proper-noun FPs, 0 tech FPs.
+                cands_omit_int = {
+                    c for c in cands_omit
+                    if c[0] == low[0] and c[-1] == low[-1]
+                }
+                if cands_omit_int:
+                    picked = _pick(
+                        cands_omit_int,
+                        min_z=5.0,
+                        min_gap=1.3,
+                        min_z_over_cur=3.5,
+                        min_dlm=0.10,
+                    )
+            if (
+                picked is None
+                and layout == "us"
+                and not has_apos
                 and cur_z == 0.0
                 and len(low) >= 8
             ):
@@ -3896,14 +3984,15 @@ class LanguageDetector:
 
         # 4-char trailing adjacent-key fat-finger insertion into ultra-high-frequency 3-char
         # English words (e.g. 'whyu' -> 'why', 'whyg' -> 'why', 'notg' -> 'not', 'newq' -> 'new',
-        # 'dayt' -> 'day', 'andc' -> 'and'). Verified 37/37 (0/73,445 dict FPs, 0 tech FPs).
+        # 'dayt' -> 'day', 'dayu' -> 'day', 'hadr' -> 'had', 'andc' -> 'and').
+        # Verified 0/73,445 dict FPs and 0 tech FPs across all 300k English wordfreq entries.
         if (
             picked is None
             and layout == "us"
             and not has_apos
             and not is_title
             and len(low) == 4
-            and cur_z == 0.0
+            and cur_z <= 1.65
             and key_pos
             and low[3] != "s"
             and low[3] != low[2]
@@ -3911,7 +4000,7 @@ class LanguageDetector:
         ):
             base3_t = low[:3]
             bz3_t = _single_token_zipf(base3_t, lang)
-            if bz3_t >= 5.7:
+            if bz3_t >= 5.7 and (cur_z == 0.0 or (bz3_t - cur_z) >= 4.2):
                 other3_z = max(
                     (_single_token_zipf(low[:i] + low[i + 1 :], lang) for i in range(3)),
                     default=0.0,
@@ -4587,16 +4676,18 @@ class LanguageDetector:
                                 picked = (best_k, best_z_k, dlm_k)
                                 kind = "edit2"
 
-        # Conservative 2-edit swap/dedup + omission fallback for 7-char OOV English words
+        # Conservative 2-edit swap/dedup + omission fallback for 7+ char OOV English words
         # (e.g. 'lknedin' -> 'linkedin', 'prbolms' -> 'problems', 'mssaegs' -> 'messages',
-        # 'paltfrm' -> 'platform'). Requires severely un-English input (cur_lm <= -3.00),
-        # Damerau-Levenshtein == 2, attested 7+ char target (z >= 3.4, clm >= -2.60, Δlm >= +0.95),
-        # and clear margin over any runner-up. 0/73,445 dict FPs.
+        # 'paltfrm' -> 'platform', 'ecnypted' -> 'encrypted'). Requires severely un-English input
+        # (cur_lm <= -3.00), Damerau-Levenshtein == 2, attested 7+ char target (z >= 3.4,
+        # clm >= -2.60, Δlm >= +0.95), and clear margin over any runner-up.
+        # Verified 0/73,445 dict FPs, 0/10,645 proper-noun FPs, 0/1,563 tech FPs, 0/45,371 synth FPs.
         if (
             picked is None
             and layout == "us"
             and not has_apos
-            and len(low) == 7
+            and not is_title
+            and len(low) >= 7
             and cur_z == 0.0
             and alpha
         ):

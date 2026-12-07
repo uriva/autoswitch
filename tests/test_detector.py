@@ -1181,6 +1181,12 @@ class TestDetector(unittest.TestCase):
             ("soem", "some"),
             ("receipet", "receipt"),
             ("receipet?", "receipt?"),
+            ("interst", "interest"),
+            ("govenment", "government"),
+            ("avaiable", "available"),
+            ("ecnypted", "encrypted"),
+            ("dayu", "day"),
+            ("hadr", "had"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1328,6 +1334,7 @@ class TestDetector(unittest.TestCase):
             "Moer", "MOER", "Soem", "SOEM", "Receipet",
             "Isee", "iSee", "ISEE", "Ihave", "iget", "iput", "iset", "iman", "ione", "iago", "IITs",
             "sleeking", "bushiness", "crooking",
+            "Dayu", "Hadr", "Interst", "Ecnypted", "thenm", "ptla",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1365,11 +1372,27 @@ class TestDetector(unittest.TestCase):
         for safe_he_omit in (
             "אומים", "המלחה", "פילות", "להאין", "להכיס", "שהכרזתי", "ושהמטרה", "לעדין",
             "מקוממות", "מקוררות", "ייאללה", "כסף,", "סוף,", "אלף,", "א,ף",
+            "שתפ", "לשתפ", "בשתפ", "קקל", "בדצ", "שבכ", "מנכל", "רפק",
         ):
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe_he_omit, "il"), "il"),
                 f"False positive Hebrew typo fix on {safe_he_omit!r}",
             )
+
+        # Attested consonant-heavy English acronyms typed in Hebrew ("'גטצ" -> 'wdym', 'ד/ך' -> 'sql',
+        # 'יאצך' -> 'html', 'צטד/ך' -> 'mysql') switch IL->US while normal Hebrew stays untouched.
+        for acro in ("wdym", "sql", "html", "mysql"):
+            ks_ac = string_to_keystrokes(acro, "us")
+            dec_ac = self.det.detect(ks_ac, "il", ["us", "il"], context_words=0)
+            self.assertIsNotNone(dec_ac, f"Expected IL->US switch for {acro!r}")
+            self.assertEqual(dec_ac.to_text, acro)
+
+        # Common vs rare prefix helper: 'euk' (only 'eukaryotic' z=2.74) is a known prefix
+        # (protected mid-word) but NOT a common prefix (eligible on 350ms idle pause).
+        self.assertTrue(self.det.is_known_prefix(string_to_keystrokes("euk", "us"), "us"))
+        self.assertFalse(self.det.is_common_prefix(string_to_keystrokes("euk", "us"), "us"))
+        self.assertTrue(self.det.is_common_prefix(string_to_keystrokes("myt", "us"), "us"))
+        self.assertTrue(self.det.is_common_prefix(string_to_keystrokes("gua", "us"), "us"))
 
         # US->IL quality guard: English typo + trailing apostrophe ('etcx'' -> 'קאבס,') must NOT
         # false-switch to obscure poor-LM Hebrew, while real Hebrew(+comma) & elongated words still switch,

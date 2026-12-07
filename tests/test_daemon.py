@@ -2003,6 +2003,9 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("that won't be ture.", "that won't be true. "),
             ("also wtf is receipet? should isee this?", "also wtf is receipt? should i see this?"),
             ("moer issues reported", "more issues reported "),
+            ("then after interst", "then after interest "),
+            ("an end to end ecnypted free one?", "an end to end encrypted free one?"),
+            ("5 users a dayu", "5 users a day "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -2341,6 +2344,74 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertTrue(dm_co._try_idle_correction(now=dm_co._last_key_time + 0.40))
         self.assertEqual(d_co.text, "the context.")
 
+        # Report #2: back-correction across layout-invariant '?' / '!' + Space
+        # ('aung? tbh רוצה ' -> 'שומע? אני רוצה ', 'fi? kdnrh ' -> 'כן? לגמרי ', 'fi! kdnrh ' -> 'כן! לגמרי ')
+        d_q, dm_q = self._make_daemon("us")
+        evs_q = (
+            _tap_keystrokes(d_q, string_to_keystrokes("aung?", "us"), trailing_space=True)
+            + _tap_keystrokes(d_q, string_to_keystrokes("tbh", "us"), trailing_space=True)
+            + _tap_keystrokes(d_q, string_to_keystrokes("רוצה", "il"), trailing_space=True)
+        )
+        dm_q.process_events(evs_q)
+        self.assertEqual(d_q.text, "שומע? אני רוצה ")
+        self.assertEqual(d_q.layout, "il")
+
+        for punct in ("?", "!"):
+            d_fp, dm_fp = self._make_daemon("us")
+            evs_fp = (
+                _tap_keystrokes(d_fp, string_to_keystrokes("fi" + punct, "us"), trailing_space=True)
+                + _tap_keystrokes(d_fp, string_to_keystrokes("kdnrh", "us"), trailing_space=True)
+            )
+            dm_fp.process_events(evs_fp)
+            self.assertEqual(d_fp.text, f"כן{punct} לגמרי ")
+            self.assertEqual(d_fp.layout, "il")
+
+        # Backspace after 'aung? ' cleanly pops Space then '?' and restores 'aung' into word buffer
+        d_qbs, dm_qbs = self._make_daemon("us")
+        evs_qbs = _tap_keystrokes(d_qbs, string_to_keystrokes("aung?", "us"), trailing_space=True)
+        evs_qbs += [
+            d_qbs.physical_event(KEY_BACKSPACE, 1),
+            d_qbs.physical_event(KEY_BACKSPACE, 0),
+            d_qbs.physical_event(KEY_BACKSPACE, 1),
+            d_qbs.physical_event(KEY_BACKSPACE, 0),
+        ]
+        dm_qbs.process_events(evs_qbs)
+        self.assertEqual(d_qbs.text, "aung")
+        self.assertEqual(len(dm_qbs._word_buf), 4)
+
+        # Reports #3 & #4: "'גטצ" ('wdym' typed in Hebrew) switches on Space, '?', and idle pause
+        d_wd, dm_wd = self._make_daemon("il")
+        dm_wd.process_events(_tap_keystrokes(d_wd, string_to_keystrokes("wdym?", "us"), trailing_space=True))
+        self.assertEqual(d_wd.text, "wdym? ")
+        self.assertEqual(d_wd.layout, "us")
+
+        d_wdi, dm_wdi = self._make_daemon("il")
+        dm_wdi.process_events(_tap_keystrokes(d_wdi, string_to_keystrokes("wdym", "us"), trailing_space=False))
+        self.assertTrue(dm_wdi._try_idle_correction(now=dm_wdi._last_key_time + 0.40))
+        self.assertEqual(d_wdi.text, "wdym")
+        self.assertEqual(d_wdi.layout, "us")
+
+        # Report #5: Hebrew gershayim-dropped acronym 'שתפ' (שת"פ) MUST stay untouched (not 'שפת')
+        d_sh, dm_sh = self._make_daemon("il")
+        for w in ("אני", "סקרן", "איפה", "יכול", "להיות"):
+            dm_sh.process_events(_tap_keystrokes(d_sh, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm_sh.process_events(_tap_keystrokes(d_sh, string_to_keystrokes("שתפ", "il"), trailing_space=False))
+        dm_sh.process_events([d_sh.physical_event(KEY_ENTER, 1), d_sh.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d_sh.text, "אני סקרן איפה יכול להיות שתפ\n")
+
+        # Report #6: 'euk' ('קול') switches on 350ms idle pause, while typing 'eukaryotic' fast stays English
+        d_euk, dm_euk = self._make_daemon("us")
+        dm_euk.process_events(_tap_keystrokes(d_euk, string_to_keystrokes("euk", "us"), trailing_space=False))
+        self.assertEqual(d_euk.text, "euk")
+        self.assertTrue(dm_euk._try_idle_correction(now=dm_euk._last_key_time + 0.40))
+        self.assertEqual(d_euk.text, "קול")
+        self.assertEqual(d_euk.layout, "il")
+
+        d_euk2, dm_euk2 = self._make_daemon("us")
+        dm_euk2.process_events(_tap_keystrokes(d_euk2, string_to_keystrokes("eukaryotic", "us"), trailing_space=True))
+        self.assertEqual(d_euk2.text, "eukaryotic ")
+        self.assertEqual(d_euk2.layout, "us")
+
     def test_late_shift_symbol_rollover_and_safety(self) -> None:
         """Hardware-timed inverted Shift+symbol chord (e.g. pressing KEY_0 6ms before RightShift
         while KEY_0 is still held, then releasing Shift unused) fixes 'issue0' -> 'issue)' in
@@ -2520,6 +2591,20 @@ class TestDaemonPassthrough(unittest.TestCase):
         desktop3b.text = ""
         daemon3b.process_events(_tap_keystrokes(desktop3b, string_to_keystrokes("swtich", "us"), trailing_space=True))
         self.assertEqual(desktop3b.text, "swtich ")
+
+        # 3c) Report #5: clicking/editing to start a NEW sentence and typing 2+ unrelated words
+        # before accidentally making the same typo ('אינ') again must NOT falsely suppress it
+        desktop3c, daemon3c = self._make_daemon("il")
+        daemon3c.process_events(_tap_keystrokes(desktop3c, string_to_keystrokes("אינ", "il"), trailing_space=True))
+        self.assertEqual(desktop3c.text, "אני ")
+        daemon3c.process_events([
+            desktop3c.physical_event(BTN_LEFT, 1),
+            desktop3c.physical_event(BTN_LEFT, 0),
+        ])
+        desktop3c.text = ""
+        for w in ("רוצה", "לשלוח", "אינ"):
+            daemon3c.process_events(_tap_keystrokes(desktop3c, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(desktop3c.text, "רוצה לשלוח אני ")
 
         # 4) Backspacing inside the NEXT word must NOT suppress the previous fixed word
         desktop4, daemon4 = self._make_daemon("us")
