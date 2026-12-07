@@ -11,9 +11,10 @@ import glob
 import os
 import select
 import struct
+import threading
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from .keycodes import (
     ALL_UINPUT_KEYS,
@@ -211,6 +212,130 @@ class RawKeyEvent:
     is_pointer: bool
     device_name: str
     timestamp: float
+
+
+GRAB_FAILSAFE_S = 1.0
+
+
+class EventGrabGate:
+    """Thread-safe per-event grab gate for passive event-tap monitors (e.g. macOS CGEventTap).
+
+    Cleanly partitions events that were delivered to the OS from events that were swallowed
+    while a correction grab is active, eliminating pre-grab and post-ungrab races:
+
+    - `begin_grab(drain_delivered)` atomically activates swallowing under `_lock` and drains
+      any already-queued delivered events (guaranteed to be on screen).
+    - While active (and within `failsafe_s`), `on_key_down` swallows non-shortcut presses
+      (returns True) and buffers them in `_swallowed`.
+    - `on_key_up` swallows a release iff its matching press was swallowed — even if `end_grab`
+      already ran — while still notifying the daemon so `_held_keys` stays accurate.
+    - `on_modifier` never swallows OS modifier state, but records modifier changes in order
+      while grabbed so replayed keys preserve exact Shift/shortcut state.
+    - `end_grab()` atomically disables swallowing under `_lock` and returns the exact list of
+      swallowed events; keys typed after `end_grab()` or after `failsafe_s` never leak into it.
+    """
+
+    def __init__(self, failsafe_s: float = GRAB_FAILSAFE_S) -> None:
+        self._failsafe_s = float(failsafe_s)
+        self._lock = threading.Lock()
+        self._grab_started: Optional[float] = None
+        self._swallowed: List[RawKeyEvent] = []
+        self._swallowed_down: Set[int] = set()
+        self._shortcut_down: Set[int] = set()
+
+    def _active(self, now: float) -> bool:
+        started = self._grab_started
+        return started is not None and (now - started) < self._failsafe_s
+
+    def begin_grab(
+        self,
+        drain_delivered: Callable[[], List[RawKeyEvent]],
+        now: Optional[float] = None,
+    ) -> List[RawKeyEvent]:
+        with self._lock:
+            self._grab_started = time.monotonic() if now is None else now
+            self._swallowed.clear()
+            return drain_delivered()
+
+    def drain_swallowed(self) -> List[RawKeyEvent]:
+        """Atomically drain events swallowed so far while keeping the grab active."""
+        with self._lock:
+            if not self._swallowed:
+                return []
+            out = self._swallowed
+            self._swallowed = []
+            return out
+
+    def end_grab(self) -> List[RawKeyEvent]:
+        with self._lock:
+            self._grab_started = None
+            out = self._swallowed
+            self._swallowed = []
+            return out
+
+    def on_key_down(
+        self,
+        hw_code: int,
+        ev: RawKeyEvent,
+        is_shortcut: bool,
+        now: float,
+        enqueue_delivered: Callable[[RawKeyEvent], None],
+    ) -> bool:
+        with self._lock:
+            if self._active(now):
+                if is_shortcut:
+                    self._swallowed_down.discard(hw_code)
+                    self._shortcut_down.add(hw_code)
+                    return False
+                self._shortcut_down.discard(hw_code)
+                self._swallowed_down.add(hw_code)
+                self._swallowed.append(ev)
+                return True
+            self._swallowed_down.discard(hw_code)
+            self._shortcut_down.discard(hw_code)
+            enqueue_delivered(ev)
+            return False
+
+    def on_key_up(
+        self,
+        hw_code: int,
+        ev: RawKeyEvent,
+        now: float,
+        enqueue_delivered: Callable[[RawKeyEvent], None],
+    ) -> bool:
+        with self._lock:
+            if hw_code in self._shortcut_down:
+                self._shortcut_down.discard(hw_code)
+                return False
+            was_swallowed = hw_code in self._swallowed_down
+            if was_swallowed:
+                self._swallowed_down.discard(hw_code)
+            if self._active(now):
+                self._swallowed.append(ev)
+                return was_swallowed
+            enqueue_delivered(ev)
+            return was_swallowed
+
+    def on_modifier(
+        self,
+        ev: RawKeyEvent,
+        now: float,
+        enqueue_delivered: Callable[[RawKeyEvent], None],
+    ) -> bool:
+        with self._lock:
+            if self._active(now):
+                self._swallowed.append(ev)
+            else:
+                enqueue_delivered(ev)
+            return False
+
+    def on_passthrough_event(
+        self,
+        ev: RawKeyEvent,
+        enqueue_delivered: Callable[[RawKeyEvent], None],
+    ) -> None:
+        with self._lock:
+            enqueue_delivered(ev)
 
 
 class EvdevMonitor:

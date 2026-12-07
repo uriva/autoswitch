@@ -21,7 +21,7 @@ import threading
 import time
 from typing import Callable, Dict, List, Optional, Tuple
 
-from .input_io import InputDevice, RawKeyEvent
+from .input_io import EventGrabGate, InputDevice, RawKeyEvent
 from .keycodes import (
     BTN_LEFT,
     BTN_MIDDLE,
@@ -174,6 +174,9 @@ if sys.platform == "darwin":
     kCGEventFlagMaskControl = 1 << 18
     kCGEventFlagMaskAlternate = 1 << 19
     kCGEventFlagMaskCommand = 1 << 20
+    SHORTCUT_FLAGS = (
+        kCGEventFlagMaskControl | kCGEventFlagMaskAlternate | kCGEventFlagMaskCommand
+    )
     kCFStringEncodingUTF8 = 0x08000100
 
     # CoreFoundation helpers
@@ -373,6 +376,9 @@ if sys.platform == "darwin":
     class MacInputMonitor:
         """macOS CGEventTap global keyboard & mouse listener (Accessibility only)."""
 
+        supports_grab = True
+        can_grab_while_keys_held = True
+
         def __init__(self) -> None:
             self._queue: "queue.Queue[RawKeyEvent]" = queue.Queue()
             self._wake_r, self._wake_w = os.pipe()
@@ -382,6 +388,7 @@ if sys.platform == "darwin":
             self._tap_failed = False
             self.permission_errors: List[str] = []
             self._ready = threading.Event()
+            self._gate = EventGrabGate()
 
             # Check Accessibility upfront so we never silently run with dropped events
             should_prompt = not bool(os.environ.get("CI"))
@@ -449,7 +456,10 @@ if sys.platform == "darwin":
                         kCGEventRightMouseDown: BTN_RIGHT,
                         kCGEventOtherMouseDown: BTN_MIDDLE,
                     }[etype]
-                    self._enqueue(RawKeyEvent(btn, 1, True, "MacMouse", now))
+                    self._gate.on_passthrough_event(
+                        RawKeyEvent(btn, 1, True, "MacMouse", now),
+                        self._enqueue,
+                    )
                     return event
 
                 mac_code = int(_cg.CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode))
@@ -457,15 +467,33 @@ if sys.platform == "darwin":
                 if ev_code is None:
                     return event
                 if etype == kCGEventKeyDown:
-                    self._enqueue(RawKeyEvent(ev_code, 1, False, "MacKeyboard", now))
+                    is_shortcut = bool(int(_cg.CGEventGetFlags(event)) & SHORTCUT_FLAGS)
+                    if self._gate.on_key_down(
+                        mac_code,
+                        RawKeyEvent(ev_code, 1, False, "MacKeyboard", now),
+                        is_shortcut,
+                        now,
+                        self._enqueue,
+                    ):
+                        return None
                 elif etype == kCGEventKeyUp:
-                    self._enqueue(RawKeyEvent(ev_code, 0, False, "MacKeyboard", now))
+                    if self._gate.on_key_up(
+                        mac_code,
+                        RawKeyEvent(ev_code, 0, False, "MacKeyboard", now),
+                        now,
+                        self._enqueue,
+                    ):
+                        return None
                 elif etype == kCGEventFlagsChanged:
                     flag_bit = mod_mask_by_key.get(ev_code)
                     if flag_bit is not None:
                         flags = int(_cg.CGEventGetFlags(event))
                         val = 1 if (flags & flag_bit) else 0
-                        self._enqueue(RawKeyEvent(ev_code, val, False, "MacKeyboard", now))
+                        self._gate.on_modifier(
+                            RawKeyEvent(ev_code, val, False, "MacKeyboard", now),
+                            now,
+                            self._enqueue,
+                        )
                 return event
 
             cb = CGEventTapCallBack(_cb)
@@ -496,11 +524,14 @@ if sys.platform == "darwin":
         def scan(self, force: bool = False) -> None:
             pass
 
-        def grab_keyboards(self) -> None:
-            pass
+        def grab_keyboards(self) -> List[RawKeyEvent]:
+            return self._gate.begin_grab(self.read_nonblocking)
 
-        def ungrab_keyboards(self) -> None:
-            pass
+        def drain_grabbed(self) -> List[RawKeyEvent]:
+            return self._gate.drain_swallowed()
+
+        def ungrab_keyboards(self) -> List[RawKeyEvent]:
+            return self._gate.end_grab()
 
         @property
         def keyboards(self) -> List[InputDevice]:

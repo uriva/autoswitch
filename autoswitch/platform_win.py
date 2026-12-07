@@ -273,6 +273,10 @@ if sys.platform == "win32":
     class WindowsInputMonitor:
         """Low-level Win32 keyboard & mouse hook delivering RawKeyEvents."""
 
+        # grab_keyboards() is currently a no-op on Windows (keys are not swallowed).
+        supports_grab = False
+        can_grab_while_keys_held = False
+
         def __init__(self) -> None:
             self._queue: "queue.Queue[RawKeyEvent]" = queue.Queue()
             self._stop = threading.Event()

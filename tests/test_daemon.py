@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 import unittest
 from collections import deque
-from typing import Deque, List, Optional
+from typing import Callable, Deque, List, Optional, Set
 from unittest.mock import patch
 
 from autoswitch.config import Config
@@ -571,6 +571,319 @@ class TestDaemonEndToEnd(unittest.TestCase):
         ])
         self._type_word(desktop3, daemon3, "#note", "us", trailing_space=True)
         self.assertEqual(desktop3.text, "    x = 1  #note ")
+
+    def test_keys_typed_during_typo_fix_grab_are_retyped_in_order(self) -> None:
+        """Legacy EVIOCGRAB passive monitor: keys queued while grabbed during a typo fix
+        must be retyped in order after the fix, not dropped."""
+        desktop, daemon = self._make_daemon("us")
+        for ev in (
+            _tap_keystrokes(desktop, string_to_keystrokes("ok", "us"), trailing_space=True)
+            + _tap_keystrokes(desktop, string_to_keystrokes("helllo", "us"), trailing_space=False)
+        ):
+            daemon.process_events([ev])
+        w, o = string_to_keystrokes("wo", "us")
+        desktop._queued_during_grab.extend([
+            RawKeyEvent(w.code, 1, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(w.code, 0, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(o.code, 1, False, "SimKeyboard", time.monotonic()),
+            RawKeyEvent(o.code, 0, False, "SimKeyboard", time.monotonic()),
+        ])
+        daemon.process_events([
+            desktop.physical_event(KEY_SPACE, 1),
+            desktop.physical_event(KEY_SPACE, 0),
+        ])
+        self.assertEqual(desktop.text, "ok hello wo")
+
+    def test_mac_event_tap_fast_typing_held_key_and_typo_retypes_cleanly(self) -> None:
+        """Passive event-tap grab (macOS):
+        1) Fast typing 'how are you' on Hebrew layout with 'a' still physically held when Space
+           releases grabs immediately, swallows 're you', and retypes them in order -> 'how are you'.
+        2) Key pressed during grab and released AFTER ungrab: typed once, no orphan OS key-up,
+           and daemon._held_keys clears on release.
+        3) Typo fix ('ok helllo' -> 'ok hello ') holds and retypes 'Wo' with Shift preserved and
+           exact backspace count (never eating the preceding space).
+        4) Exact pre-grab / during-grab / post-ungrab boundary partitioning: zero lost or doubled chars.
+        5) Pre-grab mouse click aborts the correction cleanly without deleting text in the new window."""
+        from autoswitch.input_io import EventGrabGate
+
+        class SimulatedEventTapDesktop(SimulatedDesktop):
+            """Simulates macOS CGEventTap backed by the real EventGrabGate."""
+
+            supports_grab = True
+            can_grab_while_keys_held = True
+
+            def __init__(self, initial_layout: str = "us") -> None:
+                super().__init__(initial_layout)
+                self.gate = EventGrabGate(failsafe_s=1.0)
+                self._delivered: Deque[RawKeyEvent] = deque()
+                self.os_held_keys: Set[int] = set()
+                self.orphan_os_keyups: List[int] = []
+                self.on_before_grab: Optional[Callable[[], None]] = None
+                self.on_during_grab: Optional[Callable[[], None]] = None
+                self.on_after_ungrab: Optional[Callable[[], None]] = None
+
+            def inject_hw_event(
+                self,
+                code: int,
+                value: int,
+                is_shortcut: bool = False,
+                is_pointer: bool = False,
+            ) -> RawKeyEvent:
+                """Simulate a real hardware event arriving on the macOS CGEventTap callback."""
+                now = time.monotonic()
+                ev = RawKeyEvent(code, value, is_pointer, "MacMouse" if is_pointer else "MacKeyboard", now)
+                if is_pointer:
+                    self.gate.on_passthrough_event(ev, self._delivered.append)
+                    return ev
+                if code in (KEY_LEFTSHIFT, KEY_RIGHTSHIFT):
+                    self.shift_down = value == 1
+                    self.gate.on_modifier(ev, now, self._delivered.append)
+                    return ev
+                if code in NON_SHIFT_MODIFIERS:
+                    if code == KEY_LEFTCTRL:
+                        self.ctrl_down = value == 1
+                    self.gate.on_modifier(ev, now, self._delivered.append)
+                    return ev
+                if value == 1:
+                    swallowed = self.gate.on_key_down(code, ev, is_shortcut, now, self._delivered.append)
+                    if not swallowed:
+                        self.os_held_keys.add(code)
+                        if not is_shortcut and not self.ctrl_down:
+                            self._apply_char(code, self.shift_down)
+                else:
+                    swallowed = self.gate.on_key_up(code, ev, now, self._delivered.append)
+                    if not swallowed:
+                        if code in self.os_held_keys:
+                            self.os_held_keys.discard(code)
+                        else:
+                            self.orphan_os_keyups.append(code)
+                return ev
+
+            def _drain_delivered(self) -> List[RawKeyEvent]:
+                out = list(self._delivered)
+                self._delivered.clear()
+                return out
+
+            def grab_keyboards(self) -> List[RawKeyEvent]:
+                if self.on_before_grab is not None:
+                    cb = self.on_before_grab
+                    self.on_before_grab = None
+                    cb()
+                self.grabbed = True
+                return self.gate.begin_grab(self._drain_delivered)
+
+            def drain_grabbed(self) -> List[RawKeyEvent]:
+                return self.gate.drain_swallowed()
+
+            def ungrab_keyboards(self) -> List[RawKeyEvent]:
+                self.grabbed = False
+                swallowed = self.gate.end_grab()
+                if self.on_after_ungrab is not None:
+                    cb = self.on_after_ungrab
+                    self.on_after_ungrab = None
+                    cb()
+                return swallowed
+
+            def send_backspaces(self, count: int) -> None:
+                super().send_backspaces(count)
+                if self.on_during_grab is not None:
+                    cb = self.on_during_grab
+                    self.on_during_grab = None
+                    cb()
+
+            def read_nonblocking(self) -> List[RawKeyEvent]:
+                return self._drain_delivered()
+
+            def poll(self, extra_fds=None, timeout: float = 0.01):
+                return self._drain_delivered(), []
+
+        def make_mac_daemon(initial_layout: str):
+            d = SimulatedEventTapDesktop(initial_layout)
+            cfg = Config(pre_delete_settle_ms=0.0, switch_settle_ms=0.0, key_delay_ms=0.0)
+            self.shared_detector.ignore_words = set()
+            dm = AutoSwitchDaemon(cfg, layout_mgr=d, detector=self.shared_detector, monitor=d, vkbd=d)
+            return d, dm
+
+        # 1) Fast typing 'how are you' on Hebrew layout with 'a' still held when Space releases
+        d1, dm1 = make_mac_daemon("il")
+        for ks in string_to_keystrokes("how", "us"):
+            d1.inject_hw_event(ks.code, 1)
+            d1.inject_hw_event(ks.code, 0)
+        dm1.process_events(d1.read_nonblocking())
+        k_are_you = (
+            list(string_to_keystrokes("are", "us"))
+            + [KeyStroke(KEY_SPACE, False)]
+            + list(string_to_keystrokes("you", "us"))
+        )
+
+        def _type_rest_during_grab() -> None:
+            # Release held 'a', then type 're you' while grabbed
+            d1.inject_hw_event(k_are_you[0].code, 0)
+            for ks in k_are_you[1:]:
+                d1.inject_hw_event(ks.code, 1)
+                d1.inject_hw_event(ks.code, 0)
+
+        d1.on_during_grab = _type_rest_during_grab
+        d1.inject_hw_event(KEY_SPACE, 1)
+        d1.inject_hw_event(k_are_you[0].code, 1)  # 'a' pressed and STILL HELD when Space releases
+        d1.inject_hw_event(KEY_SPACE, 0)
+        dm1.process_events(d1.read_nonblocking())
+        dm1.process_events(d1.read_nonblocking())
+        self.assertEqual(d1.layout, "us")
+        self.assertEqual(d1.text, "how are you")
+        self.assertEqual(dm1._held_keys, set())
+        self.assertEqual(d1.orphan_os_keyups, [])
+
+        # 2) Key 'y' pressed DURING grab, still held across ungrab, released AFTER ungrab
+        d2, dm2 = make_mac_daemon("il")
+        for ks in string_to_keystrokes("hello", "us"):
+            d2.inject_hw_event(ks.code, 1)
+            d2.inject_hw_event(ks.code, 0)
+        dm2.process_events(d2.read_nonblocking())
+        k_y = string_to_keystrokes("y", "us")[0]
+        d2.on_during_grab = lambda: d2.inject_hw_event(k_y.code, 1)
+        d2.inject_hw_event(KEY_SPACE, 1)
+        d2.inject_hw_event(KEY_SPACE, 0)
+        dm2.process_events(d2.read_nonblocking())
+        self.assertEqual(d2.layout, "us")
+        self.assertEqual(d2.text, "hello y")
+        self.assertIn(k_y.code, dm2._held_keys)
+        # Release physical 'y' after ungrab: OS must NOT get orphan key-up, daemon clears _held_keys
+        d2.inject_hw_event(k_y.code, 0)
+        dm2.process_events(d2.read_nonblocking())
+        self.assertEqual(d2.orphan_os_keyups, [])
+        self.assertNotIn(k_y.code, dm2._held_keys)
+        self.assertEqual(d2.text, "hello y")
+
+        # 3) Typo fix ('ok helllo ') holds and retypes 'Wo' with Shift preserved & exact backspace count
+        d3, dm3 = make_mac_daemon("us")
+        for ks in list(string_to_keystrokes("ok", "us")) + [KeyStroke(KEY_SPACE, False)] + list(string_to_keystrokes("helllo", "us")):
+            d3.inject_hw_event(ks.code, 1)
+            d3.inject_hw_event(ks.code, 0)
+        dm3.process_events(d3.read_nonblocking())
+        k_w, k_o = string_to_keystrokes("wo", "us")
+
+        def _type_Wo_during_typo() -> None:
+            d3.inject_hw_event(KEY_LEFTSHIFT, 1)
+            d3.inject_hw_event(k_w.code, 1)
+            d3.inject_hw_event(k_w.code, 0)
+            d3.inject_hw_event(KEY_LEFTSHIFT, 0)
+            d3.inject_hw_event(k_o.code, 1)
+            d3.inject_hw_event(k_o.code, 0)
+
+        d3.on_during_grab = _type_Wo_during_typo
+        d3.inject_hw_event(KEY_SPACE, 1)
+        d3.inject_hw_event(KEY_SPACE, 0)
+        dm3.process_events(d3.read_nonblocking())
+        self.assertEqual(d3.text, "ok hello Wo")
+        self.assertEqual(d3.orphan_os_keyups, [])
+
+        # 4) Exact boundary test: 'a' arrives right BEFORE grab, 'b' DURING grab, 'd' arrives
+        # WHILE 'b' is being replayed (still grabbed!), and 'c' arrives right AFTER ungrab -> 'ok hello abdc'
+        d4, dm4 = make_mac_daemon("us")
+        for ks in list(string_to_keystrokes("ok", "us")) + [KeyStroke(KEY_SPACE, False)] + list(string_to_keystrokes("helllo", "us")):
+            d4.inject_hw_event(ks.code, 1)
+            d4.inject_hw_event(ks.code, 0)
+        dm4.process_events(d4.read_nonblocking())
+        k_a, k_b, k_d, k_c = string_to_keystrokes("abdc", "us")
+        orig_replay = d4.replay_keystrokes
+        injected_d = False
+
+        def _replay_and_inject_d(keys: List[KeyStroke]) -> None:
+            nonlocal injected_d
+            orig_replay(keys)
+            if not injected_d and len(keys) == 1 and keys[0].code == k_b.code:
+                injected_d = True
+                d4.inject_hw_event(k_d.code, 1)
+                d4.inject_hw_event(k_d.code, 0)
+
+        d4.replay_keystrokes = _replay_and_inject_d  # type: ignore[method-assign]
+        d4.on_before_grab = lambda: (d4.inject_hw_event(k_a.code, 1), d4.inject_hw_event(k_a.code, 0))
+        d4.on_during_grab = lambda: (d4.inject_hw_event(k_b.code, 1), d4.inject_hw_event(k_b.code, 0))
+        d4.on_after_ungrab = lambda: (d4.inject_hw_event(k_c.code, 1), d4.inject_hw_event(k_c.code, 0))
+        d4.inject_hw_event(KEY_SPACE, 1)
+        d4.inject_hw_event(KEY_SPACE, 0)
+        dm4.process_events(d4.read_nonblocking())
+        dm4.process_events(d4.read_nonblocking())
+        self.assertEqual(d4.text, "ok hello abdc")
+
+        # 5) Pre-grab mouse click aborts correction cleanly without deleting text
+        d5, dm5 = make_mac_daemon("us")
+        for ks in string_to_keystrokes("helllo", "us"):
+            d5.inject_hw_event(ks.code, 1)
+            d5.inject_hw_event(ks.code, 0)
+        dm5.process_events(d5.read_nonblocking())
+        d5.on_before_grab = lambda: d5.inject_hw_event(BTN_LEFT, 1, is_pointer=True)
+        d5.inject_hw_event(KEY_SPACE, 1)
+        d5.inject_hw_event(KEY_SPACE, 0)
+        dm5.process_events(d5.read_nonblocking())
+        self.assertEqual(d5.text, "helllo ")
+
+    def test_non_holding_monitor_windows_never_double_types_on_switch_or_typo(self) -> None:
+        """On a non-holding passive monitor (like Windows, where grab_keyboards is a no-op and
+        supports_grab=False), keys typed during a layout switch or typo fix already went to the
+        app and must NEVER be retyped a second time."""
+
+        class SimulatedNonHoldingDesktop(SimulatedDesktop):
+            supports_grab = False
+            can_grab_while_keys_held = False
+
+            def __init__(self, initial_layout: str = "us") -> None:
+                super().__init__(initial_layout)
+                self._delivered: Deque[RawKeyEvent] = deque()
+                self.on_during_replay: Optional[Callable[[], None]] = None
+
+            def grab_keyboards(self) -> None:
+                # Non-holding monitor: does NOT block keys from reaching the app
+                pass
+
+            def ungrab_keyboards(self) -> None:
+                pass
+
+            def type_during_fix(self, code: int) -> None:
+                # Key reaches the app immediately AND is queued in the monitor
+                self._apply_char(code, False)
+                now = time.monotonic()
+                self._delivered.append(RawKeyEvent(code, 1, False, "Win32Keyboard", now))
+                self._delivered.append(RawKeyEvent(code, 0, False, "Win32Keyboard", now))
+
+            def replay_keystrokes(self, keys: List[KeyStroke]) -> None:
+                super().replay_keystrokes(keys)
+                if self.on_during_replay is not None:
+                    cb = self.on_during_replay
+                    self.on_during_replay = None
+                    cb()
+
+            def read_nonblocking(self) -> List[RawKeyEvent]:
+                out = list(self._delivered)
+                self._delivered.clear()
+                return out
+
+            def poll(self, extra_fds=None, timeout: float = 0.01):
+                return self.read_nonblocking(), []
+
+        # 1) Typo fix: 'helllo ' + user types 'wo' right after replay -> must NOT become 'hello wowo'
+        d1 = SimulatedNonHoldingDesktop("us")
+        cfg = Config(pre_delete_settle_ms=0.0, switch_settle_ms=0.0, key_delay_ms=0.0)
+        self.shared_detector.ignore_words = set()
+        dm1 = AutoSwitchDaemon(cfg, layout_mgr=d1, detector=self.shared_detector, monitor=d1, vkbd=d1)
+        for ev in _tap_keystrokes(d1, string_to_keystrokes("helllo", "us"), trailing_space=False):
+            dm1.process_events([ev])
+        k_w, k_o = string_to_keystrokes("wo", "us")
+        d1.on_during_replay = lambda: (d1.type_during_fix(k_w.code), d1.type_during_fix(k_o.code))
+        dm1.process_events([d1.physical_event(KEY_SPACE, 1), d1.physical_event(KEY_SPACE, 0)])
+        self.assertEqual(d1.text, "hello wo")
+
+        # 2) Layout switch: 'שלום ' (typed on US) + user types 'מה' right after replay -> never double-typed
+        d2 = SimulatedNonHoldingDesktop("us")
+        dm2 = AutoSwitchDaemon(cfg, layout_mgr=d2, detector=self.shared_detector, monitor=d2, vkbd=d2)
+        for ev in _tap_keystrokes(d2, string_to_keystrokes("שלום", "il"), trailing_space=False):
+            dm2.process_events([ev])
+        k_m, k_h = string_to_keystrokes("מה", "il")
+        d2.on_during_replay = lambda: (d2.type_during_fix(k_m.code), d2.type_during_fix(k_h.code))
+        dm2.process_events([d2.physical_event(KEY_SPACE, 1), d2.physical_event(KEY_SPACE, 0)])
+        self.assertEqual(d2.layout, "il")
+        self.assertEqual(d2.text, "שלום מה")
 
 
 class SimulatedPassthroughDesktop:

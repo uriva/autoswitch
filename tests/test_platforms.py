@@ -232,5 +232,174 @@ class TestCrossPlatformMappings(unittest.TestCase):
         fake_vkbd.close.assert_called_once()
 
 
+class TestEventGrabGate(unittest.TestCase):
+    """Unit tests for the thread-safe per-event grab gate used by passive event taps (macOS)."""
+
+    def test_partitions_pre_grab_swallowed_and_post_ungrab_events(self) -> None:
+        from autoswitch.input_io import EventGrabGate, RawKeyEvent
+        from autoswitch.keycodes import KEY_A, KEY_B, KEY_C, KEY_D
+
+        delivered: list[RawKeyEvent] = []
+
+        def drain() -> list[RawKeyEvent]:
+            out = list(delivered)
+            delivered.clear()
+            return out
+
+        gate = EventGrabGate(failsafe_s=1.0)
+        ev_a = RawKeyEvent(KEY_A, 1, False, "MacKeyboard", 1.00)
+        ev_b = RawKeyEvent(KEY_B, 1, False, "MacKeyboard", 1.01)
+        ev_c = RawKeyEvent(KEY_C, 1, False, "MacKeyboard", 1.02)
+        ev_d = RawKeyEvent(KEY_D, 1, False, "MacKeyboard", 1.05)
+
+        # Before grab: delivered to OS, queued in delivered
+        self.assertFalse(gate.on_key_down(0, ev_a, False, 1.00, delivered.append))
+        self.assertEqual(delivered, [ev_a])
+
+        # begin_grab atomically returns pre-grab delivered events and empties delivered queue
+        pre_grab = gate.begin_grab(drain, now=1.005)
+        self.assertEqual(pre_grab, [ev_a])
+        self.assertEqual(delivered, [])
+
+        # During grab: swallowed (returns True), never added to delivered
+        self.assertTrue(gate.on_key_down(11, ev_b, False, 1.01, delivered.append))
+        self.assertEqual(gate.drain_swallowed(), [ev_b])
+        self.assertEqual(gate.drain_swallowed(), [])
+        # Still grabbed after drain_swallowed!
+        self.assertTrue(gate.on_key_down(8, ev_c, False, 1.02, delivered.append))
+        self.assertEqual(delivered, [])
+
+        # end_grab atomically returns remaining swallowed events
+        swallowed = gate.end_grab()
+        self.assertEqual(swallowed, [ev_c])
+
+        # After end_grab: delivered to OS again, never enters a later end_grab
+        self.assertFalse(gate.on_key_down(2, ev_d, False, 1.05, delivered.append))
+        self.assertEqual(delivered, [ev_d])
+        self.assertEqual(gate.end_grab(), [])
+
+    def test_keyup_matching_for_pre_grab_and_post_ungrab_releases(self) -> None:
+        from autoswitch.input_io import EventGrabGate, RawKeyEvent
+        from autoswitch.keycodes import KEY_A, KEY_B
+
+        delivered: list[RawKeyEvent] = []
+
+        def drain() -> list[RawKeyEvent]:
+            out = list(delivered)
+            delivered.clear()
+            return out
+
+        gate = EventGrabGate(failsafe_s=1.0)
+        ev_a_down = RawKeyEvent(KEY_A, 1, False, "MacKeyboard", 1.00)
+        ev_a_up = RawKeyEvent(KEY_A, 0, False, "MacKeyboard", 1.02)
+        ev_b_down = RawKeyEvent(KEY_B, 1, False, "MacKeyboard", 1.03)
+        ev_b_up = RawKeyEvent(KEY_B, 0, False, "MacKeyboard", 1.08)
+
+        # 'a' pressed BEFORE grab -> goes to OS
+        self.assertFalse(gate.on_key_down(0, ev_a_down, False, 1.00, delivered.append))
+        pre_grab = gate.begin_grab(drain, now=1.01)
+        self.assertEqual(pre_grab, [ev_a_down])
+
+        # 'a' released DURING grab -> NOT swallowed (OS must see release!), still recorded for daemon state
+        self.assertFalse(gate.on_key_up(0, ev_a_up, 1.02, delivered.append))
+        # 'b' pressed DURING grab -> swallowed
+        self.assertTrue(gate.on_key_down(11, ev_b_down, False, 1.03, delivered.append))
+
+        swallowed = gate.end_grab()
+        self.assertEqual(swallowed, [ev_a_up, ev_b_down])
+        self.assertEqual(delivered, [])
+
+        # 'b' released AFTER end_grab -> STILL swallowed from OS (no orphan key-up!),
+        # AND forwarded to delivered queue so daemon clears _held_keys
+        self.assertTrue(gate.on_key_up(11, ev_b_up, 1.08, delivered.append))
+        self.assertEqual(delivered, [ev_b_up])
+
+        # Subsequent normal press+release of 'b' after ungrab both pass through to OS
+        delivered.clear()
+        ev_b_down2 = RawKeyEvent(KEY_B, 1, False, "MacKeyboard", 1.10)
+        ev_b_up2 = RawKeyEvent(KEY_B, 0, False, "MacKeyboard", 1.11)
+        self.assertFalse(gate.on_key_down(11, ev_b_down2, False, 1.10, delivered.append))
+        self.assertFalse(gate.on_key_up(11, ev_b_up2, 1.11, delivered.append))
+        self.assertEqual(delivered, [ev_b_down2, ev_b_up2])
+
+        # Stale swallowed-down protection: if a key-up was dropped by the OS and a fresh
+        # non-grabbed press arrives for the same hw_code, its subsequent key-up passes through
+        delivered.clear()
+        gate.begin_grab(drain, now=2.00)
+        self.assertTrue(gate.on_key_down(11, ev_b_down, False, 2.01, delivered.append))
+        gate.end_grab()
+        self.assertFalse(gate.on_key_down(11, ev_b_down2, False, 2.50, delivered.append))
+        self.assertFalse(gate.on_key_up(11, ev_b_up2, 2.51, delivered.append))
+
+    def test_shortcuts_modifiers_and_mouse_during_grab(self) -> None:
+        from autoswitch.input_io import EventGrabGate, RawKeyEvent
+        from autoswitch.keycodes import BTN_LEFT, KEY_C, KEY_H, KEY_LEFTMETA, KEY_LEFTSHIFT
+
+        delivered: list[RawKeyEvent] = []
+
+        def drain() -> list[RawKeyEvent]:
+            out = list(delivered)
+            delivered.clear()
+            return out
+
+        gate = EventGrabGate(failsafe_s=1.0)
+        # Pre-grab mouse click is captured by begin_grab
+        ev_click = RawKeyEvent(BTN_LEFT, 1, True, "MacMouse", 0.99)
+        gate.on_passthrough_event(ev_click, delivered.append)
+        self.assertEqual(gate.begin_grab(drain, now=1.00), [ev_click])
+
+        # Shift + H during grab: Shift passes through OS but is recorded in order before H
+        ev_sh_dn = RawKeyEvent(KEY_LEFTSHIFT, 1, False, "MacKeyboard", 1.01)
+        ev_h_dn = RawKeyEvent(KEY_H, 1, False, "MacKeyboard", 1.02)
+        ev_sh_up = RawKeyEvent(KEY_LEFTSHIFT, 0, False, "MacKeyboard", 1.03)
+        self.assertFalse(gate.on_modifier(ev_sh_dn, 1.01, delivered.append))
+        self.assertTrue(gate.on_key_down(4, ev_h_dn, False, 1.02, delivered.append))
+        self.assertFalse(gate.on_modifier(ev_sh_up, 1.03, delivered.append))
+
+        # Cmd+C shortcut during grab: Cmd passes through, C passes through (never swallowed or replayed)
+        ev_cmd_dn = RawKeyEvent(KEY_LEFTMETA, 1, False, "MacKeyboard", 1.04)
+        ev_c_dn = RawKeyEvent(KEY_C, 1, False, "MacKeyboard", 1.05)
+        ev_c_up = RawKeyEvent(KEY_C, 0, False, "MacKeyboard", 1.06)
+        ev_cmd_up = RawKeyEvent(KEY_LEFTMETA, 0, False, "MacKeyboard", 1.07)
+        self.assertFalse(gate.on_modifier(ev_cmd_dn, 1.04, delivered.append))
+        self.assertFalse(gate.on_key_down(8, ev_c_dn, True, 1.05, delivered.append))
+        self.assertFalse(gate.on_key_up(8, ev_c_up, 1.06, delivered.append))
+        self.assertFalse(gate.on_modifier(ev_cmd_up, 1.07, delivered.append))
+
+        swallowed = gate.end_grab()
+        self.assertEqual(swallowed, [ev_sh_dn, ev_h_dn, ev_sh_up, ev_cmd_dn, ev_cmd_up])
+        # C never leaked into delivered queue after Cmd was released
+        self.assertEqual(delivered, [])
+
+    def test_failsafe_timeout_fails_open_without_double_typing(self) -> None:
+        from autoswitch.input_io import EventGrabGate, RawKeyEvent
+        from autoswitch.keycodes import KEY_A, KEY_B
+
+        delivered: list[RawKeyEvent] = []
+
+        def drain() -> list[RawKeyEvent]:
+            out = list(delivered)
+            delivered.clear()
+            return out
+
+        gate = EventGrabGate(failsafe_s=1.0)
+        gate.begin_grab(drain, now=10.0)
+
+        # Within failsafe: swallowed
+        ev_a_dn = RawKeyEvent(KEY_A, 1, False, "MacKeyboard", 10.1)
+        self.assertTrue(gate.on_key_down(0, ev_a_dn, False, 10.1, delivered.append))
+
+        # Past failsafe (11.5 >= 10.0 + 1.0): fails open (delivered to OS, NOT in swallowed!)
+        ev_b_dn = RawKeyEvent(KEY_B, 1, False, "MacKeyboard", 11.5)
+        ev_a_up = RawKeyEvent(KEY_A, 0, False, "MacKeyboard", 11.6)
+        self.assertFalse(gate.on_key_down(11, ev_b_dn, False, 11.5, delivered.append))
+        # 'a' was swallowed earlier, so its key-up is still swallowed from OS & forwarded to daemon
+        self.assertTrue(gate.on_key_up(0, ev_a_up, 11.6, delivered.append))
+
+        self.assertEqual(delivered, [ev_b_dn, ev_a_up])
+        # end_grab returns ONLY 'a' (the key that was actually swallowed), never 'b'!
+        self.assertEqual(gate.end_grab(), [ev_a_dn])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

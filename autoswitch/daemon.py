@@ -557,20 +557,38 @@ class AutoSwitchDaemon:
         )
         if not ok_to_proceed:
             return False, []
-        if can_grab:
-            self.monitor.grab_keyboards()
+
+        grabbed_events: List[RawKeyEvent] = []
+        trailing_keys: List[KeyStroke] = []
+        aborted = False
+        atomic_grab = False
         try:
-            total_chars = delete_count + (1 if trigger is not None else 0) + len(rollover_keys)
-            self.vkbd.send_backspaces(total_chars)
-            replay = list(new_keys)
-            if trigger is not None:
-                replay.append(trigger)
-            replay.extend(rollover_keys)
-            self.vkbd.replay_keystrokes(replay)
+            ok_grab, atomic_grab = self._begin_passive_grab(can_grab, rollover_keys)
+            if not ok_grab:
+                aborted = True
+            else:
+                total_chars = delete_count + (1 if trigger is not None else 0) + len(rollover_keys)
+                self.vkbd.send_backspaces(total_chars)
+                replay = list(new_keys)
+                if trigger is not None:
+                    replay.append(trigger)
+                replay.extend(rollover_keys)
+                self.vkbd.replay_keystrokes(replay)
+                trailing_keys = list(rollover_keys)
+                self._drain_and_retype_while_grabbed(
+                    can_grab, atomic_grab, grabbed_events, trailing_keys
+                )
         finally:
             if can_grab:
-                self.monitor.ungrab_keyboards()
-        return True, list(rollover_keys)
+                ungrabbed = self.monitor.ungrab_keyboards()
+                if ungrabbed:
+                    grabbed_events.extend(ungrabbed)
+
+        if grabbed_events:
+            self._retype_grabbed(grabbed_events, trailing_keys)
+        if aborted:
+            return False, []
+        return True, trailing_keys
 
     def _perform_mid_word_replace_passthrough(
         self,
@@ -1205,7 +1223,14 @@ class AutoSwitchDaemon:
                     if not self._consume_rollover_event(ev, rollover_keys):
                         return False, rollover_keys, False
 
-        if self._held_keys and not (self._held_keys & NON_SHIFT_MODIFIERS):
+        supports_grab = bool(getattr(self.monitor, "supports_grab", True))
+        can_grab_while_held = bool(getattr(self.monitor, "can_grab_while_keys_held", False))
+
+        if (
+            self._held_keys
+            and not can_grab_while_held
+            and not (self._held_keys & NON_SHIFT_MODIFIERS)
+        ):
             deadline = time.monotonic() + 0.045
             while self._held_keys and time.monotonic() < deadline:
                 events, _ = self.monitor.poll(timeout=0.004)
@@ -1229,7 +1254,93 @@ class AutoSwitchDaemon:
         if self._held_shift or self._held_mods:
             return False, rollover_keys, False
 
-        return True, rollover_keys, not bool(self._held_keys)
+        can_grab = supports_grab and (not bool(self._held_keys) or can_grab_while_held)
+        return True, rollover_keys, can_grab
+
+    def _begin_passive_grab(
+        self,
+        can_grab: bool,
+        rollover_keys: List[KeyStroke],
+    ) -> Tuple[bool, bool]:
+        """Activate a passive-mode grab and fold any atomically returned pre-grab events
+        (already on screen) into `rollover_keys`. Returns `(ok_to_proceed, atomic_grab)`.
+
+        Legacy monitors whose `grab_keyboards()` returns `None` were already drained right
+        before grabbing in `_collect_rollover_and_settle`; reading again after grabbing would
+        misclassify newly grabbed (not-on-screen) events as rollover and send extra Backspaces.
+        """
+        if not can_grab:
+            return True, False
+        pre_grab = self.monitor.grab_keyboards()
+        if pre_grab is None:
+            return True, False
+        for ev in pre_grab:
+            if not self._consume_rollover_event(ev, rollover_keys):
+                return False, True
+        if self._held_shift or self._held_mods:
+            return False, True
+        return True, True
+
+    def _drain_and_retype_while_grabbed(
+        self,
+        can_grab: bool,
+        atomic_grab: bool,
+        grabbed_events: List[RawKeyEvent],
+        trailing_keys: List[KeyStroke],
+    ) -> None:
+        """Retype buffered grabbed events while the grab is STILL active so newly typed keys
+        cannot overtake the replayed ones right after `ungrab_keyboards()`."""
+        if not can_grab:
+            return
+        drain_fn = getattr(self.monitor, "drain_grabbed", None) if atomic_grab else self.monitor.read_nonblocking
+        for _ in range(8):
+            if drain_fn is not None:
+                while True:
+                    evs = drain_fn()
+                    if not evs:
+                        break
+                    grabbed_events.extend(evs)
+            if not grabbed_events:
+                break
+            batch = list(grabbed_events)
+            grabbed_events.clear()
+            self._retype_grabbed(batch, trailing_keys)
+
+    def _retype_grabbed(
+        self,
+        grabbed_events: List[RawKeyEvent],
+        trailing_keys: List[KeyStroke],
+    ) -> None:
+        """Re-type keys swallowed while a passive-mode grab was active, in order, and fold
+        them into `trailing_keys` while keeping held-key/modifier state synchronized."""
+        if not grabbed_events or self.vkbd is None:
+            return
+        grab_shift: Set[int] = set(self._held_shift)
+        grab_mods: Set[int] = set(self._held_mods)
+        for ev in grabbed_events:
+            self._update_key_state(ev)
+            if ev.code in SHIFT_KEYS:
+                if ev.value == 1:
+                    grab_shift.add(ev.code)
+                elif ev.value == 0:
+                    grab_shift.discard(ev.code)
+                continue
+            if ev.code in NON_SHIFT_MODIFIERS:
+                if ev.value == 1:
+                    grab_mods.add(ev.code)
+                    trailing_keys.clear()
+                elif ev.value == 0:
+                    grab_mods.discard(ev.code)
+                continue
+            if ev.value == 1 and not grab_mods:
+                ks = KeyStroke(ev.code, bool(grab_shift))
+                self.vkbd.replay_keystrokes([ks])
+                if ev.code in PRINTABLE_KEYS and not is_universal_trigger(ev.code, ks.shift):
+                    trailing_keys.append(ks)
+                elif ev.code == KEY_SPACE or ev.code in RESET_KEYS or is_universal_trigger(ev.code, ks.shift):
+                    trailing_keys.clear()
+                elif ev.code == KEY_BACKSPACE and trailing_keys:
+                    trailing_keys.pop()
 
     def _perform_replace_passive(
         self,
@@ -1250,86 +1361,65 @@ class AutoSwitchDaemon:
             return False, []
 
         grabbed_events: List[RawKeyEvent] = []
+        atomic_grab = False
 
         def _pump_grabbed() -> None:
-            if not can_grab:
+            if not can_grab or atomic_grab:
                 return
             evs = self.monitor.read_nonblocking()
             if evs:
                 grabbed_events.extend(evs)
 
         switched = False
-        if can_grab:
-            self.monitor.grab_keyboards()
+        aborted = False
+        trailing_keys: List[KeyStroke] = []
         try:
-            _pump_grabbed()
-            if can_grab and grabbed_events:
-                pre_grab = list(grabbed_events)
-                grabbed_events.clear()
-                for ev in pre_grab:
-                    self._consume_rollover_event(ev, rollover_keys)
-
-            total_chars = (
-                (len(keys) if delete_count is None else delete_count)
-                + (1 if trigger is not None else 0)
-                + len(rollover_keys)
-            )
-            self.vkbd.send_backspaces(total_chars)
-            _pump_grabbed()
-
-            switched = self.layout_mgr.switch_to(
-                target_layout,
-                self.vkbd.send_switch_layout,
-                pump_fn=_pump_grabbed,
-                timeout_ms=self.config.switch_timeout_ms,
-                settle_ms=self.config.switch_settle_ms,
-            )
-            if not switched:
-                log.warning(
-                    "Layout switch to %s not confirmed within %.0fms; restoring text",
-                    target_layout,
-                    self.config.switch_timeout_ms,
+            ok_grab, atomic_grab = self._begin_passive_grab(can_grab, rollover_keys)
+            if not ok_grab:
+                aborted = True
+            else:
+                total_chars = (
+                    (len(keys) if delete_count is None else delete_count)
+                    + (1 if trigger is not None else 0)
+                    + len(rollover_keys)
                 )
+                self.vkbd.send_backspaces(total_chars)
+                _pump_grabbed()
 
-            _pump_grabbed()
-            replay = list(keys if (switched or restore_keys is None) else restore_keys)
-            if trigger is not None:
-                replay.append(trigger)
-            replay.extend(rollover_keys)
-            self.vkbd.replay_keystrokes(replay)
-            _pump_grabbed()
+                switched = self.layout_mgr.switch_to(
+                    target_layout,
+                    self.vkbd.send_switch_layout,
+                    pump_fn=_pump_grabbed,
+                    timeout_ms=self.config.switch_timeout_ms,
+                    settle_ms=self.config.switch_settle_ms,
+                )
+                if not switched:
+                    log.warning(
+                        "Layout switch to %s not confirmed within %.0fms; restoring text",
+                        target_layout,
+                        self.config.switch_timeout_ms,
+                    )
+
+                _pump_grabbed()
+                replay = list(keys if (switched or restore_keys is None) else restore_keys)
+                if trigger is not None:
+                    replay.append(trigger)
+                replay.extend(rollover_keys)
+                self.vkbd.replay_keystrokes(replay)
+                trailing_keys = list(rollover_keys)
+                self._drain_and_retype_while_grabbed(
+                    can_grab, atomic_grab, grabbed_events, trailing_keys
+                )
         finally:
             if can_grab:
-                self.monitor.ungrab_keyboards()
+                ungrabbed = self.monitor.ungrab_keyboards()
+                if ungrabbed:
+                    grabbed_events.extend(ungrabbed)
 
-        trailing_keys: List[KeyStroke] = list(rollover_keys)
         if grabbed_events:
-            grab_shift: Set[int] = set()
-            grab_mods: Set[int] = set()
-            for ev in grabbed_events:
-                self._update_key_state(ev)
-                if ev.code in SHIFT_KEYS:
-                    if ev.value == 1:
-                        grab_shift.add(ev.code)
-                    elif ev.value == 0:
-                        grab_shift.discard(ev.code)
-                    continue
-                if ev.code in NON_SHIFT_MODIFIERS:
-                    if ev.value == 1:
-                        grab_mods.add(ev.code)
-                    elif ev.value == 0:
-                        grab_mods.discard(ev.code)
-                    continue
-                if ev.value == 1 and not grab_mods:
-                    ks = KeyStroke(ev.code, bool(grab_shift))
-                    self.vkbd.replay_keystrokes([ks])
-                    if ev.code in PRINTABLE_KEYS and not is_universal_trigger(ev.code, ks.shift):
-                        trailing_keys.append(ks)
-                    elif ev.code == KEY_SPACE or ev.code in RESET_KEYS or is_universal_trigger(ev.code, ks.shift):
-                        trailing_keys.clear()
-                    elif ev.code == KEY_BACKSPACE and trailing_keys:
-                        trailing_keys.pop()
-
+            self._retype_grabbed(grabbed_events, trailing_keys)
+        if aborted:
+            return False, []
         return switched, trailing_keys
 
     def _is_hebrew_comma_apostrophe(
