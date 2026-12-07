@@ -240,6 +240,7 @@ class AutoSwitchDaemon:
         self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
+        self._bs_popped_count = 0
         self._poison_saw_char = False
         self._last_bs_time = 0.0
         self._last_key_time = 0.0
@@ -344,6 +345,7 @@ class AutoSwitchDaemon:
         self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
+        self._bs_popped_count = 0
         self._poison_saw_char = False
         self._just_selected_all = False
         self._last_unshifted_sym = None
@@ -1592,6 +1594,7 @@ class AutoSwitchDaemon:
         self._word_idle_corrected = False
         self._buf_poisoned = False
         self._poison_bs_count = 0
+        self._bs_popped_count = 0
         self._poison_saw_char = False
         self._just_selected_all = False
         is_enter = is_enter_key(trigger.code)
@@ -2615,6 +2618,7 @@ class AutoSwitchDaemon:
                 self._word_chain.clear()
                 self._last_completed = None
                 self._buf_poisoned = True
+                self._bs_popped_count = 0
                 self._poison_saw_char = code in PRINTABLE_KEYS
                 if code == KEY_BACKSPACE:
                     self._poison_bs_count += 2
@@ -2737,6 +2741,7 @@ class AutoSwitchDaemon:
                 # Deleting a Ctrl+A / Cmd+A selection leaves an empty field; never poison.
                 self._buf_poisoned = False
                 self._poison_bs_count = 0
+                self._bs_popped_count = 0
                 self._poison_saw_char = False
                 return
             if val == 2 and self._passthrough:
@@ -2755,6 +2760,7 @@ class AutoSwitchDaemon:
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._buf_poisoned = True
+                self._bs_popped_count = 0
                 self._poison_saw_char = False
                 self._poison_bs_count += 2
                 self._last_bs_time = time.monotonic()
@@ -2762,6 +2768,7 @@ class AutoSwitchDaemon:
                 return
             if self._word_buf:
                 self._word_buf.pop()
+                self._bs_popped_count += 1
                 if not self._word_buf:
                     self._word_mid_switched = False
             elif self._word_chain:
@@ -2771,11 +2778,14 @@ class AutoSwitchDaemon:
                     if ks.code == KEY_SPACE:
                         last_space = idx
                 self._word_buf = list(prev.keys[last_space + 1 :])
+                self._bs_popped_count += 1
                 self._word_mid_switched = False
                 self._buf_poisoned = False
                 self._poison_bs_count = 0
                 self._poison_saw_char = False
             else:
+                if val == 2:
+                    self._bs_popped_count = 0
                 self._buf_poisoned = True
                 self._poison_saw_char = False
                 self._poison_bs_count += 2 if val == 2 else 1
@@ -2797,11 +2807,13 @@ class AutoSwitchDaemon:
             if self._buf_poisoned and not self._word_buf and not self._poison_saw_char:
                 if (
                     self._poison_bs_count >= 4
+                    or (self._bs_popped_count >= 2 and self._poison_bs_count >= 1)
                     or (time.monotonic() - self._last_bs_time) >= 0.45
                 ):
                     self._buf_poisoned = False
                     self._poison_bs_count = 0
                     self._poison_saw_char = False
+            self._bs_popped_count = 0
             if self._buf_poisoned and val == 1:
                 self._poison_saw_char = True
 

@@ -433,6 +433,32 @@ class TestDaemonEndToEnd(unittest.TestCase):
         self.assertEqual(desktop4.text, "if i type ")
         self.assertEqual(desktop4.layout, "us")
 
+        # Overshooting Backspace by 1 after erasing a just-typed 2+ char word ('gu' + 3 BS,
+        # then 'gus ' + 'nz' + BS + 'avu ') must NOT poison 'gus' — it must back-correct to 'עוד משהו '
+        desktop5, daemon5 = self._make_daemon("us")
+        evs5 = _tap_keystrokes(desktop5, string_to_keystrokes("gu", "us"), trailing_space=False)
+        for _ in range(3):
+            evs5 += [desktop5.physical_event(KEY_BACKSPACE, 1), desktop5.physical_event(KEY_BACKSPACE, 0)]
+        evs5 += _tap_keystrokes(desktop5, string_to_keystrokes("gus", "us"), trailing_space=True)
+        evs5 += _tap_keystrokes(desktop5, string_to_keystrokes("nz", "us"), trailing_space=False)
+        evs5 += [desktop5.physical_event(KEY_BACKSPACE, 1), desktop5.physical_event(KEY_BACKSPACE, 0)]
+        evs5 += _tap_keystrokes(desktop5, string_to_keystrokes("avu", "us"), trailing_space=True)
+        daemon5.process_events(evs5)
+        self.assertEqual(desktop5.text, "עוד משהו ")
+        self.assertEqual(desktop5.layout, "il")
+
+        # Safety: typing only 1 char after unknown text and pressing 2 BS (deleting into unknown text)
+        # MUST still stay poisoned
+        desktop6, daemon6 = self._make_daemon("us")
+        desktop6.text = "hello"
+        evs6 = _tap_keystrokes(desktop6, string_to_keystrokes("a", "us"), trailing_space=False)
+        for _ in range(2):
+            evs6 += [desktop6.physical_event(KEY_BACKSPACE, 1), desktop6.physical_event(KEY_BACKSPACE, 0)]
+        evs6 += _tap_keystrokes(desktop6, string_to_keystrokes("akuo", "us"), trailing_space=True)
+        daemon6.process_events(evs6)
+        self.assertEqual(desktop6.text, "hellakuo ")
+        self.assertEqual(desktop6.layout, "us")
+
     def test_punctuation_triggers_exclamation_and_question(self) -> None:
         desktop, daemon = self._make_daemon("us")
         for ev in _tap_keystrokes(desktop, string_to_keystrokes("שלום", "il"), trailing_space=False):
@@ -1280,6 +1306,21 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop.text, "כן לגמרי")
         self.assertEqual(desktop.layout, "il")
         self.assertEqual(desktop.switch_calls, 1)
+
+        # Replay of captured report: 'gu' + 3 BS (1 overshoot on empty box) + 'gus ' + 'nz' + BS + 'avu '
+        # must live-switch 'navu' -> 'משהו' AND back-correct 'gus' -> 'עוד' ('עוד משהו ').
+        desktop2, daemon2 = self._make_daemon("us")
+        evs2 = _tap_keystrokes(desktop2, string_to_keystrokes("gu", "us"), trailing_space=False)
+        for _ in range(3):
+            evs2 += [desktop2.physical_event(KEY_BACKSPACE, 1), desktop2.physical_event(KEY_BACKSPACE, 0)]
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("gus", "us"), trailing_space=True)
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("nz", "us"), trailing_space=False)
+        evs2 += [desktop2.physical_event(KEY_BACKSPACE, 1), desktop2.physical_event(KEY_BACKSPACE, 0)]
+        evs2 += _tap_keystrokes(desktop2, string_to_keystrokes("avu", "us"), trailing_space=True)
+        daemon2.process_events(evs2)
+        self.assertEqual(desktop2.text, "עוד משהו ")
+        self.assertEqual(desktop2.layout, "il")
+        self.assertEqual(desktop2.switch_calls, 1)
 
     def test_hebrew_proclitic_hyphen_keeps_prefix_for_english_word(self) -> None:
         """'הדבר המוזר הוא ש-' + 'worker' (typed while still in Hebrew) + ' יכול '
