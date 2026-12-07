@@ -1960,6 +1960,8 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("correct stuff there if neded).", "correct stuff there if needed). "),
             ("claire can prpose edits,", "claire can propose edits, "),
             ("that won't be ture.", "that won't be true. "),
+            ("also wtf is receipet? should isee this?", "also wtf is receipt? should i see this?"),
+            ("moer issues reported", "more issues reported "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -2060,9 +2062,9 @@ class TestDaemonPassthrough(unittest.TestCase):
         # 'ואין צוךר במאת<Enter>' -> 'ואין צורך באמת\n', 'במאת לא ' -> 'באמת לא ',
         # while 'במאת האחוזים ' stays untouched.
         d_he, dm_he = self._make_daemon("il")
-        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב", "שאת", "תכעסבי", "זיוןני", "מוח", "בהלחה"]:
+        for w in ["זה", "גם", "מתקןם", "אני", "ראוה", "שהמצב", "שאת", "תכעסבי", "זיוןני", "מוח", "בהלחה", "בצורה", "עצמאית,ף", "ולא"]:
             dm_he.process_events(_tap_keystrokes(d_he, string_to_keystrokes(w, "il"), trailing_space=True))
-        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב שאת תכעסי זיוני מוח בהצלחה ")
+        self.assertEqual(d_he.text, "זה גם מתקן אני רואה שהמצב שאת תכעסי זיוני מוח בהצלחה בצורה עצמאית, ולא ")
         self.assertEqual(d_he.layout, "il")
 
         d_bm, dm_bm = self._make_daemon("il")

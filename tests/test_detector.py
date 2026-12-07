@@ -1177,6 +1177,10 @@ class TestDetector(unittest.TestCase):
             ("dev@hotmial.com", "dev@hotmail.com"),
             ("user@outlok.com", "user@outlook.com"),
             ("me@protonmial.com", "me@protonmail.com"),
+            ("moer", "more"),
+            ("soem", "some"),
+            ("receipet", "receipt"),
+            ("receipet?", "receipt?"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1261,6 +1265,17 @@ class TestDetector(unittest.TestCase):
             ("tobthe", "to the"),
             ("canbbe", "can be"),
             ("willbbe", "will be"),
+            ("isee", "i see"),
+            ("ihave", "i have"),
+            ("iwas", "i was"),
+            ("iwant", "i want"),
+            ("ineed", "i need"),
+            ("ithink", "i think"),
+            ("iknow", "i know"),
+            ("iwill", "i will"),
+            ("iwould", "i would"),
+            ("ishould", "i should"),
+            ("icould", "i could"),
         ]:
             res = self.det.suggest_missing_space_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected missing-space split for {typed!r} -> {expected!r}")
@@ -1310,6 +1325,9 @@ class TestDetector(unittest.TestCase):
             "pap", "tst", "bne", "iu", "yt", "prpose", "neded", "campign", "provde", "trned",
             "omments", "poposed", "erform", "defned", "deined", "Shuld", "Relly",
             "Ture", "fisable",
+            "Moer", "MOER", "Soem", "SOEM", "Receipet",
+            "Isee", "iSee", "ISEE", "Ihave", "iget", "iput", "iset", "iman", "ione", "iago", "IITs",
+            "sleeking", "bushiness", "crooking",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1336,13 +1354,17 @@ class TestDetector(unittest.TestCase):
             ("פופריל", "פרופיל"),
             ("שכאיול", "שכאילו"),
             ("פעממיים", "פעמיים"),
+            ("עצמאית,ף", "עצמאית,"),
+            ("שלום,ף", "שלום,"),
+            ("טוב.ף", "טוב."),
+            ('"עצמאית,ף', '"עצמאית,'),
         ]:
             res_he = self.det.suggest_minor_typo(string_to_keystrokes(typed_he, "il"), "il")
             self.assertIsNotNone(res_he, f"Expected Hebrew typo fix for {typed_he!r} -> {expected_he!r}")
             self.assertEqual(res_he.to_text, expected_he)
         for safe_he_omit in (
             "אומים", "המלחה", "פילות", "להאין", "להכיס", "שהכרזתי", "ושהמטרה", "לעדין",
-            "מקוממות", "מקוררות", "ייאללה",
+            "מקוממות", "מקוררות", "ייאללה", "כסף,", "סוף,", "אלף,", "א,ף",
         ):
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe_he_omit, "il"), "il"),

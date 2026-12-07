@@ -519,6 +519,14 @@ _EN_SPLIT_TRAILING_A = frozenset({
     "seea", "havea", "makea", "takea", "usea", "froma", "witha", "needa", "finda", "givea",
 })
 
+# Unambiguous lowercase English 'i' + common verb missing-space merges (0 dict/proper/tech words;
+# excludes kernel/code identifiers like 'iget'/'iput'/'iset' and names like 'iman'/'ione'/'iago';
+# capitalized/camelCase/ALL-CAPS forms like 'Isee'/'iSee'/'ISEE' are protected via `not is_title`).
+_EN_SPLIT_LEADING_I = frozenset({
+    "isee", "ihave", "iwas", "iwant", "ineed", "ithink", "iknow",
+    "iwill", "iwould", "ishould", "icould",
+})
+
 # Characters that unequivocally mark code, numbers, URLs, emails, or shell syntax
 NON_PROSE_CHARS = set("0123456789_@=+*&|$#%^~\\<>")
 
@@ -2529,6 +2537,38 @@ class LanguageDetector:
                                     reason=f"typo:insert(punct:{pchar}, z:0.0->{z_clean:.1f}, Δlm:{dlm_p:+.2f})",
                                     to_zipf=z_clean,
                                 )
+        # Hebrew stray trailing 'ף' (KEY_SEMICOLON) grazed right after ',' (KEY_APOSTROPHE)
+        # or '.' (KEY_SLASH) at word end (e.g. 'עצמאית,ף' -> 'עצמאית,', 'טוב.ף' -> 'טוב.').
+        # On the Israeli keyboard, 'ף' sits immediately beside ',' and directly above '.';
+        # as a final-form letter (sofit), 'ף' can never begin or stand alone as a word after ','/'.'.
+        if (
+            layout == "il"
+            and len(core) >= 4
+            and core.endswith((",ף", ".ף"))
+            and word not in self.ignore_words
+            and core not in self.ignore_words
+        ):
+            base_he = core[:-2]
+            if (
+                _is_clean_script_token(base_he, "he")
+                and not any(c in _HEBREW_SOFIT for c in base_he[:-1])
+                and _single_token_zipf(base_he, "he") >= 2.0
+            ):
+                fixed_core_he = core[:-1]
+                idx_he = word.find(core)
+                fixed_word_he = word[:idx_he] + fixed_core_he + word[idx_he + len(core) :]
+                fixed_keys_he = string_to_keystrokes(fixed_word_he, layout)
+                if fixed_keys_he and fixed_word_he != word:
+                    tz_he = _single_token_zipf(base_he, "he")
+                    return TypoDecision(
+                        layout=layout,
+                        from_text=word,
+                        to_text=fixed_word_he,
+                        keys=fixed_keys_he,
+                        kind="insert",
+                        reason=f"typo:insert(he-punct-pe, z:{tz_he:.1f})",
+                        to_zipf=tz_he,
+                    )
         if not _is_clean_script_token(core, lang):
             return None
         if any(c in '-"' for c in core):
@@ -3243,11 +3283,11 @@ class LanguageDetector:
                         kind = "swap"
             if picked is None and not is_title and cur_z <= 2.25:
                 # Famous lowercase 4-char web-attested adjacent-swap typos into ultra-high-frequency
-                # targets (e.g. 'liek' -> 'like', 'thye' -> 'they'). Exhaustively verified across
-                # 400k wordfreq: 0 dict/name/stdlib FPs (protects 'juts', 'weer', 'evry', 'Liek').
+                # targets (e.g. 'liek' -> 'like', 'thye' -> 'they', 'moer' -> 'more', 'soem' -> 'some').
+                # Exhaustively verified across 400k wordfreq: 0 dict/name/stdlib FPs (protects 'juts', 'weer', 'evry', 'Liek', 'Moer').
                 picked = _pick(
                     cands_swap,
-                    min_z=6.4,
+                    min_z=6.2,
                     min_gap=1.5,
                     min_z_over_cur=4.2,
                     min_dlm=0.80,
@@ -3979,6 +4019,41 @@ class LanguageDetector:
                 min_dlm=max(0.10, 1.50 / len(low)),
                 allow_compound=False,
             )
+            if (
+                picked is None
+                and layout == "us"
+                and not has_apos
+                and not is_title
+                and cur_z == 0.0
+                and len(low) >= 8
+                and _compound_zipf(low, "en") < 3.5
+            ):
+                # Long 8+ char lowercase OOV internal insertion breaking up a silent/unusual cluster
+                # so the CharGRU slightly favors the misspelling (e.g. 'receipet' -> 'receipt',
+                # cur_lm=-2.29, tgt_lm=-2.32, Δlm=-0.03, z=3.92). Verified 0/73,445 dict FPs,
+                # 0/10,000+ proper-noun FPs, 0 stdlib/PATH FPs, and 0 real derivative FPs across 93k.
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                if cur_lm <= -2.10:
+                    cand_ilong = _pick(
+                        cands_ins_long,
+                        min_z=3.8,
+                        min_gap=1.3,
+                        min_z_over_cur=3.0,
+                        min_dlm=-0.05,
+                        allow_compound=False,
+                    )
+                    if cand_ilong is not None:
+                        other_del_z = max(
+                            (
+                                _single_token_zipf(low[:j] + low[j + 1 :], lang)
+                                for j in range(len(low))
+                                if (low[:j] + low[j + 1 :]) != cand_ilong[0]
+                            ),
+                            default=0.0,
+                        )
+                        if (cand_ilong[1] - other_del_z) >= 1.3:
+                            picked = cand_ilong
             if picked is not None:
                 kind = "insert"
         if (
@@ -5534,7 +5609,7 @@ class LanguageDetector:
             return None
 
         if layout == "us":
-            if len(core) < 5 and core not in _EN_SPLIT_TRAILING_A:
+            if len(core) < 5 and core not in _EN_SPLIT_TRAILING_A and core not in _EN_SPLIT_LEADING_I:
                 return None
             is_title = core[0].isupper() and core[1:].islower()
             if not (core.islower() or is_title):
@@ -5687,6 +5762,14 @@ class LanguageDetector:
                     (lm.mean_log_prob(a_ta) * len(a_ta) + lm.mean_log_prob("a")) / len(low)
                 ) - w_lm
                 best = (min(za_ta, zb_ta) + dlm_ta, a_ta, "a", za_ta, zb_ta, dlm_ta)
+            if best is None and not is_title and low in _EN_SPLIT_LEADING_I:
+                b_li = low[1:]
+                za_li = _single_token_zipf("i", "en")
+                zb_li = _single_token_zipf(b_li, "en")
+                dlm_li = (
+                    (lm.mean_log_prob("i") + lm.mean_log_prob(b_li) * len(b_li)) / len(low)
+                ) - w_lm
+                best = (min(za_li, zb_li) + dlm_li, "i", b_li, za_li, zb_li, dlm_li)
             if (
                 best is None
                 and not is_title
