@@ -90,6 +90,8 @@ class TestCliUpdate(unittest.TestCase):
                 self.assertIn("uncommitted changes", err)
 
     def test_update_linux_restarts_service_and_syncs_deps_on_pyproject_change(self) -> None:
+        real_git = cli.shutil.which("git")
+        self.assertIsNotNone(real_git)
         with tempfile.TemporaryDirectory() as td:
             work, clone = _make_local_and_remote_repo(Path(td))
             _push_commit(
@@ -111,11 +113,18 @@ class TestCliUpdate(unittest.TestCase):
                 systemctl_calls.append(list(cmd))
                 return 0
 
+            def fake_which(name: str):
+                if name == "git":
+                    return real_git
+                if name == "systemctl":
+                    return "/usr/bin/systemctl"
+                return None
+
             with (
                 mock.patch.object(cli, "_find_repo_dir", return_value=clone),
                 mock.patch.object(cli.sys, "platform", "linux"),
                 mock.patch.object(cli, "_sync_dependencies", return_value=True) as m_sync,
-                mock.patch.object(cli.shutil, "which", side_effect=lambda x: "/usr/bin/" + x if x in ("git", "systemctl") else None),
+                mock.patch.object(cli.shutil, "which", side_effect=fake_which),
                 mock.patch.object(cli.subprocess, "run", side_effect=fake_run),
                 mock.patch.object(cli.subprocess, "call", side_effect=fake_call),
             ):
@@ -158,11 +167,14 @@ class TestCliUpdate(unittest.TestCase):
                     m_sync.assert_not_called()
 
     def test_update_no_restart_flag_and_non_git_error(self) -> None:
+        real_git = cli.shutil.which("git")
+        self.assertIsNotNone(real_git)
         with tempfile.TemporaryDirectory() as td:
             work, clone = _make_local_and_remote_repo(Path(td))
             _push_commit(work, "hello.txt", "v2\n", "No restart test")
             with (
                 mock.patch.object(cli, "_find_repo_dir", return_value=clone),
+                mock.patch.object(cli.shutil, "which", side_effect=lambda x: real_git if x == "git" else None),
                 mock.patch.object(cli.sys, "platform", "linux"),
                 mock.patch.object(cli.subprocess, "call") as m_call,
             ):

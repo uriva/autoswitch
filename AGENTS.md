@@ -24,3 +24,8 @@ When the user says they captured/added autoswitch reports (triggered via double-
      autoswitch reports clear --up-to <max_inspected_id>
      ```
    - Commit and push changes to `origin/main` when appropriate.
+
+## CI & Deployment
+
+- **Landing page auto-deploy:** Pushing changes to `site/**` or `wrangler.jsonc` on `main` automatically deploys `autoswitch.uriv.me` via `.github/workflows/deploy.yml` (`Deploy Site`). Do not run `wrangler deploy` manually or ask the user whether to deploy.
+- **Cross-platform CI:** `.github/workflows/ci.yml` runs unit tests on **Linux, macOS, and Windows** on every push to `main` and PR. After pushing, check `gh run list` / `gh run watch` to verify CI is green across all platforms (watch out for OS-specific test assumptions like `/usr/bin/*` paths or `shutil.which` + `sys.platform` mocking on Windows).
