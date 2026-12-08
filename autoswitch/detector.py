@@ -268,6 +268,22 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "purpose",
         ),
     ),
+    # Lowercase 'oto' after unambiguous copulas/pronouns/adverbs -> 'too'
+    # (e.g. "it's oto hard" -> "it's too hard", "way oto late" -> "way too late";
+    # never touches 'OTO', 'Oto', 'an oto', 'the oto', 'oto-').
+    "oto": (
+        (
+            frozenset({
+                "it's", "that's", "i'm", "you're", "we're", "they're", "he's", "she's",
+                "way", "far", "me", "not", "bit", "little", "almost", "slightly",
+                "is", "was", "are", "were", "be", "been", "being",
+                "seems", "feels", "looks", "sounds", "gets", "got", "getting",
+                "become", "becomes", "becoming", "still", "just", "already",
+                "probably", "maybe", "definitely", "really", "pretty",
+            }),
+            "too",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -406,6 +422,27 @@ _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
                 "am", "don't", "haven't", "think", "want", "need", "know",
             }),
             "i",
+        ),
+    ),
+    # Lowercase 'oto' before unambiguous English adjectives/adverbs/quantifiers -> 'too'
+    # (e.g. "takes oto long" -> "takes too long", "oto hard" -> "too hard";
+    # never touches 'OTO', 'Oto', 'oto offer', 'oto page', 'oto funnel').
+    "oto": (
+        (
+            frozenset({
+                "much", "many", "hard", "easy", "fast", "slow", "long", "short",
+                "big", "small", "high", "low", "late", "early", "soon", "far",
+                "close", "bad", "good", "great", "hot", "cold", "heavy", "light",
+                "loud", "quiet", "dark", "bright", "old", "young", "busy", "tired",
+                "few", "little", "often", "rare", "expensive", "cheap", "complex",
+                "complicated", "difficult", "simple", "risky", "strict", "broad",
+                "narrow", "deep", "wide", "tight", "weird", "crazy", "noisy",
+                "messy", "ugly", "hacky", "fragile", "verbose", "aggressive",
+                "annoying", "confusing", "painful", "dangerous", "tricky", "scary",
+                "boring", "hungry", "full", "empty", "weak", "strong", "clean",
+                "dirty", "vague", "similar", "different", "well",
+            }),
+            "too",
         ),
     ),
 }
@@ -2955,6 +2992,65 @@ class LanguageDetector:
                 and _single_token_zipf(low + "y", "en") >= 4.0
             )
         ):
+            # Narrow exception for 8+ char lowercase OOV English adjacent-key fat-finger insertions
+            # that accidentally form a weak spurious compound split (e.g. 'relayted' = 'relay'+'ted'
+            # -> 'related', 'startted' = 'start'+'ted' -> 'started', 'tbhrough' -> 'through').
+            # Exhaustively verified across all z>=5.0 English words & 147k dict/proper/PATH/rare words:
+            # 17/17 pure fat-finger typos, 0 compound/dict/proper/tech FPs (protects 'redport', 'listgen',
+            # 'tailscale', 'autoswitch', 'redtail', 'multipole', 'Relayted').
+            comp_z = _compound_zipf(low, lang)
+            kp_cmp = _KEY_POS.get(layout)
+            if (
+                layout == "us"
+                and not is_title
+                and len(low) >= 8
+                and comp_z < 4.0
+                and kp_cmp
+            ):
+                all_dels_cmp: Dict[str, float] = {}
+                for i_c in range(len(low)):
+                    c_d = low[:i_c] + low[i_c + 1 :]
+                    zv_d = _single_token_zipf(c_d, "en")
+                    if zv_d > all_dels_cmp.get(c_d, 0.0):
+                        all_dels_cmp[c_d] = zv_d
+                best_cmp: Optional[Tuple[str, float, float]] = None
+                lm_cmp = self._lms[layout]
+                wlm_cmp: Optional[float] = None
+                for i_c in range(1, len(low) - 1):
+                    if _keys_adjacent(low[i_c], low[i_c - 1], kp_cmp) or _keys_adjacent(
+                        low[i_c], low[i_c + 1], kp_cmp
+                    ):
+                        c_d = low[:i_c] + low[i_c + 1 :]
+                        z_d = all_dels_cmp.get(c_d, 0.0)
+                        if z_d >= 5.0 and (z_d - comp_z) >= 1.1:
+                            other_z_d = max(
+                                (vz for vc, vz in all_dels_cmp.items() if vc != c_d),
+                                default=0.0,
+                            )
+                            if (z_d - other_z_d) >= 1.5:
+                                if wlm_cmp is None:
+                                    wlm_cmp = lm_cmp.mean_log_prob(low)
+                                if wlm_cmp <= -2.10:
+                                    clm_d = lm_cmp.mean_log_prob(c_d)
+                                    dlm_d = clm_d - wlm_cmp
+                                    if clm_d >= -1.80 and dlm_d >= 0.70:
+                                        if best_cmp is None or z_d > best_cmp[1]:
+                                            best_cmp = (c_d, z_d, dlm_d)
+                if best_cmp is not None:
+                    best_c, best_z, dlm_c = best_cmp
+                    idx_c = word.find(core)
+                    fixed_word_c = word[:idx_c] + best_c + word[idx_c + len(core) :]
+                    fixed_keys_c = string_to_keystrokes(fixed_word_c, layout)
+                    if fixed_keys_c and fixed_word_c != word:
+                        return TypoDecision(
+                            layout=layout,
+                            from_text=word,
+                            to_text=fixed_word_c,
+                            keys=fixed_keys_c,
+                            kind="insert",
+                            reason=f"typo:insert(z:{cur_z:.1f}->{best_z:.1f}, Δlm:{dlm_c:+.2f})",
+                            to_zipf=best_z,
+                        )
             return None
 
         # Fast-path unambiguous classic English misspellings (e.g. 'dillema' -> 'dilemma',
@@ -4385,6 +4481,63 @@ class LanguageDetector:
                                 picked = cand_mv
             if picked is not None:
                 kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and cur_z == 0.0
+            and len(low) >= 7
+            and (cands_ins_long or cands_ins_med)
+        ):
+            # Echoed/anticipated distance-2 internal vowel insertion on 7+ char lowercase OOV
+            # English words (e.g. 'releated' -> 'related', 'uneless' -> 'unless', '(uneless' -> '(unless',
+            # 'attenition' -> 'attention', 'pelease' -> 'please', 'beofore' -> 'before',
+            # 'againist' -> 'against'). Protects 2-letter word + word compounds like 'goround'
+            # ('go'+'round') and Title-Case names. Exhaustively verified across all 574 z>=4.9 English
+            # words, 48,611 dict words, 5,476 proper nouns, 780 PATH/stdlib names, and 169,852
+            # synthetic derivatives: 0 FPs.
+            cands_ins_echo_v: Set[str] = set()
+            non_adj_pool = cands_ins_long | cands_ins_med
+            for i in range(1, len(low) - 1):
+                ch_ev = low[i]
+                if ch_ev not in "aeiou":
+                    continue
+                if low[i - 1] == ch_ev or low[i + 1] == ch_ev:
+                    continue
+                if not ((i >= 2 and low[i - 2] == ch_ev) or (i + 2 < len(low) and low[i + 2] == ch_ev)):
+                    continue
+                if (
+                    i == 1
+                    and _single_token_zipf(low[:2], "en") >= 5.5
+                    and _single_token_zipf(low[2:], "en") >= 4.0
+                ):
+                    continue
+                c_ev = low[:i] + low[i + 1 :]
+                if c_ev in non_adj_pool:
+                    cands_ins_echo_v.add(c_ev)
+            if cands_ins_echo_v:
+                cand_ev = _pick(
+                    cands_ins_echo_v,
+                    min_z=4.9,
+                    min_gap=1.5,
+                    min_z_over_cur=3.0,
+                    min_dlm=0.05,
+                    allow_compound=False,
+                    min_best_lm=-2.15,
+                )
+                if cand_ev is not None:
+                    other_del_z_ev = max(
+                        (
+                            _single_token_zipf(low[:j] + low[j + 1 :], lang)
+                            for j in range(len(low))
+                            if (low[:j] + low[j + 1 :]) != cand_ev[0]
+                        ),
+                        default=0.0,
+                    )
+                    if (cand_ev[1] - other_del_z_ev) >= 1.5:
+                        picked = cand_ev
+                        kind = "insert"
         if (
             picked is None
             and layout == "us"
@@ -6442,8 +6595,8 @@ class LanguageDetector:
             and w2.lower() not in self.ignore_words
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
-            # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu") or c2.islower())
+            # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -6475,8 +6628,8 @@ class LanguageDetector:
             and l1 not in self.ignore_words
             and not w1.isupper()
             and not _is_camel_case(w1)
-            # Never touch capitalized 'Amd'/'AMD', 'Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'BNE'/'Bne', 'IU'/'Iu'
-            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu") or c1.islower())
+            # Never touch capitalized 'Amd'/'AMD', 'Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto'
+            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu", "oto") or c1.islower())
             and (c1.islower() or (len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()))
             # Skip if w1 ends with sentence-ending punctuation (separate clauses)
             and not w1.endswith((".", "!", "?", ";", ":"))

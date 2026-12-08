@@ -1218,6 +1218,15 @@ class TestDetector(unittest.TestCase):
             ("exspescting", "expecting"),
             ("implsemesnt", "implement"),
             ("devseloepment", "development"),
+            ("releated", "related"),
+            ("relayted", "related"),
+            ("uneless", "unless"),
+            ("(uneless", "(unless"),
+            ("attenition", "attention"),
+            ("pelease", "please"),
+            ("beofore", "before"),
+            ("startted", "started"),
+            ("tbhrough", "through"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1394,6 +1403,8 @@ class TestDetector(unittest.TestCase):
             "dwyane", "gaertn", "lpadmin", "setleds", "poophead", "gnudate",
             "Susbcirtiopsn", "actualises", "redevelops", "Israelite", "intaglios", "lagniappe",
             "Usnderstsand", "leogged", "amaaazing", "pleeease", "sieveking",
+            "oto", "OTO", "Oto", "Releated", "Relayted", "Uneless",
+            "goround", "redport", "listgen", "redtail", "multipole",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1651,6 +1662,13 @@ class TestDetector(unittest.TestCase):
             ("se", "if", "see if", True),
             ("se", "fit.", "see fit.", True),
             ("se", "what", "see what", True),
+            ("it's", "oto", "too", False),
+            ("way", "oto", "too", False),
+            ("not", "oto", "too", False),
+            ("me", "oto", "too", False),
+            ("oto", "hard,)", "too hard,)", True),
+            ("oto", "much", "too much", True),
+            ("oto", "late.", "too late.", True),
         ]:
             res_se = self.det.suggest_context_typo(
                 string_to_keystrokes(w1_se, "us"), string_to_keystrokes(w2_se, "us"), "us"
@@ -1661,6 +1679,8 @@ class TestDetector(unittest.TestCase):
         for w1_safe, w2_safe in [
             ("SI", "this"), ("si", "units"), ("si", "es"), ("us", "this"),
             ("iphone", "SE"), ("iphone", "se"), ("you", "SE"), ("SE", "if"), ("se", "portland"),
+            ("an", "oto"), ("the", "oto"), ("it's", "OTO"), ("it's", "Oto"),
+            ("OTO", "hard"), ("Oto", "hard"), ("oto", "offer"), ("oto", "funnel"), ("it's", "oto-"),
         ]:
             self.assertIsNone(
                 self.det.suggest_context_typo(

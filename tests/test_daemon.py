@@ -2007,6 +2007,10 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("an end to end ecnypted free one?", "an end to end encrypted free one?"),
             ("5 users a dayu", "5 users a day "),
             ("it doesn't usnderstsand user is alreayd leogged in", "it doesn't understand user is already leogged in "),
+            ("meta now charges releated here", "meta now charges related here "),
+            ("meta now charges relayted here", "meta now charges related here "),
+            ("and stuff luike that (uneless it's oto hard,)", "and stuff like that (unless it's too hard,) "),
+            ("this takes oto long", "this takes too long "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
