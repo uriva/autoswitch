@@ -259,6 +259,7 @@ class AutoSwitchDaemon:
         self._key_down_ts: Dict[int, float] = {}
         self._repeat_delay_s: float = _get_compositor_repeat_delay_s()
         self._word_buf: List[KeyStroke] = []
+        self._word_mash_pairs: List[Tuple[int, int]] = []
         self._word_mid_switched = False
         self._word_idle_corrected = False
         self._buf_poisoned = False
@@ -366,6 +367,7 @@ class AutoSwitchDaemon:
 
     def _clear_buffer(self, clear_history: bool = True) -> None:
         self._word_buf.clear()
+        self._word_mash_pairs.clear()
         self._word_first_key_ts = 0.0
         self._word_mid_switched = False
         self._word_idle_corrected = False
@@ -780,6 +782,7 @@ class AutoSwitchDaemon:
             delete_count, replay_keys, decision.to_layout
         )
         self._word_buf = list(candidate_keys)
+        self._word_mash_pairs.clear()
         self._word_mid_switched = True
         self._flight_recorder.record_decision(
             "mid_word_switch",
@@ -857,6 +860,7 @@ class AutoSwitchDaemon:
             return False
 
         keys = list(self._word_buf)
+        mash_pairs = tuple(self._word_mash_pairs)
         rendered = render_keystrokes(keys, current_layout)
         if not rendered:
             return False
@@ -922,6 +926,7 @@ class AutoSwitchDaemon:
                     delete_count, replay_keys, decision.to_layout
                 )
                 self._word_buf = list(cur_replay_keys)
+                self._word_mash_pairs.clear()
                 self._word_mid_switched = True
                 self._flight_recorder.record_decision(
                     "idle_switch",
@@ -969,6 +974,7 @@ class AutoSwitchDaemon:
                 keys,
                 current_layout,
                 open_single_quote=self._open_single_quote,
+                mash_pairs=mash_pairs,
             )
         )
         delete_typo_count = len(keys)
@@ -1128,6 +1134,7 @@ class AutoSwitchDaemon:
                 self._word_buf = tail_keys
             else:
                 self._word_buf = list(typo.keys)
+            self._word_mash_pairs.clear()
             self._recent_switches.appendleft(
                 {
                     "time": time.strftime("%H:%M:%S"),
@@ -1667,10 +1674,12 @@ class AutoSwitchDaemon:
         trigger_ts: Optional[float] = None,
     ) -> None:
         keys = list(self._word_buf)
+        mash_pairs = tuple(self._word_mash_pairs)
         word_first_key_ts = self._word_first_key_ts
         poisoned = self._buf_poisoned
         prior_chain = list(self._word_chain)
         self._word_buf.clear()
+        self._word_mash_pairs.clear()
         self._word_first_key_ts = 0.0
         self._word_mid_switched = False
         self._word_idle_corrected = False
@@ -1993,6 +2002,7 @@ class AutoSwitchDaemon:
                         enter_graze_apos=enter_graze_apos,
                         question_graze_colon=question_graze_colon,
                         clause_end=is_enter,
+                        mash_pairs=mash_pairs,
                     )
                 )
                 if typo is None:
@@ -2830,6 +2840,7 @@ class AutoSwitchDaemon:
             )
             if long_hold:
                 self._word_buf.clear()
+                self._word_mash_pairs.clear()
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._last_completed = None
@@ -2973,6 +2984,7 @@ class AutoSwitchDaemon:
                 ):
                     return
                 self._word_buf.clear()
+                self._word_mash_pairs.clear()
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._buf_poisoned = True
@@ -2984,6 +2996,9 @@ class AutoSwitchDaemon:
                 return
             if self._word_buf:
                 self._word_buf.pop()
+                if self._word_mash_pairs:
+                    buf_len = len(self._word_buf)
+                    self._word_mash_pairs = [(a, b) for a, b in self._word_mash_pairs if b < buf_len]
                 self._bs_popped_count += 1
                 if not self._word_buf:
                     self._word_mid_switched = False
@@ -3002,6 +3017,7 @@ class AutoSwitchDaemon:
                         if ks.code == KEY_SPACE:
                             last_space = idx
                     self._word_buf = list(prev.keys[last_space + 1 :])
+                    self._word_mash_pairs.clear()
                     self._word_first_key_ts = prev.timestamp if self._word_buf else 0.0
                     self._bs_popped_count += 1
                     self._word_mid_switched = False
@@ -3059,6 +3075,7 @@ class AutoSwitchDaemon:
                         self._forward(code, val)
                         self._last_il_time = time.monotonic()
                         self._word_buf.clear()
+                        self._word_mash_pairs.clear()
                         self._word_mid_switched = False
                         self._word_chain.clear()
                         return
@@ -3125,6 +3142,7 @@ class AutoSwitchDaemon:
                 ):
                     return
                 self._word_buf.clear()
+                self._word_mash_pairs.clear()
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._last_completed = None
@@ -3147,6 +3165,16 @@ class AutoSwitchDaemon:
                 self._forward(code, val)
                 if not self._word_buf:
                     self._word_first_key_ts = time.monotonic()
+                    self._word_mash_pairs.clear()
+                elif (
+                    val == 1
+                    and self._word_buf[-1].code != code
+                    and self._word_buf[-1].code in self._held_keys
+                ):
+                    prev_down = self._key_down_ts.get(self._word_buf[-1].code)
+                    if prev_down is not None and 0.0 <= (ev.timestamp - prev_down) <= 0.030:
+                        idx = len(self._word_buf)
+                        self._word_mash_pairs.append((idx - 1, idx))
                 self._word_buf.append(ks)
                 self._word_idle_corrected = False
             else:

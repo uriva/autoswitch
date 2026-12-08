@@ -63,6 +63,14 @@ _US_ADJ_KEYS: Dict[str, Tuple[str, ...]] = {
     for ch in "abcdefghijklmnopqrstuvwxyz"
 }
 
+# Standard touch-typing finger columns on US QWERTY (used to recognize biomechanically
+# impossible <=30ms overlapping same-finger adjacent key mashes like 'r'+'t' in 'secrtion').
+_US_FINGER_GROUP: Dict[str, int] = {
+    ch: grp
+    for grp, chars in enumerate(("qaz", "wsx", "edc", "rtfgvb", "yuhjnm", "ik", "ol", "p"))
+    for ch in chars
+}
+
 # Single-letter prefixes heavily used in C/Unix/POSIX/code identifiers (e.g. 'fgets', 'fclose',
 # 'ftell', 'rtime', 'vcode', 'asort', 'swrite') that must not be stripped on 5-6 char words.
 _US_LEAD_INS_PROTECTED = frozenset("acdfgkmpqrsvx")
@@ -2548,6 +2556,7 @@ class LanguageDetector:
         enter_graze_apos: bool = False,
         question_graze_colon: bool = False,
         clause_end: bool = False,
+        mash_pairs: Optional[Tuple[Tuple[int, int], ...]] = None,
         _filename_stem: bool = False,
     ) -> Optional[TypoDecision]:
         """Minimal, high-precision single-char typo correction within the current layout:
@@ -4272,6 +4281,69 @@ class LanguageDetector:
                     picked = (contr_tgt, tz_c, dlm_c)
                     kind = "repeat"
                     break
+        # Physical simultaneous same-finger adjacent-key mash (e.g. 'r'+'t' pressed <=30ms apart
+        # while 'r' is still held in 'secrtion' -> 'section'): when hardware key overlap proves a
+        # single finger mashed two adjacent keys, prioritize deleting one of the mashed keys over
+        # speculative letter omission ('secretion', z=3.11) using the exact same cands_ins gates.
+        if (
+            picked is None
+            and mash_pairs
+            and layout == "us"
+            and not has_apos
+            and cur_z == 0.0
+            and len(low) >= 5
+            and cands_ins
+            and key_pos
+            and len(word) == len(keys)
+        ):
+            core_offset = word.find(core)
+            if core_offset >= 0:
+                cands_ins_mash: Set[str] = set()
+                for mi, mj in mash_pairs:
+                    if mj != mi + 1:
+                        continue
+                    ci = mi - core_offset
+                    cj = mj - core_offset
+                    if not (0 <= ci and cj < len(low)):
+                        continue
+                    a_ch, b_ch = low[ci], low[cj]
+                    if (
+                        a_ch != b_ch
+                        and _US_FINGER_GROUP.get(a_ch, -1) == _US_FINGER_GROUP.get(b_ch, -2)
+                        and _keys_adjacent(a_ch, b_ch, key_pos)
+                    ):
+                        for mk in (ci, cj):
+                            if mk == 0 or (mk == len(low) - 1 and low[mk] == "s"):
+                                continue
+                            cm = low[:mk] + low[mk + 1 :]
+                            if cm in cands_ins:
+                                cands_ins_mash.add(cm)
+                if cands_ins_mash:
+                    if len(low) >= 8:
+                        min_z_mash = 2.9
+                    elif len(low) == 7:
+                        min_z_mash = 2.95
+                    elif len(low) == 5:
+                        min_z_mash = 5.0
+                    else:
+                        min_z_mash = 3.8
+                    min_dlm_mash = 0.28 if len(low) == 7 else max(0.10, 0.90 / len(low))
+                    cand_m = _pick(
+                        cands_ins_mash,
+                        min_z=min_z_mash,
+                        min_gap=1.3,
+                        min_z_over_cur=3.0,
+                        min_dlm=min_dlm_mash,
+                        allow_compound=False,
+                    )
+                    if cand_m is not None:
+                        other_ins_z = max(
+                            (_single_token_zipf(oc, lang) for oc in cands_ins if oc != cand_m[0]),
+                            default=0.0,
+                        )
+                        if (cand_m[1] - other_ins_z) >= 1.3:
+                            picked = cand_m
+                            kind = "insert"
         if picked is None and cands_omit:
             min_z_over_omit = 2.8
             if len(low) >= 7 and cur_z == 0.0:

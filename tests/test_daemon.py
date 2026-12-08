@@ -2854,6 +2854,92 @@ class TestDaemonPassthrough(unittest.TestCase):
             daemon6.process_events(_tap_keystrokes(desktop6, string_to_keystrokes(w, "us"), trailing_space=True))
         self.assertEqual(desktop6.text, "elad: itay liad beseder ")
 
+    def test_simultaneous_same_finger_mash_typo_fix_and_safety(self) -> None:
+        """Report #1 replay: pressing same-finger adjacent keys ('r'+'t') <=30ms apart while
+        the first key is still held ('secrtion') fixes to 'section' on both idle pause and Space,
+        whereas sequential or slow (>30ms) typing preserves 'secretion' and Backspace prunes state."""
+        def _build_secrtion_events(desktop, r_t_gap_s: float, overlap: bool, trailing_space: bool):
+            evs = []
+            ts = 100.0
+            for ch in "sec":
+                ks = string_to_keystrokes(ch, "us")[0]
+                evs.append(RawKeyEvent(code=ks.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+                ts += 0.10
+            ks_r = string_to_keystrokes("r", "us")[0]
+            ks_t = string_to_keystrokes("t", "us")[0]
+            if overlap:
+                evs.append(RawKeyEvent(code=ks_r.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_t.code, value=1, timestamp=ts + r_t_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_t.code, value=0, timestamp=ts + r_t_gap_s + 0.06, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_r.code, value=0, timestamp=ts + r_t_gap_s + 0.08, is_pointer=False, device_name="sim"))
+                ts += r_t_gap_s + 0.12
+            else:
+                evs.append(RawKeyEvent(code=ks_r.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_r.code, value=0, timestamp=ts + 0.04, is_pointer=False, device_name="sim"))
+                ts += r_t_gap_s
+                evs.append(RawKeyEvent(code=ks_t.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_t.code, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+                ts += 0.10
+            for ch in "ion":
+                ks = string_to_keystrokes(ch, "us")[0]
+                evs.append(RawKeyEvent(code=ks.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+                ts += 0.10
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.04, is_pointer=False, device_name="sim"))
+            return evs
+
+        # 1) Exact Report #1 idle pause: 'rewrite this secrtion' with 6ms overlapping r+t -> 'section'
+        d1, dm1 = self._make_daemon("us")
+        evs1 = []
+        for w in ("rewrite", "this"):
+            evs1 += _tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True)
+        evs1 += _build_secrtion_events(d1, r_t_gap_s=0.006, overlap=True, trailing_space=False)
+        dm1.process_events(evs1)
+        self.assertEqual(d1.text, "rewrite this secrtion")
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 0.40))
+        self.assertEqual(d1.text, "rewrite this section")
+
+        # 2) Same 6ms overlapping r+t mash followed by Space -> 'section ' (never 'secretion ')
+        d2, dm2 = self._make_daemon("us")
+        evs2 = _tap_keystrokes(d2, string_to_keystrokes("this", "us"), trailing_space=True)
+        evs2 += _build_secrtion_events(d2, r_t_gap_s=0.006, overlap=True, trailing_space=True)
+        dm2.process_events(evs2)
+        self.assertEqual(d2.text, "this section ")
+
+        # 3) Safety: sequential non-overlapping r->t (80ms apart) preserves omission 'secretion ' on Space
+        #    and does not misfire 'section' on idle pause
+        d3, dm3 = self._make_daemon("us")
+        evs3 = _tap_keystrokes(d3, string_to_keystrokes("hormone", "us"), trailing_space=True)
+        evs3 += _build_secrtion_events(d3, r_t_gap_s=0.080, overlap=False, trailing_space=False)
+        dm3.process_events(evs3)
+        self.assertFalse(dm3._try_idle_correction(now=dm3._last_key_time + 0.40))
+        self.assertEqual(d3.text, "hormone secrtion")
+        dm3.process_events([
+            RawKeyEvent(code=KEY_SPACE, value=1, timestamp=105.0, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_SPACE, value=0, timestamp=105.04, is_pointer=False, device_name="sim"),
+        ])
+        self.assertEqual(d3.text, "hormone secretion ")
+
+        # 4) Safety: slow overlapping r->t (50ms > 30ms threshold) does NOT trigger mash insert
+        d4, dm4 = self._make_daemon("us")
+        dm4.process_events(_build_secrtion_events(d4, r_t_gap_s=0.050, overlap=True, trailing_space=True))
+        self.assertEqual(d4.text, "secretion ")
+
+        # 5) Safety: Backspace past a mashed key prunes _word_mash_pairs cleanly
+        d5, dm5 = self._make_daemon("us")
+        evs5 = _build_secrtion_events(d5, r_t_gap_s=0.006, overlap=True, trailing_space=False)[:10]
+        # Above slice covers 'sec' (6 evs) + r down, t down, t up, r up -> 'secrt' with mash (3, 4)
+        dm5.process_events(evs5)
+        self.assertEqual(dm5._word_mash_pairs, [(3, 4)])
+        dm5.process_events([
+            RawKeyEvent(code=KEY_BACKSPACE, value=1, timestamp=102.0, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_BACKSPACE, value=0, timestamp=102.04, is_pointer=False, device_name="sim"),
+        ])
+        self.assertEqual(dm5._word_mash_pairs, [])
+
     def test_linux_notifications_are_transient_and_replace_in_place(self) -> None:
         """Linux enable/disable notifications must pass transient=True and reuse replaces_id
         so GNOME Shell never accumulates stale notifications in the notification tray."""

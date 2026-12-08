@@ -2105,6 +2105,65 @@ class TestDetector(unittest.TestCase):
                 f"False positive trigram fix on {w0_rn!r} {w1_rn!r} {w2_rn!r}",
             )
 
+        # Report #1 (Dec 9): physical simultaneous same-finger adjacent-key mash
+        # ('secrtion' with r+t mashed -> 'section', '(secrtion)' -> '(section)',
+        # 'Secrtion' -> 'Section', 'internmet' -> 'internet', 'sedction' -> 'section')
+        # overrides speculative letter omission ('secretion', z=3.11) while keeping
+        # sequential omissions (no mash), different-finger/hand pairs ('firsty', 'sincre'),
+        # non-adjacent pairs, UPPER/camelCase/code tokens, real words, and OOV dict words safe.
+        for typed_m, pairs_m, exp_m in [
+            ("secrtion", ((3, 4),), "section"),
+            ("(secrtion)", ((4, 5),), "(section)"),
+            ("Secrtion", ((3, 4),), "Section"),
+            ("internmet", ((5, 6),), "internet"),
+            ("sedction", ((1, 2),), "section"),
+        ]:
+            res_m = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_m, "us"), "us", mash_pairs=pairs_m
+            )
+            self.assertIsNotNone(res_m, f"Expected mash insert fix for {typed_m!r} -> {exp_m!r}")
+            self.assertEqual(res_m.kind, "insert")
+            self.assertEqual(res_m.to_text, exp_m)
+        # Without mash_pairs, or with non-adjacent/different-finger pairs, omit stays intact
+        res_nomash = self.det.suggest_minor_typo(string_to_keystrokes("secrtion", "us"), "us")
+        self.assertIsNotNone(res_nomash)
+        self.assertEqual(res_nomash.kind, "omit")
+        self.assertEqual(res_nomash.to_text, "secretion")
+        res_nonadj = self.det.suggest_minor_typo(
+            string_to_keystrokes("secrtion", "us"), "us", mash_pairs=((1, 2),)
+        )
+        self.assertIsNotNone(res_nonadj)
+        self.assertEqual(res_nonadj.kind, "omit")
+        self.assertEqual(res_nonadj.to_text, "secretion")
+        for typed_df, pairs_df, exp_omit in [
+            ("firsty", ((4, 5),), "firstly"),
+            ("sincre", ((4, 5),), "sincere"),
+        ]:
+            res_df = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_df, "us"), "us", mash_pairs=pairs_df
+            )
+            self.assertIsNotNone(res_df)
+            self.assertEqual(res_df.kind, "omit")
+            self.assertEqual(res_df.to_text, exp_omit)
+        for safe_mash in (
+            "SECRTION",
+            "mySecrtion",
+            "secrtion_1",
+            "section",
+            "secretion",
+            "sedater",
+            "lazying",
+            "Martin",
+            "assert",
+            "strtok",
+        ):
+            ks_sm = string_to_keystrokes(safe_mash, "us")
+            all_p = tuple((i, i + 1) for i in range(len(ks_sm) - 1))
+            self.assertIsNone(
+                self.det.suggest_minor_typo(ks_sm, "us", mash_pairs=all_p),
+                f"False positive mash fix on {safe_mash!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
