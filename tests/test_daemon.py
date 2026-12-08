@@ -2030,6 +2030,17 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("a new free model better t than", "a new free model better than "),
             ("a better t-shirt design", "a better t-shirt design "),
             ("text outside 24 hour vwindow in this project", "text outside 24 hour window in this project "),
+            ("different angles like int he comcics", "different angles like in the comics "),
+            ("the other profiles this is a priavaacyt violation", "the other profiles this is a privacy violation "),
+            ("in verify, the form should only appear fater", "in verify, the form should only appear after "),
+            ("hwo much is cheapest esim", "how much is cheapest esim "),
+            ("the whole point of this project is fromally", "the whole point of this project is formally "),
+            ("project is fromally verificable", "project is formally verifiable "),
+            ("my mobile by scanning a qr i odnnt", "my mobile by scanning a qr i don't "),
+            ("i don't understand what this i s", "i don't understand what this is "),
+            ("a comcics file", "a comcics file "),
+            ("it was fromally signed", "it was fromally signed "),
+            ("this i see", "this i see "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")

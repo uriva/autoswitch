@@ -2022,6 +2022,89 @@ class TestDetector(unittest.TestCase):
                 f"False positive elongated switch on {safe_el!r}",
             )
 
+        # Reports batch (Dec 8 night, captured #3-#10):
+        # - Lookbehind: 'appear fater' -> 'after' (leading swap; the 'later' reading would
+        #   need a non-adjacent l->f substitution), 'is fromally' -> 'formally' (the
+        #   from+ally compound guard blocks the minor-typo swap), 'the comcics' ->
+        #   'comics' (echoed-'c' insertion), 'a priavaacyt' -> 'privacy' (triple deletion
+        #   with a unique attested outcome), 'i odnnt' -> "don't" (swap + echoed 'n').
+        # - Lookahead: 'hwo much' -> 'how much' (the minor-typo swap abstains because
+        #   'who' z=6.34 vs 'how' z=6.24 are within 0.1 Zipf; 'much' resolves it).
+        # - Standalone: 'verificable' -> 'verifiable' classic misspelling.
+        # - Trigrams: 'like int he' -> 'in the' (space typed one char early, rejected by
+        #   the space-shift tiers because both halves are attested) and 'this i s' ->
+        #   'is' (accidental space splitting the copula).
+        # Other prev words, Title/UPPER forms, and the correct spellings stay untouched.
+        for w1_r, w2_r, exp_r, repl_r in [
+            ("appear", "fater", "after", False),
+            ("is", "fromally", "formally", False),
+            ("the", "comcics", "comics", False),
+            ("a", "priavaacyt", "privacy", False),
+            ("i", "odnnt", "don't", False),
+            ("hwo", "much", "how much", True),
+        ]:
+            res_r = self.det.suggest_context_typo(
+                string_to_keystrokes(w1_r, "us"), string_to_keystrokes(w2_r, "us"), "us"
+            )
+            self.assertIsNotNone(res_r, f"Expected context fix for {w1_r!r} {w2_r!r}")
+            self.assertEqual(res_r[0].to_text, exp_r)
+            self.assertEqual(res_r[1], repl_r)
+        for w1_rn, w2_rn in [
+            ("will", "fater"), ("appear", "Fater"), ("appear", "FATER"), ("appear", "later"),
+            ("was", "fromally"), ("is", "Fromally"),
+            ("a", "comcics"), ("the", "Comcics"),
+            ("the", "priavaacyt"), ("a", "Priavaacyt"),
+            ("you", "odnnt"), ("i", "Odnnt"),
+            ("hwo", "many"), ("Hwo", "much"), ("who", "much"), ("how", "much"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_rn, "us"), string_to_keystrokes(w2_rn, "us"), "us"
+                ),
+                f"False positive context fix on {w1_rn!r} {w2_rn!r}",
+            )
+        for amb_r in ("fater", "fromally", "comcics", "priavaacyt", "odnnt", "hwo"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(amb_r, "us"), "us"),
+                f"Standalone {amb_r!r} must abstain in suggest_minor_typo (context decides)",
+            )
+        res_vf = self.det.suggest_minor_typo(string_to_keystrokes("verificable", "us"), "us")
+        self.assertIsNotNone(res_vf)
+        self.assertEqual(res_vf.to_text, "verifiable")
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("verifiable", "us"), "us"))
+        for w0_r, w1_r, w2_r, exp_r in [
+            ("like", "int", "he", "in the"),
+            ("looks", "int", "he", "in the"),
+            ("as", "int", "he", "in the"),
+            ("this", "i", "s", "is"),
+            ("what", "i", "s", "is"),
+            ("it", "i", "s", "is"),
+            ("there", "i", "s", "is"),
+        ]:
+            res_tr = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0_r, "us"),
+                string_to_keystrokes(w1_r, "us"),
+                string_to_keystrokes(w2_r, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_tr, f"Expected trigram fix for {w0_r!r} {w1_r!r} {w2_r!r}")
+            self.assertEqual(res_tr[0].to_text, exp_r)
+            self.assertEqual(res_tr[1], 1)
+        for w0_rn, w1_rn, w2_rn in [
+            ("like", "int", "here"), ("like", "Int", "he"), ("like", "int", "He"),
+            ("with", "int", "he"), ("like,", "int", "he"),
+            ("this", "I", "s"), ("this", "i", "see"), ("that", "i", "s."), ("when", "i", "s"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0_rn, "us"),
+                    string_to_keystrokes(w1_rn, "us"),
+                    string_to_keystrokes(w2_rn, "us"),
+                    "us",
+                ),
+                f"False positive trigram fix on {w0_rn!r} {w1_rn!r} {w2_rn!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

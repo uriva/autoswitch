@@ -197,6 +197,50 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "from",
         ),
     ),
+    # Lowercase 'fater' after 'appear' is the leading adjacent-swap typo for 'after'
+    # (e.g. "should only appear fater ..." -> "appear after ..."); the 'later' reading
+    # needs a non-adjacent l->f substitution, and 'fater' elsewhere/Title/UPPER stay untouched.
+    "fater": (
+        (
+            frozenset({"appear"}),
+            "after",
+        ),
+    ),
+    # Lowercase 'fromally' after 'is' is the internal adjacent-swap typo for 'formally'
+    # (e.g. "project is fromally ..." -> "is formally ..."). The from+ally compound
+    # guard blocks the minor-typo swap (smooth LM, Δlm only +0.36), so context decides.
+    "fromally": (
+        (
+            frozenset({"is"}),
+            "formally",
+        ),
+    ),
+    # Lowercase 'comcics' after 'the' is an echoed-'c' insertion typo for 'comics'
+    # (e.g. "different angles like in the comcics" -> "in the comics"); the extra 'c'
+    # is neither an adjacent-key graze nor a distance-2 vowel echo, so minor typo abstains.
+    "comcics": (
+        (
+            frozenset({"the"}),
+            "comics",
+        ),
+    ),
+    # Lowercase 'priavaacyt' after 'a' is a triple-deletion typo for 'privacy'
+    # (e.g. "this is a priavaacyt violation" -> "a privacy violation"): deleting the
+    # stray 'a'/'a'/'t' is the only attested English outcome (next-best deletions z=0).
+    "priavaacyt": (
+        (
+            frozenset({"a"}),
+            "privacy",
+        ),
+    ),
+    # Lowercase 'odnnt' after 'i' is the swap+echo typo for the apostrophe-less 'don't'
+    # (e.g. "scanning a qr i odnnt" -> "i don't"); 'odnnt' is OOV everywhere else.
+    "odnnt": (
+        (
+            frozenset({"i"}),
+            "don't",
+        ),
+    ),
     # Lowercase 'yu' in unambiguous English contexts -> 'you' (never touches capitalized surname 'Yu')
     "yu": (
         (
@@ -343,6 +387,12 @@ _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
     # the determiner 'any'. Capital 'I' and pronoun uses before verbs stay untouched.
     "i": (
         (frozenset({"any"}), "if"),
+    ),
+    # Lowercase 'hwo' before 'much' can only be 'how' ("hwo much is ..." -> "how much is ..."):
+    # the pronoun 'who' cannot precede 'much', and the minor-typo swap abstains because
+    # 'who' (z=6.34) and 'how' (z=6.24) are within 0.1 Zipf. Title/UPPER acronyms stay untouched.
+    "hwo": (
+        (frozenset({"much"}), "how"),
     ),
     "thnk": (
         (frozenset({"you", "god", "goodness", "him", "her", "them", "everyone"}), "thank"),
@@ -804,6 +854,7 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "trully": "truly",
     "ture": "true",
     "untill": "until",
+    "verificable": "verifiable",
     "wierd": "weird",
     "writting": "writing",
 }
@@ -7105,7 +7156,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -7154,7 +7205,7 @@ class LanguageDetector:
             and not w1.isupper()
             and not _is_camel_case(w1)
             # Never touch capitalized 'Amd'/'AMD', 'Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto'
-            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu", "oto") or c1.islower())
+            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu", "oto", "hwo") or c1.islower())
             and (c1.islower() or (len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()))
             # Skip if w1 ends with sentence-ending punctuation (separate clauses)
             and not w1.endswith((".", "!", "?", ";", ":"))
@@ -7302,6 +7353,66 @@ class LanguageDetector:
                 ),
                 1,
             )
+
+        # 4) '<like/looks/as/so> int he' -> '<...> in the' (replaces 'int he'): the space
+        #    typed one char early shifts the final 't' of 'in' onto 'the', giving the
+        #    attested-but-ungrammatical pair 'int he' (z=3.79+6.69) that the space-shift
+        #    tiers reject in isolation. Only exact lowercase 'int he' after an introducer
+        #    that can precede 'in the' fires; 'int he...' with punctuation stays untouched.
+        if (
+            l0 in ("like", "looks", "as", "so")
+            and w1 == "int"
+            and w2 == "he"
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and w0.lower() not in self.ignore_words
+            and "int" not in self.ignore_words
+            and "he" not in self.ignore_words
+        ):
+            k_in = string_to_keystrokes("in", layout)
+            k_the = string_to_keystrokes("the", layout)
+            if k_in and k_the:
+                tz_inthe = min(_single_token_zipf("in", "en"), _single_token_zipf("the", "en"))
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w1} {w2}",
+                        to_text="in the",
+                        keys=k_in + [KeyStroke(KEY_SPACE, False)] + k_the,
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:{l0}_int_he, z:{tz_inthe:.1f})",
+                        to_zipf=tz_inthe,
+                    ),
+                    1,
+                )
+
+        # 5) '<this/that/what/it/...> i s' -> '<...> is' (replaces 'i s'): an accidental
+        #    space after a lowercase 'i' splits 'is' into two single-letter tokens that
+        #    the space-merge tiers protect (both 'i' and 's' are standalone-fragment
+        #    risks). After a demonstrative/interrogative that takes 'is', lowercase
+        #    'i s' can only be the split copula; capital 'I' stays untouched.
+        if (
+            l0 in ("this", "that", "these", "those", "what", "it", "there", "here")
+            and w1 == "i"
+            and w2 == "s"
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and w0.lower() not in self.ignore_words
+            and "is" not in self.ignore_words
+        ):
+            k_is = string_to_keystrokes("is", layout)
+            if k_is:
+                tz_is = _single_token_zipf("is", "en")
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w1} {w2}",
+                        to_text="is",
+                        keys=k_is,
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:{l0}_i_s, z:{tz_is:.1f})",
+                        to_zipf=tz_is,
+                    ),
+                    1,
+                )
 
         return None
 
