@@ -1214,6 +1214,10 @@ class TestDetector(unittest.TestCase):
             ("susbcripitons", "subscriptions"),
             ("docuemntaiton", "documentation"),
             ("enviornmetn", "environment"),
+            ("usnderstsand", "understand"),
+            ("exspescting", "expecting"),
+            ("implsemesnt", "implement"),
+            ("devseloepment", "development"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1389,6 +1393,7 @@ class TestDetector(unittest.TestCase):
             "webhho", "nitzan", "ofof", "Oveffit", "Webhhook", "Webhhok", "Gtibhu", "Whwy",
             "dwyane", "gaertn", "lpadmin", "setleds", "poophead", "gnudate",
             "Susbcirtiopsn", "actualises", "redevelops", "Israelite", "intaglios", "lagniappe",
+            "Usnderstsand", "leogged", "amaaazing", "pleeease", "sieveking",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1444,6 +1449,11 @@ class TestDetector(unittest.TestCase):
             ("שלום,ף", "שלום,"),
             ("טוב.ף", "טוב."),
             ('"עצמאית,ף', '"עצמאית,'),
+            ("לגיב", "לגבי"),
+            ("לבגי", "לגבי"),
+            ("כעשיו", "עכשיו"),
+            ("אתוך", "אותך"),
+            ("כולמר", "כלומר"),
         ]:
             res_he = self.det.suggest_minor_typo(string_to_keystrokes(typed_he, "il"), "il")
             self.assertIsNotNone(res_he, f"Expected Hebrew typo fix for {typed_he!r} -> {expected_he!r}")
@@ -1452,6 +1462,7 @@ class TestDetector(unittest.TestCase):
             "אומים", "המלחה", "פילות", "להאין", "להכיס", "שהכרזתי", "ושהמטרה", "לעדין",
             "מקוממות", "מקוררות", "ייאללה", "כסף,", "סוף,", "אלף,", "א,ף",
             "שתפ", "לשתפ", "בשתפ", "קקל", "בדצ", "שבכ", "מנכל", "רפק",
+            "ואתך", "לשיראל", "יועדת", "הנאשים",
         ):
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe_he_omit, "il"), "il"),

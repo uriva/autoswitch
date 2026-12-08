@@ -2006,6 +2006,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("then after interst", "then after interest "),
             ("an end to end ecnypted free one?", "an end to end encrypted free one?"),
             ("5 users a dayu", "5 users a day "),
+            ("it doesn't usnderstsand user is alreayd leogged in", "it doesn't understand user is already leogged in "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -2398,6 +2399,14 @@ class TestDaemonPassthrough(unittest.TestCase):
         dm_sh.process_events(_tap_keystrokes(d_sh, string_to_keystrokes("שתפ", "il"), trailing_space=False))
         dm_sh.process_events([d_sh.physical_event(KEY_ENTER, 1), d_sh.physical_event(KEY_ENTER, 0)])
         self.assertEqual(d_sh.text, "אני סקרן איפה יכול להיות שתפ\n")
+
+        # Report #3: Hebrew low-Zipf high-frequency adjacent swap ('לגיב' -> 'לגבי')
+        d_lg, dm_lg = self._make_daemon("il")
+        for w in ("בודק", "לגיב", "השגיאה"):
+            dm_lg.process_events(_tap_keystrokes(d_lg, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm_lg.process_events(_tap_keystrokes(d_lg, string_to_keystrokes("בהתחלה", "il"), trailing_space=False))
+        dm_lg.process_events([d_lg.physical_event(KEY_ENTER, 1), d_lg.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d_lg.text, "בודק לגבי השגיאה בהתחלה\n")
 
         # Report #6: 'euk' ('קול') switches on 350ms idle pause, while typing 'eukaryotic' fast stays English
         d_euk, dm_euk = self._make_daemon("us")
