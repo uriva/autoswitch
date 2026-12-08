@@ -2412,6 +2412,70 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(d_euk2.text, "eukaryotic ")
         self.assertEqual(d_euk2.layout, "us")
 
+        # Report #1: idle pause fixes "don't oveffit)" -> "don't overfit)" (7-char attested compound adj-key sub)
+        d_ov, dm_ov = self._make_daemon("us")
+        dm_ov.process_events(
+            _tap_keystrokes(d_ov, string_to_keystrokes("don't", "us"), trailing_space=True)
+            + _tap_keystrokes(d_ov, string_to_keystrokes("oveffit)", "us"), trailing_space=False)
+        )
+        self.assertTrue(dm_ov._try_idle_correction(now=dm_ov._last_key_time + 0.40))
+        self.assertEqual(d_ov.text, "don't overfit)")
+
+        # Report #2: Space-before-final-letter rollover after trailing-omit fix
+        # ('they suppor twebhhook, ' -> 'they support webhook, ', and idle 'they suppor twebhhook.' -> 'they support webhook.'),
+        # while valid 't'-words ('they suppor the ', 'they suppor tissues ') and paused starts stay untouched.
+        d_wh1, dm_wh1 = self._make_daemon("us")
+        dm_wh1.process_events(
+            _tap_keystrokes(d_wh1, string_to_keystrokes("they", "us"), trailing_space=True)
+            + _tap_keystrokes(d_wh1, string_to_keystrokes("suppor", "us"), trailing_space=True)
+            + _tap_keystrokes(d_wh1, string_to_keystrokes("twebhhook,", "us"), trailing_space=True)
+        )
+        self.assertEqual(d_wh1.text, "they support webhook, ")
+
+        d_wh2, dm_wh2 = self._make_daemon("us")
+        dm_wh2.process_events(
+            _tap_keystrokes(d_wh2, string_to_keystrokes("they", "us"), trailing_space=True)
+            + _tap_keystrokes(d_wh2, string_to_keystrokes("suppor", "us"), trailing_space=True)
+            + _tap_keystrokes(d_wh2, string_to_keystrokes("twebhhook.", "us"), trailing_space=False)
+        )
+        self.assertTrue(dm_wh2._try_idle_correction(now=dm_wh2._last_key_time + 0.40))
+        self.assertEqual(d_wh2.text, "they support webhook.")
+
+        for safe_next in ("the", "tissues"):
+            d_whs, dm_whs = self._make_daemon("us")
+            dm_whs.process_events(
+                _tap_keystrokes(d_whs, string_to_keystrokes("they", "us"), trailing_space=True)
+                + _tap_keystrokes(d_whs, string_to_keystrokes("suppor", "us"), trailing_space=True)
+                + _tap_keystrokes(d_whs, string_to_keystrokes(safe_next, "us"), trailing_space=True)
+            )
+            self.assertEqual(d_whs.text, f"they support {safe_next} ")
+
+        # Delayed (> 0.65s) start of next word after trailing-omit fix must NOT strip leaked prefix
+        d_whd, dm_whd = self._make_daemon("us")
+        dm_whd.process_events(
+            _tap_keystrokes(d_whd, string_to_keystrokes("suppor", "us"), trailing_space=True)
+        )
+        dm_whd._word_chain[-1].timestamp -= 1.0
+        dm_whd.process_events(
+            _tap_keystrokes(d_whd, string_to_keystrokes("twebhook", "us"), trailing_space=True)
+        )
+        self.assertEqual(d_whd.text, "support twebhook ")
+
+        # Report #3: 'webhhok. ' -> 'webhook. ' (shifted double-letter), while incomplete 'webhho ' stays untouched
+        d_w3, dm_w3 = self._make_daemon("us")
+        dm_w3.process_events(
+            _tap_keystrokes(d_w3, string_to_keystrokes("webhho", "us"), trailing_space=True)
+            + _tap_keystrokes(d_w3, string_to_keystrokes("webhhok.", "us"), trailing_space=True)
+        )
+        self.assertEqual(d_w3.text, "webhho webhook. ")
+
+        # Reports #4 & #5: 'nitzan wrote in gtibhu ' -> 'nitzan wrote in github ',
+        # 'that, whwy didn't ' -> 'that, why didn't '
+        d_r45, dm_r45 = self._make_daemon("us")
+        for w45 in ("nitzan", "wrote", "in", "gtibhu", "that,", "whwy", "didn't"):
+            dm_r45.process_events(_tap_keystrokes(d_r45, string_to_keystrokes(w45, "us"), trailing_space=True))
+        self.assertEqual(d_r45.text, "nitzan wrote in github that, why didn't ")
+
     def test_late_shift_symbol_rollover_and_safety(self) -> None:
         """Hardware-timed inverted Shift+symbol chord (e.g. pressing KEY_0 6ms before RightShift
         while KEY_0 is still held, then releasing Shift unused) fixes 'issue0' -> 'issue)' in

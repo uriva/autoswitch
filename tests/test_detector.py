@@ -1187,6 +1187,29 @@ class TestDetector(unittest.TestCase):
             ("ecnypted", "encrypted"),
             ("dayu", "day"),
             ("hadr", "had"),
+            ("oveffit", "overfit"),
+            ("oveffit)", "overfit)"),
+            ("webhhook", "webhook"),
+            ("webhhook,", "webhook,"),
+            ("subttask", "subtask"),
+            ("paywwall", "paywall"),
+            ("webhhok.", "webhook."),
+            ("runbbok", "runbook"),
+            ("paywwal", "paywall"),
+            ("schhol", "school"),
+            ("sttret", "street"),
+            ("smmoth", "smooth"),
+            ("gtibhu", "github"),
+            ("ptynho", "python"),
+            ("bttuno", "button"),
+            ("whwy", "why"),
+            ("adnd", "and"),
+            ("ntot", "not"),
+            ("btut", "but"),
+            ("hihs", "his"),
+            ("cacn", "can"),
+            ("whwo", "who"),
+            ("hohw", "how"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1335,6 +1358,8 @@ class TestDetector(unittest.TestCase):
             "Isee", "iSee", "ISEE", "Ihave", "iget", "iput", "iset", "iman", "ione", "iago", "IITs",
             "sleeking", "bushiness", "crooking",
             "Dayu", "Hadr", "Interst", "Ecnypted", "thenm", "ptla",
+            "webhho", "nitzan", "ofof", "Oveffit", "Webhhook", "Webhhok", "Gtibhu", "Whwy",
+            "dwyane", "gaertn", "lpadmin", "setleds", "poophead", "gnudate",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1343,6 +1368,31 @@ class TestDetector(unittest.TestCase):
             self.assertIsNone(
                 self.det.suggest_missing_space_typo(string_to_keystrokes(safe, "us"), "us"),
                 f"False positive split on {safe!r}",
+            )
+
+        # Leaked trailing-omit rollover prefix stripping (e.g. 'suppor' + Space -> 'support '
+        # while rollover 't' lands on 'twebhhook,' -> 'webhook,' or 'twebhook' -> 'webhook')
+        for leaked_ch, typed, expected in [
+            ("t", "twebhhook,", "webhook,"),
+            ("t", "twebhook,", "webhook,"),
+            ("t", "twebhook", "webhook"),
+            ("t", "tservices", "services"),
+            ("t", "tgithub", "github"),
+        ]:
+            res_lk = self.det.suggest_leaked_omit_prefix_typo(
+                string_to_keystrokes(typed, "us"), "us", leaked_ch
+            )
+            self.assertIsNotNone(res_lk, f"Expected leaked-omit fix for [{leaked_ch}] {typed!r}")
+            self.assertEqual(res_lk.to_text, expected)
+        for leaked_ch, safe_lk in [
+            ("t", "tissues"), ("t", "the"), ("t", "tools"), ("t", "tailscale"),
+            ("t", "tapis"), ("t", "(twebhook"), ("t", "Twebhook"), ("t", "txyz"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_leaked_omit_prefix_typo(
+                    string_to_keystrokes(safe_lk, "us"), "us", leaked_ch
+                ),
+                f"False positive leaked-omit fix on [{leaked_ch}] {safe_lk!r}",
             )
 
         # Hebrew internal-sofit adjacent-key insertion ('מתקןם' -> 'מתקן', 'כןם' -> 'כן', 'איןם' -> 'אין', 'זיוןני' -> 'זיוני')

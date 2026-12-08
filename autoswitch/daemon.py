@@ -155,6 +155,7 @@ class CompletedWord:
     timestamp: float
     back_correctable: bool = True
     extra_triggers: List[KeyStroke] = field(default_factory=list)
+    omit_appended_char: str = ""
 
     def all_triggers(self) -> List[KeyStroke]:
         if self.trigger is None:
@@ -267,6 +268,7 @@ class AutoSwitchDaemon:
         self._last_bs_time = 0.0
         self._last_key_time = 0.0
         self._last_printable_ts = 0.0
+        self._word_first_key_ts = 0.0
         self._just_selected_all = False
         self._last_unshifted_sym: Optional[Tuple[int, float]] = None
         self._late_shift_armed: Optional[Tuple[int, float, float]] = None
@@ -364,6 +366,7 @@ class AutoSwitchDaemon:
 
     def _clear_buffer(self, clear_history: bool = True) -> None:
         self._word_buf.clear()
+        self._word_first_key_ts = 0.0
         self._word_mid_switched = False
         self._word_idle_corrected = False
         self._buf_poisoned = False
@@ -1025,6 +1028,26 @@ class AutoSwitchDaemon:
                             and ctx_typo.to_text[-1].lower() == rendered[-1].lower()
                         ):
                             typo = ctx_typo
+                if (
+                    typo is None
+                    and not is_prefix
+                    and prev_w.omit_appended_char
+                    and self._word_first_key_ts > 0.0
+                    and (self._word_first_key_ts - prev_w.timestamp) <= 0.65
+                ):
+                    leaked_typo = self.detector.suggest_leaked_omit_prefix_typo(
+                        keys,
+                        current_layout,
+                        prev_w.omit_appended_char,
+                        open_single_quote=self._open_single_quote,
+                    )
+                    if (
+                        leaked_typo is not None
+                        and leaked_typo.to_text
+                        and leaked_typo.to_text[-1].lower() == rendered[-1].lower()
+                        and leaked_typo.to_zipf >= (3.8 if len(rendered) <= 6 else (3.5 if len(rendered) <= 8 else 3.0))
+                    ):
+                        typo = leaked_typo
                 if typo is None or typo.kind == "omit":
                     space_typo = self.detector.suggest_space_shift_typo(
                         prev_w.keys, keys, current_layout
@@ -1630,9 +1653,11 @@ class AutoSwitchDaemon:
         trigger_ts: Optional[float] = None,
     ) -> None:
         keys = list(self._word_buf)
+        word_first_key_ts = self._word_first_key_ts
         poisoned = self._buf_poisoned
         prior_chain = list(self._word_chain)
         self._word_buf.clear()
+        self._word_first_key_ts = 0.0
         self._word_mid_switched = False
         self._word_idle_corrected = False
         self._buf_poisoned = False
@@ -1964,6 +1989,20 @@ class AutoSwitchDaemon:
                             if replaces_prev:
                                 delete_typo_count = len(prev_tail_keys) + 1 + len(keys)
                                 replaced_prev_word = last_sp < 0
+                        if (
+                            typo is None
+                            and prev_w.omit_appended_char
+                            and word_first_key_ts > 0.0
+                            and (word_first_key_ts - prev_w.timestamp) <= 0.65
+                        ):
+                            leaked_typo = self.detector.suggest_leaked_omit_prefix_typo(
+                                keys,
+                                current_layout,
+                                prev_w.omit_appended_char,
+                                open_single_quote=was_open_single_quote,
+                            )
+                            if leaked_typo is not None:
+                                typo = leaked_typo
 
                 if typo is not None and self._is_typo_blocked_by_user(
                     current_layout, typo.from_text, now
@@ -1990,9 +2029,12 @@ class AutoSwitchDaemon:
                     if trailing_t:
                         for ks in trailing_t:
                             if ks.code in PRINTABLE_KEYS and not is_universal_trigger(ks.code, ks.shift):
+                                if not self._word_buf:
+                                    self._word_first_key_ts = now
                                 self._word_buf.append(ks)
                             else:
                                 self._word_buf.clear()
+                                self._word_first_key_ts = 0.0
                     self._flight_recorder.record_decision(
                         "typo_fix",
                         current_layout,
@@ -2014,6 +2056,17 @@ class AutoSwitchDaemon:
                         self._switch_count += 1
                         if replaced_prev_word and self._word_chain:
                             self._word_chain.pop()
+                        omit_appended_ch = ""
+                        if (
+                            trigger.code == KEY_SPACE
+                            and typo.kind == "omit"
+                            and not replaced_prev_word
+                            and len(typo.keys) == len(keys) + 1
+                            and typo.keys[:-1] == keys
+                        ):
+                            ch_om = render_keystrokes([typo.keys[-1]], current_layout)
+                            if ch_om and len(ch_om) == 1 and ch_om.isalpha():
+                                omit_appended_ch = ch_om.lower() if current_layout == "us" else ch_om
                         fixed_completed = CompletedWord(
                             keys=typo.keys,
                             trigger=trigger,
@@ -2021,6 +2074,7 @@ class AutoSwitchDaemon:
                             text=typo.to_text,
                             timestamp=now,
                             back_correctable=False,
+                            omit_appended_char=omit_appended_ch,
                         )
                         self._last_completed = fixed_completed
                         if trigger.code == KEY_SPACE:
@@ -2839,6 +2893,7 @@ class AutoSwitchDaemon:
                 self._bs_popped_count += 1
                 if not self._word_buf:
                     self._word_mid_switched = False
+                    self._word_first_key_ts = 0.0
             elif self._word_chain:
                 if self._word_chain[-1].extra_triggers:
                     self._word_chain[-1].extra_triggers.pop()
@@ -2853,6 +2908,7 @@ class AutoSwitchDaemon:
                         if ks.code == KEY_SPACE:
                             last_space = idx
                     self._word_buf = list(prev.keys[last_space + 1 :])
+                    self._word_first_key_ts = prev.timestamp if self._word_buf else 0.0
                     self._bs_popped_count += 1
                     self._word_mid_switched = False
                     self._buf_poisoned = False
@@ -2995,6 +3051,8 @@ class AutoSwitchDaemon:
                 ):
                     return
                 self._forward(code, val)
+                if not self._word_buf:
+                    self._word_first_key_ts = time.monotonic()
                 self._word_buf.append(ks)
                 self._word_idle_corrected = False
             else:
