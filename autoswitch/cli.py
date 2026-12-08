@@ -5,9 +5,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import shutil
 import socket
 import subprocess
 import sys
+from pathlib import Path
 from typing import Optional
 
 from .config import (
@@ -31,6 +33,8 @@ from .reports import (
 
 
 def _send_ipc(cmd: str) -> Optional[dict]:
+    if not hasattr(socket, "AF_UNIX"):
+        return None
     sock_path = control_socket_path()
     if not sock_path.exists():
         return None
@@ -253,6 +257,202 @@ def _cmd_ignore(args: argparse.Namespace) -> int:
     return 0
 
 
+def _find_repo_dir() -> Optional[Path]:
+    """Return the git checkout root containing this autoswitch package, or None."""
+    candidate = Path(__file__).resolve().parent.parent
+    if (candidate / ".git").exists():
+        return candidate
+    return None
+
+
+def _project_dependencies(repo_dir: Path) -> list[str]:
+    fallback = ["numpy>=1.24", "wordfreq>=3.0"]
+    pyproject = repo_dir / "pyproject.toml"
+    if not pyproject.exists():
+        return fallback
+    try:
+        import tomllib
+
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        deps = data.get("project", {}).get("dependencies")
+        if isinstance(deps, list) and deps and all(isinstance(d, str) for d in deps):
+            return deps
+    except Exception:
+        pass
+    return fallback
+
+
+def _sync_dependencies(repo_dir: Path) -> bool:
+    deps = _project_dependencies(repo_dir)
+    uv = shutil.which("uv")
+    in_venv = sys.prefix != sys.base_prefix
+    if uv and in_venv:
+        cmd = [uv, "pip", "install", "--python", sys.executable, *deps]
+    else:
+        cmd = [sys.executable, "-m", "pip", "install", "--quiet", *deps]
+    print("Syncing Python dependencies...")
+    res = subprocess.run(cmd, cwd=str(repo_dir))
+    if res.returncode != 0:
+        print(
+            "Warning: failed to sync Python dependencies automatically.\n"
+            f"Run manually: {' '.join(cmd)}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _cmd_update(args: argparse.Namespace) -> int:
+    repo_dir = _find_repo_dir()
+    if repo_dir is None:
+        print(
+            "Error: autoswitch is not running from a git checkout.\n"
+            "Update manually by re-cloning https://github.com/uriva/autoswitch.git "
+            "or upgrading via pip.",
+            file=sys.stderr,
+        )
+        return 1
+
+    git = shutil.which("git")
+    if git is None:
+        print("Error: 'git' is required for 'autoswitch update'.", file=sys.stderr)
+        return 1
+
+    def _git(*git_args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [git, "-C", str(repo_dir), *git_args],
+            capture_output=True,
+            text=True,
+        )
+
+    br = _git("rev-parse", "--abbrev-ref", "HEAD")
+    if br.returncode != 0:
+        err = (br.stderr or br.stdout).strip()
+        print(f"Error: failed to inspect git repository in {repo_dir}: {err}", file=sys.stderr)
+        return 1
+    branch = br.stdout.strip()
+
+    head_res = _git("rev-parse", "HEAD")
+    if head_res.returncode != 0:
+        err = (head_res.stderr or head_res.stdout).strip()
+        print(f"Error: failed to read current commit: {err}", file=sys.stderr)
+        return 1
+    before_full = head_res.stdout.strip()
+    before_short = before_full[:7]
+
+    if getattr(args, "check", False):
+        fetch = _git("fetch", "--quiet")
+        if fetch.returncode != 0:
+            err = (fetch.stderr or fetch.stdout).strip()
+            print(f"Error: 'git fetch' failed: {err}", file=sys.stderr)
+            return 1
+        up = _git("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}")
+        if up.returncode != 0:
+            print(
+                f"Error: no upstream tracking branch configured for {branch!r}.",
+                file=sys.stderr,
+            )
+            return 1
+        upstream = up.stdout.strip()
+        log_res = _git("log", "--oneline", f"HEAD..{upstream}")
+        commits = [ln for ln in log_res.stdout.splitlines() if ln.strip()]
+        if not commits:
+            print(f"autoswitch is up to date ({branch} @ {before_short}).")
+            return 0
+        print(f"Update available ({len(commits)} new commit(s) on {upstream}):")
+        for ln in commits[:10]:
+            print(f"  {ln}")
+        if len(commits) > 10:
+            print(f"  ... and {len(commits) - 10} more")
+        run_hint = "python -m autoswitch update" if sys.platform == "win32" else "autoswitch update"
+        print(f"Run '{run_hint}' to update.")
+        return 0
+
+    st = _git("status", "--porcelain", "--untracked-files=no")
+    if st.returncode == 0 and st.stdout.strip():
+        print(
+            f"Error: local uncommitted changes in {repo_dir}.\n"
+            "Commit or stash them before running 'autoswitch update'.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(f"Updating autoswitch in {repo_dir} ({branch} @ {before_short})...")
+    pull = _git("pull", "--ff-only")
+    if pull.returncode != 0:
+        err = (pull.stderr or pull.stdout).strip()
+        print(f"Error: 'git pull --ff-only' failed:\n{err}", file=sys.stderr)
+        return 1
+
+    after_res = _git("rev-parse", "HEAD")
+    after_full = after_res.stdout.strip() if after_res.returncode == 0 else before_full
+    after_short = after_full[:7]
+
+    if after_full == before_full:
+        print(f"autoswitch is already up to date ({branch} @ {after_short}).")
+        return 0
+
+    print(f"Updated autoswitch: {before_short} -> {after_short}")
+    log_res = _git("log", "--oneline", f"{before_full}..{after_full}")
+    commits = [ln for ln in log_res.stdout.splitlines() if ln.strip()]
+    for ln in commits[:10]:
+        print(f"  {ln}")
+    if len(commits) > 10:
+        print(f"  ... and {len(commits) - 10} more")
+
+    diff_res = _git("diff", "--name-only", before_full, after_full)
+    changed_files = set(diff_res.stdout.splitlines()) if diff_res.returncode == 0 else set()
+
+    if "pyproject.toml" in changed_files:
+        _sync_dependencies(repo_dir)
+
+    if getattr(args, "no_restart", False):
+        return 0
+
+    if sys.platform.startswith("linux"):
+        if shutil.which("systemctl"):
+            is_act = subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", "autoswitch.service"]
+            )
+            if is_act.returncode == 0:
+                rc = subprocess.call(["systemctl", "--user", "restart", "autoswitch.service"])
+                if rc == 0:
+                    print("Restarted autoswitch.service.")
+                else:
+                    print(
+                        "Warning: failed to restart autoswitch.service. Run: autoswitch restart",
+                        file=sys.stderr,
+                    )
+                    return rc
+            elif _send_ipc("status") is not None:
+                print("Restart your running 'autoswitch run' process to apply the update.")
+            else:
+                print("Run 'autoswitch start' or 'autoswitch run' to launch the updated version.")
+        elif _send_ipc("status") is not None:
+            print("Restart your running 'autoswitch run' process to apply the update.")
+        else:
+            print("Run 'autoswitch run' to launch the updated version.")
+        if "install.sh" in changed_files:
+            print("Note: install.sh changed; re-run './install.sh' if service or udev rules need updating.")
+    elif sys.platform == "darwin":
+        if _send_ipc("status") is not None:
+            print(
+                "Restart your running 'autoswitch run' process "
+                "(Ctrl+C or menu bar -> Quit, then 'autoswitch run') to apply the update."
+            )
+        else:
+            print("Run 'autoswitch run' to start the updated version.")
+        if "install.sh" in changed_files:
+            print("Note: install.sh changed; re-run './install.sh' if CLI setup needs updating.")
+    else:
+        print(
+            "If autoswitch is currently running, restart it "
+            "(Ctrl+C or system tray -> Quit, then run 'python -m autoswitch run') to apply the update."
+        )
+
+    return 0
+
+
 def _cmd_systemd(action: str) -> int:
     if not sys.platform.startswith("linux"):
         print(
@@ -274,7 +474,7 @@ def _cmd_systemd(action: str) -> int:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="autoswitch",
-        description="Automatic keyboard layout switcher for Linux (Wayland/GNOME).",
+        description="Automatic keyboard layout switcher (Linux, macOS, Windows).",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -325,6 +525,10 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_ign = sub.add_parser("ignore", help="Never auto-switch the given word(s)")
     p_ign.add_argument("words", nargs="+", help="Word(s) to ignore")
 
+    p_upd = sub.add_parser("update", help="Pull the latest version from GitHub (and restart service on Linux)")
+    p_upd.add_argument("--check", action="store_true", help="Check for available updates without modifying files")
+    p_upd.add_argument("--no-restart", action="store_true", help="Do not restart the background service after updating")
+
     sub.add_parser("start", help="Start systemd user service")
     sub.add_parser("stop", help="Stop systemd user service")
     sub.add_parser("restart", help="Restart systemd user service")
@@ -352,6 +556,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_reports(args)
     if cmd == "ignore":
         return _cmd_ignore(args)
+    if cmd == "update":
+        return _cmd_update(args)
     if cmd in ("start", "stop", "restart", "logs"):
         return _cmd_systemd(cmd)
     return 1

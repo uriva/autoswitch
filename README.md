@@ -53,7 +53,28 @@ cd autoswitch
 pip install numpy wordfreq
 python -m autoswitch run
 ```
-No administrator privileges required.
+No administrator privileges required. (Optional: run `pip install -e .` instead of `pip install numpy wordfreq` to install the `autoswitch` command on your `PATH`.)
+
+## Update
+
+### Linux
+```bash
+autoswitch update
+```
+Pulls the latest commits via `git pull --ff-only`, syncs dependencies if `pyproject.toml` changed, and automatically restarts `autoswitch.service`. Run `autoswitch update --check` to preview available updates without applying them.
+
+### macOS
+```bash
+autoswitch update
+```
+Pulls the latest commits and syncs dependencies if needed. If `autoswitch run` is currently running, restart it (`Ctrl+C` or menu bar → **Quit**, then `autoswitch run`) to apply the update.
+
+### Windows
+```powershell
+cd autoswitch
+python -m autoswitch update
+```
+(Or simply `autoswitch update` from any folder if installed with `pip install -e .`.) Pulls the latest commits and syncs dependencies if needed; restart your running `python -m autoswitch run` process (`Ctrl+C` or system tray → **Quit**) to apply the update.
 
 ## CLI Commands
 
@@ -64,6 +85,7 @@ autoswitch typos off|on       # Opt out of (or re-enable) minor single-char typo
 autoswitch hotkey list        # List keyboard-only toggle key options (or set e.g. `autoswitch hotkey double_lshift`)
 autoswitch ignore <word>      # Never auto-switch or typo-fix a specific word
 autoswitch test "akuo ,usv/"  # Dry-run test model scores offline
+autoswitch update             # Pull the latest version from GitHub (use --check to preview; auto-restarts on Linux)
 autoswitch logs               # Follow systemd user service logs (Linux)
 autoswitch restart            # Restart systemd user service (Linux)
 ```

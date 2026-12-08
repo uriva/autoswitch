@@ -849,19 +849,19 @@
         linux: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh",
           note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Installs systemd user service and udev rule, no logout needed.",
-          update: "cd autoswitch && git pull && autoswitch restart",
+          update: "autoswitch update",
           uninstall: "cd autoswitch && ./uninstall.sh --purge",
         },
         mac: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch && ./install.sh\nautoswitch run",
           note: "Native CoreGraphics + Carbon TIS. Grant Accessibility to Terminal, click Quit & Reopen if prompted, then run `autoswitch run` again (keep Terminal open/minimized).",
-          update: "cd autoswitch && git pull && autoswitch run",
+          update: "autoswitch update",
           uninstall: "cd autoswitch && ./uninstall.sh --purge",
         },
         windows: {
           cmd: "git clone https://github.com/uriva/autoswitch.git\ncd autoswitch\npip install numpy wordfreq\npython -m autoswitch run",
           note: "Native Win32 hook + SendInput + direct HKL layout switch. No admin privileges required.",
-          update: "cd autoswitch && git pull && python -m autoswitch run",
+          update: "cd autoswitch && python -m autoswitch update",
           uninstall: "rmdir /s /q autoswitch",
         },
       };
