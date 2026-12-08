@@ -2017,6 +2017,13 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("and alsop make sure", "and also make sure "),
             ("then tell me if the y created agents", "then tell me if they created agents "),
             ("check the y axis value", "check the y axis value "),
+            ("did u loko at", "did u look at "),
+            ("the loko tree", "the loko tree "),
+            ("doing this fromp this sessions", "doing this from this sessions "),
+            ("wait one ata time", "wait one at a time "),
+            ("two ata devices", "two ata devices "),
+            ("create an image of a club fomr outside", "create an image of a club from outside "),
+            ("an image from outsdie", "an image from outside "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -2139,6 +2146,20 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertTrue(dm_dom._try_idle_correction(now=dm_dom._last_key_time + 0.40))
         self.assertEqual(d_dom.layout, "us")
         self.assertEqual(d_dom.text, "כנס uriv.me")
+
+        # Report: 'xpro' typed in US at a sentence start (context wiped by tab/backspace
+        # chaos) must NOT switch to IL 'ספרם' on Enter or idle pause.
+        d_xp, dm_xp = self._make_daemon("us")
+        dm_xp.process_events(_tap_keystrokes(d_xp, string_to_keystrokes("xpro", "us"), trailing_space=False))
+        dm_xp.process_events([d_xp.physical_event(KEY_ENTER, 1), d_xp.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d_xp.layout, "us")
+        self.assertEqual(d_xp.text, "xpro\n")
+
+        d_xpi, dm_xpi = self._make_daemon("us")
+        dm_xpi.process_events(_tap_keystrokes(d_xpi, string_to_keystrokes("xpro", "us"), trailing_space=False))
+        self.assertFalse(dm_xpi._try_idle_correction(now=dm_xpi._last_key_time + 0.40))
+        self.assertEqual(d_xpi.layout, "us")
+        self.assertEqual(d_xpi.text, "xpro")
 
         # Kernel auto-repeat (val == 2) in pass-through mode must poison the current word so
         # autoswitch NEVER miscounts Backspaces and eats the preceding word ('that ' -> 'th').

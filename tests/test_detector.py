@@ -1232,6 +1232,7 @@ class TestDetector(unittest.TestCase):
             ("tdlr", "tldr"),
             ("alsop", "also"),
             ("everyt", "every"),
+            ("outsdie", "outside"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1411,6 +1412,7 @@ class TestDetector(unittest.TestCase):
             "oto", "OTO", "Oto", "Releated", "Relayted", "Uneless",
             "goround", "redport", "listgen", "redtail", "multipole",
             "Alsop", "ALSOP", "thanh", "wellp", "willo", "looki",
+            "fomr", "eflt", "ofrm", "elft", "rcae",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1821,6 +1823,68 @@ class TestDetector(unittest.TestCase):
                 self.det.detect(string_to_keystrokes(safe_he_dom, "il"), "il", ["us", "il"], context_words=0),
                 f"False positive IL->US switch on Hebrew {safe_he_dom!r}",
             )
+
+        # Reports batch (Dec 8 evening):
+        # - Context disambiguation: 'u loko' -> 'u look', 'this fromp' -> 'this from',
+        #   'one ata' -> 'one at a', 'club fomr' -> 'club from' (minor-typo abstains on the
+        #   ambiguous 'fomr' form/from swap), Hebrew 'או שנאי' -> 'או שאני',
+        #   'שלא נתוגמל' -> 'שלא מתוגמל'; other prev words and Title/UPPER stay untouched.
+        for w1_c, w2_c, exp_c in [
+            ("u", "loko", "look"),
+            ("you", "loko", "look"),
+            ("this", "fromp", "from"),
+            ("one", "ata", "at a"),
+            ("club", "fomr", "from"),
+        ]:
+            res_c = self.det.suggest_context_typo(
+                string_to_keystrokes(w1_c, "us"), string_to_keystrokes(w2_c, "us"), "us"
+            )
+            self.assertIsNotNone(res_c, f"Expected context fix for {w1_c!r} {w2_c!r}")
+            self.assertEqual(res_c[0].to_text, exp_c)
+            self.assertEqual(res_c[1], False)
+        for w1_cn, w2_cn in [
+            ("the", "loko"), ("u", "Loko"), ("u", "LOKO"),
+            ("that", "fromp"), ("this", "Fromp"),
+            ("two", "ata"), ("one", "Ata"), ("one", "ATA"),
+            ("bar", "fomr"), ("club", "Fomr"), ("club", "form"), ("club", "from"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_cn, "us"), string_to_keystrokes(w2_cn, "us"), "us"
+                ),
+                f"False positive context fix on {w1_cn!r} {w2_cn!r}",
+            )
+        for _amb in ("fomr", "eflt", "ofrm", "elft", "rcae"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(_amb, "us"), "us"),
+                f"Ambiguous swap {_amb!r} must abstain in suggest_minor_typo",
+            )
+        for w1_h, w2_h, exp_h in [("או", "שנאי", "שאני"), ("שלא", "נתוגמל", "מתוגמל")]:
+            res_h = self.det.suggest_context_typo(
+                string_to_keystrokes(w1_h, "il"), string_to_keystrokes(w2_h, "il"), "il"
+            )
+            self.assertIsNotNone(res_h, f"Expected Hebrew context fix for {w1_h!r} {w2_h!r}")
+            self.assertEqual(res_h[0].to_text, exp_h)
+            self.assertEqual(res_h[1], False)
+        for w1_hn, w2_hn in [("אתה", "שנאי"), ("אתה", "נתוגמל"), ("או", "שאני")]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_hn, "il"), string_to_keystrokes(w2_hn, "il"), "il"
+                ),
+                f"False positive Hebrew context fix on {w1_hn!r} {w2_hn!r}",
+            )
+
+        # US->IL ctx==0 short-token guard: 'xpro' (identifier fragment, IL 'ספרם' z=3.13)
+        # must not switch at a sentence start, while legit switches still fire.
+        self.assertIsNone(
+            self.det.detect(string_to_keystrokes("xpro", "us"), "us", ["us", "il"], context_words=0)
+        )
+        for us_tok, exp_il in [("akbu", "שלנו"), ("zv", "זה"), ("chuo", "ביום")]:
+            dec_tok = self.det.detect(
+                string_to_keystrokes(us_tok, "us"), "us", ["us", "il"], context_words=0
+            )
+            self.assertIsNotNone(dec_tok, f"Expected legit US->IL switch for {us_tok!r} -> {exp_il!r}")
+            self.assertEqual(dec_tok.to_text, exp_il)
 
         # Hebrew 'במאת' -> 'באמת' on clause-end (Enter or punctuation) & non-complement lookahead,
         # while keeping construct phrases ('במאת האחוזים', 'במאת השנים', 'במאת אלף', 'במאת ה-20') untouched,

@@ -1853,6 +1853,30 @@ class AutoSwitchDaemon:
                     context_words=span_ctx,
                 )
                 if seq_dec is not None:
+                    # Typo-over-obscure-switch also applies to sequence decisions: a
+                    # high-confidence in-layout swap/repeat typo for the current word
+                    # (e.g. 'abck' -> 'back', z=6.04) beats a rare joint Hebrew rendering
+                    # (e.g. 'go abck' -> 'עם שנבל', z=2.44). Without this, blocking the
+                    # single-word switch (ctx==0 short-token guard) would fall through
+                    # to the joint sequence switch and retype both words wrongly.
+                    seq_typo_preferred = False
+                    if self.config.minor_typo_correction:
+                        cand_typo = self.detector.suggest_minor_typo(keys, current_layout)
+                        if (
+                            cand_typo is not None
+                            and cand_typo.kind in ("swap", "repeat")
+                            and not self._is_typo_blocked_by_user(
+                                current_layout, cand_typo.from_text, now
+                            )
+                        ):
+                            sw_z = seq_dec.to_zipf
+                            tp_z = cand_typo.to_zipf
+                            if (sw_z < 4.0 and (tp_z - sw_z) >= 1.8) or (
+                                span_ctx >= 1 and sw_z < 4.8 and (tp_z - sw_z) >= 1.5
+                            ):
+                                seq_typo_preferred = True
+                    if seq_typo_preferred:
+                        break
                     decision = seq_dec
                     seq_prefix_words = span_prefixes
                     break

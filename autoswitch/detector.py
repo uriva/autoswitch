@@ -146,6 +146,39 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "of",
         ),
     ),
+    # Lowercase 'loko' after 'u'/'you' is the adjacent-swap typo for 'look' ("did u loko at" ->
+    # "did u look at"); attested 'loko' (rare/tree/name) elsewhere and Title/UPPER stay untouched.
+    "loko": (
+        (
+            frozenset({"u", "you"}),
+            "look",
+        ),
+    ),
+    # Lowercase 'fromp' after 'this' is a stray trailing-'p' rollover for 'from'
+    # (e.g. "doing this fromp this" -> "doing this from this"); OOV everywhere else stays untouched.
+    "fromp": (
+        (
+            frozenset({"this"}),
+            "from",
+        ),
+    ),
+    # Lowercase 'ata' after 'one' is the missing-space merge of 'at a' ("wait one ata time" ->
+    # "wait one at a time"); attested 'ata' (name/acronym) in other contexts stays untouched.
+    "ata": (
+        (
+            frozenset({"one"}),
+            "at a",
+        ),
+    ),
+    # Lowercase 'fomr' after 'club' is the double-rollover typo for 'from', not 'form'
+    # ("club fomr outside" -> "club from outside"); suggest_minor_typo abstains on this
+    # ambiguous 4-char swap so this context rule can decide.
+    "fomr": (
+        (
+            frozenset({"club"}),
+            "from",
+        ),
+    ),
     # Lowercase 'yu' in unambiguous English contexts -> 'you' (never touches capitalized surname 'Yu')
     "yu": (
         (
@@ -495,6 +528,18 @@ _HE_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
                 "עוד", "רק", "ממש", "פשוט", "תמיד", "עדיין",
             }),
             "רואה",
+        ),
+    ),
+    "שנאי": (
+        (
+            frozenset({"או"}),
+            "שאני",
+        ),
+    ),
+    "נתוגמל": (
+        (
+            frozenset({"שלא"}),
+            "מתוגמל",
         ),
     ),
     "אוצה": (
@@ -1615,6 +1660,23 @@ class LanguageDetector:
             )
             if attested_vs_oov and effective_ctx == 0:
                 required_margin = min(required_margin, 1.15)
+
+            # At a sentence start (ctx==0), a short (<=4 char) US token whose Hebrew
+            # rendering is only weakly/moderately attested (zipf < 4.5) is at least as likely
+            # to be an intended identifier/abbreviation as a wrong-layout word, especially
+            # after tab-switch/backspace chaos has wiped the sentence context (e.g. US
+            # 'xpro' -> IL 'ספרם' z=3.13, margin +2.87, must not switch; legit switches
+            # like 'akbu' -> 'שלנו' z=5.86 / margin +6.18 and 'zv' -> 'זה' z=6.98 pass).
+            # IL->US acronym switches ('wdym', '@grok') are unaffected.
+            if (
+                current_layout == "us"
+                and layout == "il"
+                and not peeled_prefix
+                and effective_ctx == 0
+                and len(tgt_core) <= 4
+                and cand.zipf < 4.5
+            ):
+                required_margin = max(required_margin, 4.2)
 
             # When switching into an OOV word (typo / username), require strong neural LM margin
             # and zero corpus evidence in current layout
@@ -3277,6 +3339,49 @@ class LanguageDetector:
             if (
                 layout == "us"
                 and not is_title
+                and not has_apos
+                and len(low) >= 6
+                and comp_z >= 3.5
+            ):
+                # Narrow exception: OOV lowercase words whose coincidental compound split
+                # (e.g. 'outsdie' = 'outs'+'die') hides a single adjacent-swap typo into a
+                # solid real word ('outside'). Requires a unique high-frequency swap target
+                # with a strong LM jump. Verified 0 hits across 63,993 dict words (protects
+                # 'tailscale', 'autoswitch', 'wireguard', 'redtail', 'multipole').
+                lm_cmp_sw = self._lms["us"]
+                wlm_sw = lm_cmp_sw.mean_log_prob(low)
+                if wlm_sw <= -2.50:
+                    sw_scored = [
+                        (zv_sw, cv_sw)
+                        for cv_sw in {
+                            low[:i_sw] + low[i_sw + 1] + low[i_sw] + low[i_sw + 2 :]
+                            for i_sw in range(len(low) - 1)
+                            if low[i_sw] != low[i_sw + 1]
+                        }
+                        if (zv_sw := _single_token_zipf(cv_sw, "en")) >= 5.0
+                    ]
+                    if sw_scored:
+                        sw_scored.sort(reverse=True)
+                        bz_sw, bc_sw = sw_scored[0]
+                        gap_sw = bz_sw - sw_scored[1][0] if len(sw_scored) >= 2 else 99.0
+                        dlm_sw = lm_cmp_sw.mean_log_prob(bc_sw) - wlm_sw
+                        if gap_sw >= 1.5 and dlm_sw >= 0.90:
+                            idx_sw = word.find(core)
+                            fixed_sw = word[:idx_sw] + bc_sw + word[idx_sw + len(core) :]
+                            fixed_keys_sw = string_to_keystrokes(fixed_sw, layout)
+                            if fixed_keys_sw and fixed_sw != word:
+                                return TypoDecision(
+                                    layout=layout,
+                                    from_text=word,
+                                    to_text=fixed_sw,
+                                    keys=fixed_keys_sw,
+                                    kind="swap",
+                                    reason=f"typo:swap(compound-guard, z:{cur_z:.1f}->{bz_sw:.1f}, Δlm:{dlm_sw:+.2f})",
+                                    to_zipf=bz_sw,
+                                )
+            if (
+                layout == "us"
+                and not is_title
                 and len(low) >= 8
                 and comp_z < 4.0
                 and kp_cmp
@@ -3609,6 +3714,33 @@ class LanguageDetector:
         )
         if picked is not None:
             kind = "repeat" if picked[0] in cands_rep else "swap"
+            if (
+                layout == "us"
+                and len(low) == 4
+                and cur_z == 0.0
+                and not is_title
+                and not has_apos
+                and picked[0] in cands_swap
+            ):
+                # Ambiguous 4-char rollover abstention (see the len==4 branch below):
+                # a Kendall-tau distance-2 candidate as plausible as the single-swap
+                # winner (e.g. 'fomr' -> 'form' vs 'from') must defer to prev-word context.
+                tau2_best_z = 0.0
+                for ia in range(len(low) - 1):
+                    if low[ia] == low[ia + 1]:
+                        continue
+                    s1 = low[:ia] + low[ia + 1] + low[ia] + low[ia + 2 :]
+                    for ja in range(len(s1) - 1):
+                        if s1[ja] == s1[ja + 1]:
+                            continue
+                        cand2 = s1[:ja] + s1[ja + 1] + s1[ja] + s1[ja + 2 :]
+                        if cand2 == low or cand2 in cands_swap:
+                            continue
+                        z2 = _single_token_zipf(cand2, lang)
+                        if z2 > tau2_best_z:
+                            tau2_best_z = z2
+                if tau2_best_z >= 5.0 and tau2_best_z >= (picked[1] - 1.0):
+                    return None
         elif (
             layout == "us"
             and cur_z == 0.0
@@ -3740,6 +3872,30 @@ class LanguageDetector:
                 )
                 if picked is not None:
                     kind = "swap"
+            if picked is not None:
+                # Ambiguous 4-char rollover: a double adjacent-swap (Kendall-tau distance 2)
+                # candidate is just as plausible as the single-swap winner (e.g. 'fomr' ->
+                # 'form' z=5.31 vs 'from' z=6.63; also 'eflt' felt/left, 'rcae' race/care).
+                # Abstain (return None) so prev-word context in suggest_context_typo() can
+                # decide (e.g. 'club fomr' -> 'from'); standalone, leave the word for the
+                # user rather than guess wrong. Verified: only 6 such ambiguous strings
+                # among all dict-derived 4-char swap neighbors, all pure typos.
+                tau2_best_z = 0.0
+                for ia in range(len(low) - 1):
+                    if low[ia] == low[ia + 1]:
+                        continue
+                    s1 = low[:ia] + low[ia + 1] + low[ia] + low[ia + 2 :]
+                    for ja in range(len(s1) - 1):
+                        if s1[ja] == s1[ja + 1]:
+                            continue
+                        cand2 = s1[:ja] + s1[ja + 1] + s1[ja] + s1[ja + 2 :]
+                        if cand2 == low or cand2 in cands_swap:
+                            continue
+                        z2 = _single_token_zipf(cand2, lang)
+                        if z2 > tau2_best_z:
+                            tau2_best_z = z2
+                if tau2_best_z >= 5.0 and tau2_best_z >= (picked[1] - 1.0):
+                    return None
         elif us_attested_short and cands_rep:
             # High-confidence English double-tap typos like 'hellp' -> 'help' (z:1.5->5.8,
             # Δz=+4.2, Δlm=+0.90) while protecting real words/names ('fromm', 'somme', 'homme').
@@ -6925,7 +7081,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -6934,7 +7090,23 @@ class LanguageDetector:
                     fixed_c2 = (replacement[0].upper() + replacement[1:]) if is_t2 else replacement
                     idx2 = w2.find(c2)
                     fixed_w2 = w2[:idx2] + fixed_c2 + w2[idx2 + len(c2) :]
-                    k2 = string_to_keystrokes(fixed_w2, layout)
+                    if " " in fixed_w2:
+                        # Multi-word replacements (e.g. 'ata' -> 'at a') need explicit
+                        # KEY_SPACE keystrokes, which string_to_keystrokes() rejects.
+                        k2 = []
+                        _ok2 = True
+                        for _wi, _part in enumerate(fixed_w2.split(" ")):
+                            _pw = string_to_keystrokes(_part, layout)
+                            if not _pw:
+                                _ok2 = False
+                                break
+                            if _wi:
+                                k2.append(KeyStroke(KEY_SPACE, False))
+                            k2.extend(_pw)
+                        if not _ok2:
+                            k2 = None
+                    else:
+                        k2 = string_to_keystrokes(fixed_w2, layout)
                     if k2 and fixed_w2 != w2:
                         tz = _single_token_zipf(replacement, "en")
                         return (
