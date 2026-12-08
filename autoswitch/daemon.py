@@ -974,6 +974,8 @@ class AutoSwitchDaemon:
         delete_typo_count = len(keys)
         replaced_prev_word = False
 
+        raw_minor_typo_kind = typo.kind if typo is not None else None
+
         if typo is not None:
             # Only apply mid-pause single-word typos where the user already typed past the error
             # (same final char, not an unclosed omission or trailing double-letter like 'congressionall',
@@ -982,6 +984,8 @@ class AutoSwitchDaemon:
             # - Closing punctuation (e.g. 'corect)'): omissions are safe because the word is finished.
             # - Final-2-char swap on a 4+ char word into a top-frequency target (Zipf >= 5.0) that is
             #   not a prefix of any attested word down to Zipf ~2.0 (e.g. 'רוהצ' -> 'רוצה', 'wiht' -> 'with').
+            # - Final-2-char transposition on an 8+ char exact-anagram rollover (e.g. 'susbcirtiopsn' -> 'subscriptions')
+            #   that is not a prefix of any attested word.
             closed_punct = rendered[-1] in '.,!?;:)]}"\''
             min_idle_z = 3.8 if len(rendered) <= 6 else (3.5 if len(rendered) <= 8 else 3.0)
             final_char_ok = bool(typo.to_text) and (
@@ -990,6 +994,13 @@ class AutoSwitchDaemon:
                     typo.kind == "swap"
                     and len(rendered) >= 4
                     and typo.to_zipf >= 5.0
+                    and not self.detector.is_deep_prefix(keys, current_layout)
+                )
+                or (
+                    typo.kind == "rollover"
+                    and len(rendered) >= 8
+                    and len(typo.to_text) == len(rendered)
+                    and rendered[-2:].lower() == (typo.to_text[-1] + typo.to_text[-2]).lower()
                     and not self.detector.is_deep_prefix(keys, current_layout)
                 )
             )
@@ -1007,7 +1018,7 @@ class AutoSwitchDaemon:
                 typo = None
 
         if (
-            (typo is None or typo.kind == "omit")
+            (typo is None or typo.kind in ("omit", "repeat", "insert"))
             and prior_chain
             and prior_chain[-1].layout == current_layout
             and prior_chain[-1].trigger is not None
@@ -1048,7 +1059,7 @@ class AutoSwitchDaemon:
                         and leaked_typo.to_zipf >= (3.8 if len(rendered) <= 6 else (3.5 if len(rendered) <= 8 else 3.0))
                     ):
                         typo = leaked_typo
-                if typo is None or typo.kind == "omit":
+                if typo is None or typo.kind in ("omit", "repeat", "insert"):
                     space_typo = self.detector.suggest_space_shift_typo(
                         prev_w.keys, keys, current_layout
                     )
@@ -1056,7 +1067,10 @@ class AutoSwitchDaemon:
                         space_typo is not None
                         and space_typo.to_text
                         and space_typo.to_text[-1].lower() == rendered[-1].lower()
-                        and (typo is None or "merge" in space_typo.reason)
+                        and (
+                            raw_minor_typo_kind is None
+                            or raw_minor_typo_kind in space_typo.override_kinds
+                        )
                     ):
                         typo = space_typo
                         delete_typo_count = len(prev_w.keys) + 1 + len(keys)
@@ -1953,7 +1967,7 @@ class AutoSwitchDaemon:
                 delete_typo_count = len(keys)
                 replaced_prev_word = False
                 if (
-                    (typo is None or typo.kind == "omit")
+                    (typo is None or typo.kind in ("omit", "repeat", "insert"))
                     and prior_chain
                     and prior_chain[-1].layout == current_layout
                     and prior_chain[-1].trigger is not None
@@ -1974,7 +1988,7 @@ class AutoSwitchDaemon:
                         else None
                     )
                     if space_typo is not None and (
-                        typo is None or "merge" in space_typo.reason
+                        typo is None or typo.kind in space_typo.override_kinds
                     ):
                         typo = space_typo
                         delete_typo_count = len(prev_w.keys) + 1 + len(keys)

@@ -973,6 +973,7 @@ class TypoDecision:
     kind: str  # "repeat", "swap", or "omit"
     reason: str
     to_zipf: float = 0.0
+    override_kinds: Tuple[str, ...] = ()
 
 
 def _strip_outer_punct(text: str, layout: str) -> str:
@@ -5450,6 +5451,28 @@ class LanguageDetector:
                         if best_clm >= -2.35 and dlm_an >= 0.70 and gap_ok:
                             picked = (best_an, best_z_an, dlm_an)
                             kind = "rollover"
+                if picked is None and len(low) >= 10 and not is_title and cur_lm <= -2.65:
+                    # Multi-rollover exact-anagram fallback for long (10+ char) severely garbled
+                    # lowercase OOV English words (e.g. 'susbcirtiopsn' -> 'subscriptions'):
+                    # allows slightly wider local permutation (max_d <= 3, inv <= 8) when LM gain
+                    # is massive (Δlm >= +1.10) into a clean target (clm >= -2.10, z >= 3.2).
+                    # Verified 0/77,102 dict/stdlib/PATH FPs (even ignoring wordfreq).
+                    scored_anag10: List[Tuple[float, float, float, float, str]] = []
+                    for z, c in anag_entries:
+                        if c == low or z < 3.2:
+                            continue
+                        max_d, inv = _local_perm_metrics(low, c)
+                        if max_d <= 3 and inv <= 8:
+                            clm = lm.mean_log_prob(c)
+                            dlm = clm - cur_lm
+                            if clm >= -2.10 and dlm >= 1.10:
+                                scored_anag10.append((clm + self.zipf_weight * z, clm, z, dlm, c))
+                    if scored_anag10:
+                        scored_anag10.sort(reverse=True)
+                        best_sc10, _, best_z_an10, dlm_an10, best_an10 = scored_anag10[0]
+                        if len(scored_anag10) == 1 or (best_sc10 - scored_anag10[1][0]) >= 0.50:
+                            picked = (best_an10, best_z_an10, dlm_an10)
+                            kind = "rollover"
                 if picked is None and len(low) >= 7 and cur_lm <= -2.50:
                     scored_shift: List[Tuple[float, float, float, float, str]] = []
                     for z, c in anag_entries:
@@ -5687,6 +5710,7 @@ class LanguageDetector:
                         kind="space",
                         reason=f"typo:space(merge, z:{zm_sp:.1f})",
                         to_zipf=zm_sp,
+                        override_kinds=("omit",),
                     )
 
         z1 = _single_token_zipf(l1, lang)
@@ -5828,6 +5852,7 @@ class LanguageDetector:
                             kind="space",
                             reason=f"typo:space(merge, z:{z1:.1f}+{z2:.1f}->{zm:.1f})",
                             to_zipf=zm,
+                            override_kinds=("omit",),
                         )
             return None
 
@@ -5839,6 +5864,32 @@ class LanguageDetector:
         if not k1 or not k2:
             return None
 
+        # Determine whether this 1-char space shift should supersede a single-word minor typo on w2
+        # (e.g. 'justm anages' -> 'just manages' overriding omit 'anages' -> 'manages', or
+        # 'abou tthe' -> 'about the' overriding repeat 'tthe' -> 'the'). Only override when w1
+        # itself is clearly broken/truncated so valid previous words ('your esponse' -> 'your response',
+        # 'no tthe' -> 'no the') are never corrupted.
+        override_kinds: Tuple[str, ...] = ()
+        dlm1 = lm.mean_log_prob(a) - lm1
+        if a == l1[:-1] and b == l1[-1] + l2:
+            if lang == "en" and (
+                (z1 <= 2.5 and lm1 <= -2.20 and za >= 4.5 and (za - z1) >= 3.0 and dlm1 >= 0.45)
+                or (z1 == 0.0 and lm1 <= -2.35 and za >= 5.0 and dlm1 >= 0.20)
+            ):
+                override_kinds = ("omit",)
+            elif lang == "he" and z1 == 0.0 and lm1 <= -2.60 and za >= 4.5 and dlm1 >= 0.45:
+                override_kinds = ("omit",)
+        elif a == l1 + l2[0] and b == l2[1:]:
+            if (
+                lang == "en"
+                and z1 <= 3.65
+                and lm1 <= -2.10
+                and za >= 5.5
+                and (za - z1) >= 2.8
+                and dlm1 >= 0.40
+            ):
+                override_kinds = ("repeat", "insert")
+
         fixed_keys = k1 + [KeyStroke(KEY_SPACE, False)] + k2
         reason = f"typo:space(z:{z1:.1f}+{z2:.1f}->{za:.1f}+{zb:.1f}, Δlm:{dlm:+.2f})"
         return TypoDecision(
@@ -5849,6 +5900,7 @@ class LanguageDetector:
             kind="space",
             reason=reason,
             to_zipf=min(za, zb),
+            override_kinds=override_kinds,
         )
 
     def suggest_missing_space_typo(

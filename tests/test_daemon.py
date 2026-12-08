@@ -2476,6 +2476,48 @@ class TestDaemonPassthrough(unittest.TestCase):
             dm_r45.process_events(_tap_keystrokes(d_r45, string_to_keystrokes(w45, "us"), trailing_space=True))
         self.assertEqual(d_r45.text, "nitzan wrote in github that, why didn't ")
 
+        # Report #1 & #2: space-shift overriding single-word omit/repeat when w1 is broken
+        # ('claire justm anages her susbcirtiopsn ' -> 'claire just manages her subscriptions ',
+        # 'thisp roblem ' -> 'this problem ', 'abou tthe ' -> 'about the '),
+        # while valid previous words ('your esponse ', 'its ervice ', 'no tthe ') stay protected.
+        d_jm, dm_jm = self._make_daemon("us")
+        for wjm in ("assuming", "claire", "justm", "anages", "her", "susbcirtiopsn"):
+            dm_jm.process_events(_tap_keystrokes(d_jm, string_to_keystrokes(wjm, "us"), trailing_space=True))
+        self.assertEqual(d_jm.text, "assuming claire just manages her subscriptions ")
+
+        # Idle-pause versions of both reports: 'claire justm anages' -> 'claire just manages',
+        # 'her susbcirtiopsn' -> 'her subscriptions' (trailing 'ns'->'sn' rollover),
+        # and 'your esponse' on idle pause must NOT corrupt 'your' -> 'you'.
+        d_jmi, dm_jmi = self._make_daemon("us")
+        dm_jmi.process_events(
+            _tap_keystrokes(d_jmi, string_to_keystrokes("claire", "us"), trailing_space=True)
+            + _tap_keystrokes(d_jmi, string_to_keystrokes("justm", "us"), trailing_space=True)
+            + _tap_keystrokes(d_jmi, string_to_keystrokes("anages", "us"), trailing_space=False)
+        )
+        self.assertTrue(dm_jmi._try_idle_correction(now=dm_jmi._last_key_time + 0.40))
+        self.assertEqual(d_jmi.text, "claire just manages")
+
+        d_subi, dm_subi = self._make_daemon("us")
+        dm_subi.process_events(
+            _tap_keystrokes(d_subi, string_to_keystrokes("her", "us"), trailing_space=True)
+            + _tap_keystrokes(d_subi, string_to_keystrokes("susbcirtiopsn", "us"), trailing_space=False)
+        )
+        self.assertTrue(dm_subi._try_idle_correction(now=dm_subi._last_key_time + 0.40))
+        self.assertEqual(d_subi.text, "her subscriptions")
+
+        d_ss_more, dm_ss_more = self._make_daemon("us")
+        for wsm in ("thisp", "roblem", "abou", "tthe", "your", "esponse", "its", "ervice", "no", "tthe"):
+            dm_ss_more.process_events(_tap_keystrokes(d_ss_more, string_to_keystrokes(wsm, "us"), trailing_space=True))
+        self.assertEqual(d_ss_more.text, "this problem about the your response its service no the ")
+
+        d_yr, dm_yr = self._make_daemon("us")
+        dm_yr.process_events(
+            _tap_keystrokes(d_yr, string_to_keystrokes("your", "us"), trailing_space=True)
+            + _tap_keystrokes(d_yr, string_to_keystrokes("esponse", "us"), trailing_space=False)
+        )
+        self.assertFalse(dm_yr._try_idle_correction(now=dm_yr._last_key_time + 0.40))
+        self.assertEqual(d_yr.text, "your esponse")
+
     def test_late_shift_symbol_rollover_and_safety(self) -> None:
         """Hardware-timed inverted Shift+symbol chord (e.g. pressing KEY_0 6ms before RightShift
         while KEY_0 is still held, then releasing Shift unused) fixes 'issue0' -> 'issue)' in

@@ -1210,6 +1210,10 @@ class TestDetector(unittest.TestCase):
             ("cacn", "can"),
             ("whwo", "who"),
             ("hohw", "how"),
+            ("susbcirtiopsn", "subscriptions"),
+            ("susbcripitons", "subscriptions"),
+            ("docuemntaiton", "documentation"),
+            ("enviornmetn", "environment"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1246,12 +1250,36 @@ class TestDetector(unittest.TestCase):
             ("p", "roblem", "problem"),
             ("d", "ocument", "document"),
             ("w", "orking", "working"),
+            ("justm", "anages", "just manages"),
+            ("thisp", "roblem", "this problem"),
+            ("thec", "ontext", "the context"),
+            ("abou", "tthe", "about the"),
+            ("migh", "tthink", "might think"),
         ]:
             res_ss = self.det.suggest_space_shift_typo(
                 string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
             )
             self.assertIsNotNone(res_ss, f"Expected space-shift fix for {w1!r} {w2!r}")
             self.assertEqual(res_ss.to_text, expected)
+        # Override metadata: broken w1 overrides minor omit/repeat on w2, while valid w1 does not
+        for w1, w2, exp_override in [
+            ("justm", "anages", ("omit",)),
+            ("thisp", "roblem", ("omit",)),
+            ("thec", "ontext", ("omit",)),
+            ("c", "ontext", ("omit",)),
+            ("a", "lmost", ("omit",)),
+            ("abou", "tthe", ("repeat", "insert")),
+            ("migh", "tthink", ("repeat", "insert")),
+            ("your", "esponse", ()),
+            ("its", "ervice", ()),
+            ("them", "anages", ()),
+            ("no", "tthe", ()),
+        ]:
+            res_ov = self.det.suggest_space_shift_typo(
+                string_to_keystrokes(w1, "us"), string_to_keystrokes(w2, "us"), "us"
+            )
+            self.assertIsNotNone(res_ov, f"Expected space-shift decision for {w1!r} {w2!r}")
+            self.assertEqual(res_ov.override_kinds, exp_override, f"Unexpected override_kinds for {w1!r} {w2!r}")
         for w1, w2 in [
             ("AR", "EA"), ("park", "ave"), ("inn", "ot"), ("ally", "ou"),
             ("f", "or"), ("h", "is"), ("h", "as"), ("w", "as"), ("c", "an"),
@@ -1360,6 +1388,7 @@ class TestDetector(unittest.TestCase):
             "Dayu", "Hadr", "Interst", "Ecnypted", "thenm", "ptla",
             "webhho", "nitzan", "ofof", "Oveffit", "Webhhook", "Webhhok", "Gtibhu", "Whwy",
             "dwyane", "gaertn", "lpadmin", "setleds", "poophead", "gnudate",
+            "Susbcirtiopsn", "actualises", "redevelops", "Israelite", "intaglios", "lagniappe",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
