@@ -1947,6 +1947,23 @@ class TestDetector(unittest.TestCase):
                 f"False positive better-t trigram fix on {w0_bn!r} {w1_bn!r} {w2_bn!r}",
             )
 
+        # 'hour vwindow' -> 'window' (leading-'v' fat-finger); other prev words and
+        # Title/UPPER 'Vwindow' stay untouched, standalone minor typo stays None.
+        res_vw = self.det.suggest_context_typo(
+            string_to_keystrokes("hour", "us"), string_to_keystrokes("vwindow", "us"), "us"
+        )
+        self.assertIsNotNone(res_vw)
+        self.assertEqual(res_vw[0].to_text, "window")
+        self.assertEqual(res_vw[1], False)
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("vwindow", "us"), "us"))
+        for w1_vw, w2_vw in [("the", "vwindow"), ("hour", "Vwindow"), ("hour", "window")]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_vw, "us"), string_to_keystrokes(w2_vw, "us"), "us"
+                ),
+                f"False positive vwindow context fix on {w1_vw!r} {w2_vw!r}",
+            )
+
         # Hebrew 'במאת' -> 'באמת' on clause-end (Enter or punctuation) & non-complement lookahead,
         # while keeping construct phrases ('במאת האחוזים', 'במאת השנים', 'במאת אלף', 'במאת ה-20') untouched,
         # plus deep-internal Hebrew adjacent-key fat-finger ('תכעסבי' -> 'תכעסי', protecting 'כבמקרה'/'ככלבלב')

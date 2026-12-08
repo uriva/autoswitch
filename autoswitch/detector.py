@@ -170,6 +170,15 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "at a",
         ),
     ),
+    # Lowercase 'vwindow' after 'hour' is a leading-'v' fat-finger for 'window'
+    # (e.g. "24 hour vwindow in this project" -> "24 hour window in this project");
+    # standalone 'vwindow' (possible identifier) stays untouched.
+    "vwindow": (
+        (
+            frozenset({"hour"}),
+            "window",
+        ),
+    ),
     # Lowercase 'egenerate' after 'good' is a leading-'r' omission for 'regenerate'
     # (e.g. "sounds good egenerate plz" -> "sounds good regenerate plz"); standalone
     # 'egenerate' stays ambiguous with 'degenerate' and is left untouched.
@@ -7096,7 +7105,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:

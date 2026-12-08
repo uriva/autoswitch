@@ -2029,6 +2029,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("anything else i give you", "anything else i give you "),
             ("a new free model better t than", "a new free model better than "),
             ("a better t-shirt design", "a better t-shirt design "),
+            ("text outside 24 hour vwindow in this project", "text outside 24 hour window in this project "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
