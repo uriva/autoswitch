@@ -7570,3 +7570,78 @@ class LanguageDetector:
             )
 
         return None
+
+    def suggest_lead_echo_prefix_typo(
+        self,
+        keys: List[KeyStroke],
+        layout: str,
+        echo_char: str,
+    ) -> Optional[TypoDecision]:
+        """Strip a single bounced leading character that echoed the immediately preceding
+        Space-terminated word's final key (e.g. 'the eheader' -> 'the header' when 'e'
+        re-fired for <=35ms while Space was still held). Strictly requires OOV lowercase
+        input, high-confidence English target, and no competitive alternative deletion."""
+        if layout != "us" or layout not in self._lms:
+            return None
+        if len(echo_char) != 1 or not echo_char.isascii() or not echo_char.isalpha():
+            return None
+        if len(keys) < 5 or len(keys) > 28:
+            return None
+
+        word = render_keystrokes(keys, layout)
+        if not word or word[0] != echo_char.lower():
+            return None
+        if any(c in NON_PROSE_CHARS for c in word) or word.startswith(("-", ":")):
+            return None
+        if _is_camel_case(word) or word.isupper():
+            return None
+
+        core = _strip_outer_punct(word, layout)
+        if not core or not word.startswith(core) or len(core) < 5:
+            return None
+        if not core.islower() or not _is_clean_script_token(core, "en") or any(c in '-"' for c in core):
+            return None
+        if word.lower() in self.ignore_words or core.lower() in self.ignore_words:
+            return None
+        if _single_token_zipf(core, "en") > 0.0 or _compound_zipf(core, "en") >= 3.5:
+            return None
+
+        rest_word = word[1:]
+        rest_core = core[1:]
+        if len(rest_core) < 4 or not _is_clean_script_token(rest_core, "en"):
+            return None
+
+        rest_z = _single_token_zipf(rest_core, "en")
+        if rest_z < 3.8:
+            return None
+
+        lm = self._lms[layout]
+        rest_lm = lm.mean_log_prob(rest_core)
+        dlm = rest_lm - lm.mean_log_prob(core)
+        if rest_lm < -2.00 or dlm < 0.45:
+            return None
+
+        other_del_z = max(
+            (
+                _single_token_zipf(core[:i] + core[i + 1 :], "en")
+                for i in range(1, len(core))
+                if (core[:i] + core[i + 1 :]) != rest_core
+            ),
+            default=0.0,
+        )
+        if (rest_z - other_del_z) < 1.3:
+            return None
+
+        fixed_keys = string_to_keystrokes(rest_word, layout)
+        if fixed_keys and rest_word != word:
+            return TypoDecision(
+                layout=layout,
+                from_text=word,
+                to_text=rest_word,
+                keys=fixed_keys,
+                kind="insert",
+                reason=f"typo:lead-echo({echo_char.lower()}, z:0.0->{rest_z:.1f}, Δlm:{dlm:+.2f})",
+                to_zipf=rest_z,
+            )
+
+        return None

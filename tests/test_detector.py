@@ -2164,6 +2164,56 @@ class TestDetector(unittest.TestCase):
                 f"False positive mash fix on {safe_mash!r}",
             )
 
+        # Report #2 (Dec 9): bounced leading echo of previous Space-terminated word's final key
+        # ('the eheader' -> 'the header' when 'e' bounced <=35ms while Space was still held).
+        # General suggest_minor_typo() must keep abstaining on standalone 'eheader'.
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("eheader", "us"), "us"))
+        for typed_le, echo_ch, exp_le in [
+            ("eheader", "e", "header"),
+            ("eheader,", "e", "header,"),
+            ("eheader.", "e", "header."),
+            ("epackage", "e", "package"),
+            ("tshould", "t", "should"),
+        ]:
+            res_le = self.det.suggest_lead_echo_prefix_typo(
+                string_to_keystrokes(typed_le, "us"), "us", echo_ch
+            )
+            self.assertIsNotNone(res_le, f"Expected lead-echo fix for {typed_le!r} ({echo_ch!r})")
+            self.assertEqual(res_le.kind, "insert")
+            self.assertEqual(res_le.to_text, exp_le)
+        for safe_le, echo_ch in [
+            ("eheader", "t"),
+            ("Eheader", "e"),
+            ("EHEADER", "e"),
+            ("eHeader", "e"),
+            ("e_header", "e"),
+            ("e-header", "e"),
+            ("e/header", "e"),
+            ("eheader()", "e"),
+            (":eheader", "e"),
+            ("ebook", "e"),
+            ("email", "e"),
+            ("error", "e"),
+            ("element", "e"),
+            ("eroses", "e"),
+            ("ispell", "i"),
+            ("epoll", "e"),
+            ("ethe", "e"),
+            ("eend", "e"),
+            ("header", "h"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_lead_echo_prefix_typo(
+                    string_to_keystrokes(safe_le, "us"), "us", echo_ch
+                ),
+                f"False positive lead-echo fix on {safe_le!r} ({echo_ch!r})",
+            )
+        self.assertIsNone(
+            self.det.suggest_lead_echo_prefix_typo(
+                string_to_keystrokes("שלום", "il"), "il", "ש"
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

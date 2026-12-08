@@ -2940,6 +2940,145 @@ class TestDaemonPassthrough(unittest.TestCase):
         ])
         self.assertEqual(dm5._word_mash_pairs, [])
 
+    def test_bounced_lead_echo_after_space_fix_and_safety(self) -> None:
+        """Report #2 replay: a <=35ms bounced echo of the previous word's final key pressed
+        while Space is still held ('the eheader' -> 'the header') fixes on Space and idle pause,
+        while normal holds (>35ms), post-Space taps, non-matching prev endings, Title/UPPER/code
+        tokens, real words, and backspaced retypes stay untouched."""
+        def _build_pair_events(
+            prev_word: str,
+            first_ch: str,
+            rest_word: str,
+            *,
+            space_held_during_first: bool,
+            first_hold_s: float,
+            space_to_first_s: float = 0.114,
+            trailing_space: bool = True,
+        ) -> List[RawKeyEvent]:
+            evs: List[RawKeyEvent] = []
+            ts = 100.0
+            for ch in prev_word[:-1]:
+                ks = string_to_keystrokes(ch, "us")[0]
+                evs.append(RawKeyEvent(code=ks.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=0, timestamp=ts + 0.08, is_pointer=False, device_name="sim"))
+                ts += 0.09
+            # Final key of prev_word overlaps Space down as in Report #2
+            ks_last = string_to_keystrokes(prev_word[-1], "us")[0]
+            evs.append(RawKeyEvent(code=ks_last.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+            sp_down = ts + 0.076
+            evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=sp_down, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=ks_last.code, value=0, timestamp=sp_down + 0.021, is_pointer=False, device_name="sim"))
+
+            ks_first = string_to_keystrokes(first_ch, "us")[0]
+            if space_held_during_first:
+                first_down = sp_down + space_to_first_s
+                first_up = first_down + first_hold_s
+                sp_up = first_up + 0.008
+                if ks_first.shift:
+                    evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=1, timestamp=first_down - 0.005, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_first.code, value=1, timestamp=first_down, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_first.code, value=0, timestamp=first_up, is_pointer=False, device_name="sim"))
+                if ks_first.shift:
+                    evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=first_up + 0.002, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=sp_up, is_pointer=False, device_name="sim"))
+                ts = sp_up + 0.005
+            else:
+                sp_up = sp_down + 0.060
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=sp_up, is_pointer=False, device_name="sim"))
+                first_down = sp_up + 0.030
+                first_up = first_down + first_hold_s
+                evs.append(RawKeyEvent(code=ks_first.code, value=1, timestamp=first_down, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_first.code, value=0, timestamp=first_up, is_pointer=False, device_name="sim"))
+                ts = first_up + 0.020
+
+            for ch in rest_word:
+                ks = string_to_keystrokes(ch, "us")[0]
+                evs.append(RawKeyEvent(code=ks.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=0, timestamp=ts + 0.07, is_pointer=False, device_name="sim"))
+                ts += 0.09
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+            return evs
+
+        # 1) Exact Report #2 timing: 'the eheader ' -> 'the header ' (24ms bounce while Space held)
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(
+            _build_pair_events(
+                "the", "e", "header", space_held_during_first=True, first_hold_s=0.024, trailing_space=True
+            )
+        )
+        self.assertEqual(d1.text, "the header ")
+
+        # 2) Same 24ms Space-held bounce also fixes cleanly on idle pause (without trailing Space)
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(
+            _build_pair_events(
+                "the", "e", "header", space_held_during_first=True, first_hold_s=0.024, trailing_space=False
+            )
+        )
+        self.assertEqual(d2.text, "the eheader")
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.40))
+        self.assertEqual(d2.text, "the header")
+
+        # 3) Safety: deliberate normal hold (60ms > 35ms) while Space held keeps 'the eheader '
+        d3, dm3 = self._make_daemon("us")
+        dm3.process_events(
+            _build_pair_events(
+                "the", "e", "header", space_held_during_first=True, first_hold_s=0.060, trailing_space=True
+            )
+        )
+        self.assertEqual(d3.text, "the eheader ")
+
+        # 4) Safety: fast 24ms tap AFTER Space was already released keeps 'the eheader '
+        d4, dm4 = self._make_daemon("us")
+        dm4.process_events(
+            _build_pair_events(
+                "the", "e", "header", space_held_during_first=False, first_hold_s=0.024, trailing_space=True
+            )
+        )
+        self.assertEqual(d4.text, "the eheader ")
+
+        # 5) Safety: prev word ends in a different letter ('this' != 'e') keeps 'this eheader '
+        d5, dm5 = self._make_daemon("us")
+        dm5.process_events(
+            _build_pair_events(
+                "this", "e", "header", space_held_during_first=True, first_hold_s=0.024, trailing_space=True
+            )
+        )
+        self.assertEqual(d5.text, "this eheader ")
+
+        # 6) Safety: real words, TitleCase, and deliberate code identifiers stay untouched
+        for prev_w, ch0, rest_w, hold_s in [
+            ("the", "e", "book", 0.024),
+            ("the", "E", "header", 0.024),
+            ("use", "e", "poll", 0.024),
+            ("of", "f", "stat", 0.060),
+            ("calc", "c", "time", 0.060),
+        ]:
+            ds, dms = self._make_daemon("us")
+            dms.process_events(
+                _build_pair_events(
+                    prev_w, ch0, rest_w, space_held_during_first=True, first_hold_s=hold_s, trailing_space=True
+                )
+            )
+            self.assertEqual(ds.text, f"{prev_w} {ch0}{rest_w} ")
+
+        # 7) Safety: Backspace deleting the bounced 'e' clears bounce state before retyping 'eheader'
+        d7, dm7 = self._make_daemon("us")
+        evs_prefix = _build_pair_events(
+            "the", "e", "", space_held_during_first=True, first_hold_s=0.024, trailing_space=False
+        )
+        dm7.process_events(evs_prefix)
+        self.assertTrue(dm7._word_lead_echo_bounced)
+        dm7.process_events([
+            RawKeyEvent(code=KEY_BACKSPACE, value=1, timestamp=105.0, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_BACKSPACE, value=0, timestamp=105.05, is_pointer=False, device_name="sim"),
+        ])
+        self.assertFalse(dm7._word_lead_echo_bounced)
+        dm7.process_events(_tap_keystrokes(d7, string_to_keystrokes("eheader", "us"), trailing_space=True))
+        self.assertEqual(d7.text, "the eheader ")
+
     def test_linux_notifications_are_transient_and_replace_in_place(self) -> None:
         """Linux enable/disable notifications must pass transient=True and reuse replaces_id
         so GNOME Shell never accumulates stale notifications in the notification tray."""

@@ -260,6 +260,8 @@ class AutoSwitchDaemon:
         self._repeat_delay_s: float = _get_compositor_repeat_delay_s()
         self._word_buf: List[KeyStroke] = []
         self._word_mash_pairs: List[Tuple[int, int]] = []
+        self._word_lead_echo_arm: Optional[Tuple[int, float]] = None
+        self._word_lead_echo_bounced: bool = False
         self._word_mid_switched = False
         self._word_idle_corrected = False
         self._buf_poisoned = False
@@ -368,6 +370,8 @@ class AutoSwitchDaemon:
     def _clear_buffer(self, clear_history: bool = True) -> None:
         self._word_buf.clear()
         self._word_mash_pairs.clear()
+        self._word_lead_echo_arm = None
+        self._word_lead_echo_bounced = False
         self._word_first_key_ts = 0.0
         self._word_mid_switched = False
         self._word_idle_corrected = False
@@ -783,6 +787,8 @@ class AutoSwitchDaemon:
         )
         self._word_buf = list(candidate_keys)
         self._word_mash_pairs.clear()
+        self._word_lead_echo_arm = None
+        self._word_lead_echo_bounced = False
         self._word_mid_switched = True
         self._flight_recorder.record_decision(
             "mid_word_switch",
@@ -927,6 +933,8 @@ class AutoSwitchDaemon:
                 )
                 self._word_buf = list(cur_replay_keys)
                 self._word_mash_pairs.clear()
+                self._word_lead_echo_arm = None
+                self._word_lead_echo_bounced = False
                 self._word_mid_switched = True
                 self._flight_recorder.record_decision(
                     "idle_switch",
@@ -1065,6 +1073,27 @@ class AutoSwitchDaemon:
                         and leaked_typo.to_zipf >= (3.8 if len(rendered) <= 6 else (3.5 if len(rendered) <= 8 else 3.0))
                     ):
                         typo = leaked_typo
+                if (
+                    typo is None
+                    and not is_prefix
+                    and self._word_lead_echo_bounced
+                    and not prev_w.extra_triggers
+                    and prev_w.keys
+                    and keys[0] == prev_w.keys[-1]
+                ):
+                    echo_ch = render_keystrokes([keys[0]], current_layout)
+                    if echo_ch and len(echo_ch) == 1:
+                        echo_typo = self.detector.suggest_lead_echo_prefix_typo(
+                            keys,
+                            current_layout,
+                            echo_ch,
+                        )
+                        if (
+                            echo_typo is not None
+                            and echo_typo.to_text
+                            and echo_typo.to_text[-1].lower() == rendered[-1].lower()
+                        ):
+                            typo = echo_typo
                 if typo is None or typo.kind in ("omit", "repeat", "insert"):
                     space_typo = self.detector.suggest_space_shift_typo(
                         prev_w.keys, keys, current_layout
@@ -1135,6 +1164,8 @@ class AutoSwitchDaemon:
             else:
                 self._word_buf = list(typo.keys)
             self._word_mash_pairs.clear()
+            self._word_lead_echo_arm = None
+            self._word_lead_echo_bounced = False
             self._recent_switches.appendleft(
                 {
                     "time": time.strftime("%H:%M:%S"),
@@ -1675,11 +1706,14 @@ class AutoSwitchDaemon:
     ) -> None:
         keys = list(self._word_buf)
         mash_pairs = tuple(self._word_mash_pairs)
+        lead_echo_bounced = self._word_lead_echo_bounced
         word_first_key_ts = self._word_first_key_ts
         poisoned = self._buf_poisoned
         prior_chain = list(self._word_chain)
         self._word_buf.clear()
         self._word_mash_pairs.clear()
+        self._word_lead_echo_arm = None
+        self._word_lead_echo_bounced = False
         self._word_first_key_ts = 0.0
         self._word_mid_switched = False
         self._word_idle_corrected = False
@@ -2106,6 +2140,21 @@ class AutoSwitchDaemon:
                             )
                             if leaked_typo is not None:
                                 typo = leaked_typo
+                        if (
+                            typo is None
+                            and lead_echo_bounced
+                            and prev_w.keys
+                            and keys[0] == prev_w.keys[-1]
+                        ):
+                            echo_ch = render_keystrokes([keys[0]], current_layout)
+                            if echo_ch and len(echo_ch) == 1:
+                                echo_typo = self.detector.suggest_lead_echo_prefix_typo(
+                                    keys,
+                                    current_layout,
+                                    echo_ch,
+                                )
+                                if echo_typo is not None:
+                                    typo = echo_typo
 
                 if typo is not None and self._is_typo_blocked_by_user(
                     current_layout, typo.from_text, now
@@ -2838,9 +2887,16 @@ class AutoSwitchDaemon:
                 and (code in PRINTABLE_KEYS or code == KEY_BACKSPACE)
                 and not self._held_mods
             )
+            if self._word_lead_echo_arm is not None and self._word_lead_echo_arm[0] == code:
+                arm_ts = self._word_lead_echo_arm[1]
+                self._word_lead_echo_arm = None
+                if not long_hold and self._word_buf and 0.0 <= (ev.timestamp - arm_ts) <= 0.035:
+                    self._word_lead_echo_bounced = True
             if long_hold:
                 self._word_buf.clear()
                 self._word_mash_pairs.clear()
+                self._word_lead_echo_arm = None
+                self._word_lead_echo_bounced = False
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._last_completed = None
@@ -2985,6 +3041,8 @@ class AutoSwitchDaemon:
                     return
                 self._word_buf.clear()
                 self._word_mash_pairs.clear()
+                self._word_lead_echo_arm = None
+                self._word_lead_echo_bounced = False
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._buf_poisoned = True
@@ -3003,6 +3061,8 @@ class AutoSwitchDaemon:
                 if not self._word_buf:
                     self._word_mid_switched = False
                     self._word_first_key_ts = 0.0
+                    self._word_lead_echo_arm = None
+                    self._word_lead_echo_bounced = False
             elif self._word_chain:
                 if self._word_chain[-1].extra_triggers:
                     self._word_chain[-1].extra_triggers.pop()
@@ -3018,6 +3078,8 @@ class AutoSwitchDaemon:
                             last_space = idx
                     self._word_buf = list(prev.keys[last_space + 1 :])
                     self._word_mash_pairs.clear()
+                    self._word_lead_echo_arm = None
+                    self._word_lead_echo_bounced = False
                     self._word_first_key_ts = prev.timestamp if self._word_buf else 0.0
                     self._bs_popped_count += 1
                     self._word_mid_switched = False
@@ -3076,6 +3138,8 @@ class AutoSwitchDaemon:
                         self._last_il_time = time.monotonic()
                         self._word_buf.clear()
                         self._word_mash_pairs.clear()
+                        self._word_lead_echo_arm = None
+                        self._word_lead_echo_bounced = False
                         self._word_mid_switched = False
                         self._word_chain.clear()
                         return
@@ -3143,6 +3207,8 @@ class AutoSwitchDaemon:
                     return
                 self._word_buf.clear()
                 self._word_mash_pairs.clear()
+                self._word_lead_echo_arm = None
+                self._word_lead_echo_bounced = False
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._last_completed = None
@@ -3166,6 +3232,27 @@ class AutoSwitchDaemon:
                 if not self._word_buf:
                     self._word_first_key_ts = time.monotonic()
                     self._word_mash_pairs.clear()
+                    self._word_lead_echo_arm = None
+                    self._word_lead_echo_bounced = False
+                    if (
+                        val == 1
+                        and not shift
+                        and KEY_SPACE in self._held_keys
+                        and self._word_chain
+                    ):
+                        prev_w = self._word_chain[-1]
+                        space_down_ts = self._key_down_ts.get(KEY_SPACE)
+                        if (
+                            prev_w.trigger is not None
+                            and prev_w.trigger.code == KEY_SPACE
+                            and not prev_w.trigger.shift
+                            and not prev_w.extra_triggers
+                            and prev_w.keys
+                            and prev_w.keys[-1] == ks
+                            and space_down_ts is not None
+                            and 0.0 <= (ev.timestamp - space_down_ts) <= 0.25
+                        ):
+                            self._word_lead_echo_arm = (code, ev.timestamp)
                 elif (
                     val == 1
                     and self._word_buf[-1].code != code
