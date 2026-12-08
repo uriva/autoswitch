@@ -1227,6 +1227,11 @@ class TestDetector(unittest.TestCase):
             ("beofore", "before"),
             ("startted", "started"),
             ("tbhrough", "through"),
+            ("ptla", "ptal"),
+            ("lgmt", "lgtm"),
+            ("tdlr", "tldr"),
+            ("alsop", "also"),
+            ("everyt", "every"),
         ]:
             res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
             self.assertIsNotNone(res, f"Expected typo fix for {typed!r} -> {expected!r}")
@@ -1398,13 +1403,14 @@ class TestDetector(unittest.TestCase):
             "Moer", "MOER", "Soem", "SOEM", "Receipet",
             "Isee", "iSee", "ISEE", "Ihave", "iget", "iput", "iset", "iman", "ione", "iago", "IITs",
             "sleeking", "bushiness", "crooking",
-            "Dayu", "Hadr", "Interst", "Ecnypted", "thenm", "ptla",
+            "Dayu", "Hadr", "Interst", "Ecnypted", "thenm", "PTLA", "Ptla", "LGMT", "TDLR",
             "webhho", "nitzan", "ofof", "Oveffit", "Webhhook", "Webhhok", "Gtibhu", "Whwy",
             "dwyane", "gaertn", "lpadmin", "setleds", "poophead", "gnudate",
             "Susbcirtiopsn", "actualises", "redevelops", "Israelite", "intaglios", "lagniappe",
             "Usnderstsand", "leogged", "amaaazing", "pleeease", "sieveking",
             "oto", "OTO", "Oto", "Releated", "Relayted", "Uneless",
             "goround", "redport", "listgen", "redtail", "multipole",
+            "Alsop", "ALSOP", "thanh", "wellp", "willo", "looki",
         ]:
             self.assertIsNone(
                 self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
@@ -1710,6 +1716,110 @@ class TestDetector(unittest.TestCase):
                 self.det.suggest_minor_typo(
                     string_to_keystrokes(safe_eg, "us"), "us", open_single_quote=False, enter_graze_apos=True
                 )
+            )
+
+        # Question-graze trailing colon ('session:?' -> 'session?', 'שלום:?' -> 'שלום?')
+        # while keeping slow intentional 'session: ?', bash '${var:?', ':foo:', and ':?' untouched
+        res_qc = self.det.suggest_minor_typo(
+            string_to_keystrokes("session:", "us"), "us", question_graze_colon=True
+        )
+        self.assertIsNotNone(res_qc)
+        self.assertEqual(res_qc.to_text, "session")
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("session:", "us"), "us", question_graze_colon=False
+            )
+        )
+        res_qc_he = self.det.suggest_minor_typo(
+            string_to_keystrokes("שלום:", "il"), "il", question_graze_colon=True
+        )
+        self.assertIsNotNone(res_qc_he)
+        self.assertEqual(res_qc_he.to_text, "שלום")
+        for safe_qc in ("${var:", ":foo:", ":"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(safe_qc, "us"), "us", question_graze_colon=True
+                )
+            )
+
+        # Trigram context typos: 'while your at' -> "while you're at" and 'the y created' -> 'they created',
+        # while protecting 'during your at bat', 'the y axis', 'the y value', 'the y mean', 'the y used'
+        for w0_t, w1_t, w2_t, exp_t, exp_cnt in [
+            ("while", "your", "at", "you're at", 1),
+            ("if", "your", "at", "you're at", 1),
+            ("when", "your", "at", "you're at", 1),
+            ("hope", "your", "at", "you're at", 1),
+            ("the", "y", "created", "they created", 2),
+            ("the", "y", "are", "they are", 2),
+            ("the", "y", "have", "they have", 2),
+            ("the", "y", "don't", "they don't", 2),
+            ("The", "y", "shipped", "They shipped", 2),
+        ]:
+            res_tri = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0_t, "us"),
+                string_to_keystrokes(w1_t, "us"),
+                string_to_keystrokes(w2_t, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_tri, f"Expected trigram fix for {w0_t!r} {w1_t!r} {w2_t!r}")
+            self.assertEqual(res_tri[0].to_text, exp_t)
+            self.assertEqual(res_tri[1], exp_cnt)
+        for w0_s, w1_s, w2_s in [
+            ("during", "your", "at"), ("in", "your", "at"), ("and", "your", "at"),
+            ("while,", "your", "at"), ("while", "your", "AT"), ("while", "your", "at-home"),
+            ("the", "y", "axis"), ("the", "y", "value"), ("the", "y", "coordinate"),
+            ("the", "y", "mean"), ("the", "y", "change"), ("the", "y", "is"),
+            ("the", "y", "was"), ("the", "y", "used"), ("the", "y", "found"),
+            ("the", "Y", "created"), ("the", "y", "Created"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0_s, "us"),
+                    string_to_keystrokes(w1_s, "us"),
+                    string_to_keystrokes(w2_s, "us"),
+                    "us",
+                ),
+                f"False positive trigram fix on {w0_s!r} {w1_s!r} {w2_s!r}",
+            )
+
+        # Hebrew trailing-geresh loanword back-correction ('vet.w' -> "הקאץ'", 'avet.w' -> "שהקאץ'",
+        # 'ph.w' -> "פיץ'", 'xbsuuh.w' -> "סנדוויץ'", plus 'dwhnhhk' -> "ג'ימייל") when followed by Hebrew,
+        # while protecting code/domains/filenames ('rect.w', 'box.w', 'github.com', 'p.w', 'window', 'bmw')
+        for bc_us in ("vet.w", "et.w", "avet.w", "ph.w", "xbsuuh.w", "dwhnhhk"):
+            self.assertTrue(
+                self.det.should_back_correct(string_to_keystrokes(bc_us, "us"), "us", "il"),
+                f"Expected back-correction for {bc_us!r} -> Hebrew",
+            )
+        for bc_safe in ("rect.w", "box.w", "github.com", "google.com", "p.w", "window", "bmw"):
+            self.assertFalse(
+                self.det.should_back_correct(string_to_keystrokes(bc_safe, "us"), "us", "il"),
+                f"False positive back-correction on {bc_safe!r}",
+            )
+
+        # IL->US domain detection ('דופקרערקקמץבב' -> 'supergreen.cc', 'עםםעךקץבםצ' -> 'google.com',
+        # 'ורןהץצק' -> 'uriv.me', 'טמקאץבםץןך' -> 'ynet.co.il', 'פרםצפא2נםאץבםצ' -> 'prompt2bot.com')
+        # and IL->US compound detection ('דופקרערקקמ' -> 'supergreen' both live mid-word and at boundary),
+        # while protecting Hebrew missing-space pairs ending in 'ץ' ('ארץאם', 'לחץדם', 'עץבב', 'ארץישראל')
+        for dom in (
+            "supergreen.cc", "google.com", "github.com", "claude.ai", "uriv.me",
+            "autoswitch.uriv.me", "ynet.co.il", "haaretz.co.il", "mycoolapp.dev",
+            "prompt2bot.com", "x.com",
+        ):
+            dec_dom = self.det.detect(string_to_keystrokes(dom, "us"), "il", ["us", "il"], context_words=4)
+            self.assertIsNotNone(dec_dom, f"Expected IL->US domain switch for {dom!r}")
+            self.assertEqual(dec_dom.to_text, dom)
+        for comp_en in ("supergreen", "autoswitch", "agentmail", "tailscale", "worktree", "codebase"):
+            ks_c = string_to_keystrokes(comp_en, "us")
+            pre_c = self.det.detect_prefix(ks_c, "il", ["us", "il"], context_words=4)
+            dec_c = self.det.detect(ks_c, "il", ["us", "il"], context_words=4)
+            self.assertIsNotNone(pre_c, f"Expected mid-word IL->US compound switch for {comp_en!r}")
+            self.assertEqual(pre_c.to_text, comp_en)
+            self.assertIsNotNone(dec_c, f"Expected word-boundary IL->US compound switch for {comp_en!r}")
+            self.assertEqual(dec_c.to_text, comp_en)
+        for safe_he_dom in ("ארץאם", "לחץדם", "עץבב", "חץבם", "ארץישראל", "שלום"):
+            self.assertIsNone(
+                self.det.detect(string_to_keystrokes(safe_he_dom, "il"), "il", ["us", "il"], context_words=0),
+                f"False positive IL->US switch on Hebrew {safe_he_dom!r}",
             )
 
         # Hebrew 'במאת' -> 'באמת' on clause-end (Enter or punctuation) & non-complement lookahead,

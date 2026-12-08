@@ -2011,6 +2011,12 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("meta now charges relayted here", "meta now charges related here "),
             ("and stuff luike that (uneless it's oto hard,)", "and stuff like that (unless it's too hard,) "),
             ("this takes oto long", "this takes too long "),
+            ("agentmail ptla on this", "agentmail ptal on this "),
+            ("you can update the sdk while your at it", "you can update the sdk while you're at it "),
+            ("during your at bat", "during your at bat "),
+            ("and alsop make sure", "and also make sure "),
+            ("then tell me if the y created agents", "then tell me if they created agents "),
+            ("check the y axis value", "check the y axis value "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -2080,6 +2086,59 @@ class TestDaemonPassthrough(unittest.TestCase):
         dm_myt.process_events(_tap_keystrokes(d_myt, string_to_keystrokes("myt", "us"), trailing_space=False))
         self.assertFalse(dm_myt._try_idle_correction(now=dm_myt._last_key_time + 0.40))
         self.assertEqual(d_myt.text, "myt")
+
+        # Report #1: fast Shift-rollover 'session:?' (<=150ms) -> 'session?', while slow (>200ms) stays 'session:?'
+        d_qc, dm_qc = self._make_daemon("us")
+        evs_qc = _tap_keystrokes(d_qc, string_to_keystrokes("conclude", "us"), trailing_space=True)
+        evs_qc += _tap_keystrokes(d_qc, string_to_keystrokes("session:", "us"), trailing_space=False)
+        dm_qc.process_events(evs_qc)
+        t_last = dm_qc._last_printable_ts
+        dm_qc.process_events([
+            RawKeyEvent(KEY_RIGHTSHIFT, 1, False, "SimKeyboard", t_last + 0.01),
+            RawKeyEvent(KEY_SLASH, 1, False, "SimKeyboard", t_last + 0.025),
+            RawKeyEvent(KEY_SLASH, 0, False, "SimKeyboard", t_last + 0.045),
+            RawKeyEvent(KEY_RIGHTSHIFT, 0, False, "SimKeyboard", t_last + 0.055),
+        ])
+        self.assertEqual(d_qc.text, "conclude session?")
+        self.assertEqual(d_qc._uinput_held, set())
+
+        d_qcs, dm_qcs = self._make_daemon("us")
+        dm_qcs.process_events(_tap_keystrokes(d_qcs, string_to_keystrokes("session:", "us"), trailing_space=False))
+        t_slow = dm_qcs._last_printable_ts
+        dm_qcs.process_events([
+            RawKeyEvent(KEY_RIGHTSHIFT, 1, False, "SimKeyboard", t_slow + 0.25),
+            RawKeyEvent(KEY_SLASH, 1, False, "SimKeyboard", t_slow + 0.30),
+            RawKeyEvent(KEY_SLASH, 0, False, "SimKeyboard", t_slow + 0.32),
+            RawKeyEvent(KEY_RIGHTSHIFT, 0, False, "SimKeyboard", t_slow + 0.33),
+        ])
+        self.assertEqual(d_qcs.text, "session:?")
+
+        # Report #2: Hebrew trailing-geresh word 'vet.w' ("הקאץ'") followed by 'vut' ("הוא")
+        # back-corrects 'vet.w' -> "הקאץ' הוא "
+        d_bc, dm_bc = self._make_daemon("us")
+        evs_bc = _tap_keystrokes(d_bc, string_to_keystrokes("vet.w", "us"), trailing_space=True)
+        evs_bc += _tap_keystrokes(d_bc, string_to_keystrokes("vut", "us"), trailing_space=True)
+        dm_bc.process_events(evs_bc)
+        self.assertEqual(d_bc.layout, "il")
+        self.assertEqual(d_bc.text, "הקאץ' הוא ")
+
+        # Report #3: domain 'supergreen.cc' typed after Hebrew switches cleanly (mid-word on compound
+        # 'supergreen' -> 'supergreen.cc', and idle-switch on non-compound domain 'google.com')
+        d_sg, dm_sg = self._make_daemon("il")
+        evs_sg = _tap_keystrokes(d_sg, string_to_keystrokes("ברור", "il"), trailing_space=True)
+        evs_sg += _tap_keystrokes(d_sg, string_to_keystrokes("-", "il"), trailing_space=True)
+        evs_sg += _tap_keystrokes(d_sg, string_to_keystrokes("supergreen.cc", "us"), trailing_space=False)
+        dm_sg.process_events(evs_sg)
+        self.assertEqual(d_sg.layout, "us")
+        self.assertEqual(d_sg.text, "ברור - supergreen.cc")
+
+        d_dom, dm_dom = self._make_daemon("il")
+        evs_dom = _tap_keystrokes(d_dom, string_to_keystrokes("כנס", "il"), trailing_space=True)
+        evs_dom += _tap_keystrokes(d_dom, string_to_keystrokes("uriv.me", "us"), trailing_space=False)
+        dm_dom.process_events(evs_dom)
+        self.assertTrue(dm_dom._try_idle_correction(now=dm_dom._last_key_time + 0.40))
+        self.assertEqual(d_dom.layout, "us")
+        self.assertEqual(d_dom.text, "כנס uriv.me")
 
         # Kernel auto-repeat (val == 2) in pass-through mode must poison the current word so
         # autoswitch NEVER miscounts Backspaces and eats the preceding word ('that ' -> 'th').

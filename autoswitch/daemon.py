@@ -1688,6 +1688,14 @@ class AutoSwitchDaemon:
             and self._last_printable_ts > 0.0
             and 0.0 <= (trigger_ts - self._last_printable_ts) <= 0.15
         )
+        question_graze_colon = (
+            trigger == KeyStroke(KEY_SLASH, True)
+            and bool(keys)
+            and keys[-1] == KeyStroke(KEY_SEMICOLON, True)
+            and trigger_ts is not None
+            and self._last_printable_ts > 0.0
+            and 0.0 <= (trigger_ts - self._last_printable_ts) <= 0.15
+        )
 
         if poisoned or not keys:
             now = time.monotonic()
@@ -1959,6 +1967,7 @@ class AutoSwitchDaemon:
                         trigger_shift=trigger.shift,
                         open_single_quote=was_open_single_quote,
                         enter_graze_apos=enter_graze_apos,
+                        question_graze_colon=question_graze_colon,
                         clause_end=is_enter,
                     )
                 )
@@ -1966,12 +1975,14 @@ class AutoSwitchDaemon:
                     typo = self.detector.suggest_missing_space_typo(keys, current_layout)
                 delete_typo_count = len(keys)
                 replaced_prev_word = False
+                replaced_prev_count = 0
                 if (
                     (typo is None or typo.kind in ("omit", "repeat", "insert"))
                     and prior_chain
                     and prior_chain[-1].layout == current_layout
                     and prior_chain[-1].trigger is not None
                     and prior_chain[-1].trigger.code == KEY_SPACE
+                    and not prior_chain[-1].extra_triggers
                     and (now - prior_chain[-1].timestamp) <= 6.0
                 ):
                     prev_w = prior_chain[-1]
@@ -1993,6 +2004,7 @@ class AutoSwitchDaemon:
                         typo = space_typo
                         delete_typo_count = len(prev_w.keys) + 1 + len(keys)
                         replaced_prev_word = True
+                        replaced_prev_count = 1
                     elif typo is None and prev_tail_keys:
                         ctx_res = self.detector.suggest_context_typo(
                             prev_tail_keys, keys, current_layout
@@ -2003,6 +2015,49 @@ class AutoSwitchDaemon:
                             if replaces_prev:
                                 delete_typo_count = len(prev_tail_keys) + 1 + len(keys)
                                 replaced_prev_word = last_sp < 0
+                                replaced_prev_count = 1 if last_sp < 0 else 0
+                        if (
+                            typo is None
+                            and last_sp < 0
+                            and len(prior_chain) >= 2
+                            and prior_chain[-2].layout == current_layout
+                            and prior_chain[-2].trigger is not None
+                            and prior_chain[-2].trigger.code == KEY_SPACE
+                            and not prior_chain[-2].extra_triggers
+                            and (prev_w.timestamp - prior_chain[-2].timestamp) <= 6.0
+                        ):
+                            prev2_w = prior_chain[-2]
+                            prev2_last_sp = -1
+                            for sp2_i, sp2_ks in enumerate(prev2_w.keys):
+                                if sp2_ks.code == KEY_SPACE:
+                                    prev2_last_sp = sp2_i
+                            prev2_tail_keys = (
+                                prev2_w.keys[prev2_last_sp + 1 :]
+                                if prev2_last_sp >= 0
+                                else prev2_w.keys
+                            )
+                            if prev2_tail_keys:
+                                tri_res = self.detector.suggest_trigram_context_typo(
+                                    prev2_tail_keys, prev_w.keys, keys, current_layout
+                                )
+                                if tri_res is not None:
+                                    tri_typo, tri_prev_cnt = tri_res
+                                    if tri_prev_cnt == 1:
+                                        typo = tri_typo
+                                        delete_typo_count = len(prev_w.keys) + 1 + len(keys)
+                                        replaced_prev_word = True
+                                        replaced_prev_count = 1
+                                    elif tri_prev_cnt == 2:
+                                        typo = tri_typo
+                                        delete_typo_count = (
+                                            len(prev2_tail_keys)
+                                            + 1
+                                            + len(prev_w.keys)
+                                            + 1
+                                            + len(keys)
+                                        )
+                                        replaced_prev_word = True
+                                        replaced_prev_count = 2 if prev2_last_sp < 0 else 1
                         if (
                             typo is None
                             and prev_w.omit_appended_char
@@ -2068,8 +2123,9 @@ class AutoSwitchDaemon:
                     )
                     if ok_t:
                         self._switch_count += 1
-                        if replaced_prev_word and self._word_chain:
-                            self._word_chain.pop()
+                        for _ in range(replaced_prev_count):
+                            if self._word_chain:
+                                self._word_chain.pop()
                         omit_appended_ch = ""
                         if (
                             trigger.code == KEY_SPACE

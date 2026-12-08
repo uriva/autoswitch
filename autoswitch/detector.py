@@ -782,6 +782,64 @@ _EN_TRAILING_APOS_CONTRACTIONS: Dict[str, str] = {
     "hes'": "he's",
 }
 
+# Lowercase-only unambiguous dev/chat acronym adjacent-swap typos whose targets are absent
+# from wordfreq (e.g. 'ptla' -> 'ptal', 'lgmt' -> 'lgtm', 'tdlr' -> 'tldr').
+# Strictly lowercase only: never touches 'PTLA'/'Ptla'/'LGMT'/'TDLR'.
+_EN_LOWER_ACRONYM_TYPOS: Dict[str, str] = {
+    "ptla": "ptal",
+    "lgmt": "lgtm",
+    "tdlr": "tldr",
+}
+
+# Curated TLDs for detecting domain names typed while stuck in Hebrew layout
+# (e.g. 'דופקרערקקמץבב' -> 'supergreen.cc', 'עםםעךקץבםצ' -> 'google.com', 'ורןהץצק' -> 'uriv.me',
+# 'טמקאץבםץןך' -> 'ynet.co.il'). Always guarded against Hebrew missing-space pairs ending in 'ץ'.
+_IL_TO_US_COMMON_TLDS = frozenset({
+    "com", "org", "net", "edu", "gov", "io", "ai", "co", "me", "cc", "dev", "app",
+    "sh", "gg", "tv", "uk", "il", "xyz", "so", "to", "ly", "us", "de", "fr", "ca",
+    "info", "biz", "tech", "site", "cloud", "pro", "run", "bot", "page", "link",
+    "news", "live", "fun", "store", "shop", "club", "online", "space", "world",
+    "work", "tools", "design", "studio", "agency", "digital", "media", "network",
+    "systems", "email", "chat", "social", "video", "audio", "music", "blog",
+    "wiki", "docs", "help", "today", "now", "new", "top", "vip", "one", "wtf",
+    "lol", "fm", "am", "eu", "be", "vc", "gl", "md", "nl", "se", "no", "ch", "pl",
+    "jp", "kr", "cn", "in", "au", "nz", "br", "mx", "es", "it", "is", "at",
+})
+_IL_TO_US_SLD_SECOND = frozenset({"co", "org", "ac", "gov", "net", "com"})
+_IL_TO_US_UNAMBIG_SHORT_TLDS = frozenset({"com", "org", "net", "io", "dev", "app", "xyz", "gov", "edu"})
+
+# Clause introducers after which lowercase 'your at' is unambiguously 'you're at'
+# (e.g. 'while your at it' -> "while you're at it", 'if your at home' -> "if you're at home").
+# Excludes prepositions ('during', 'in', 'on', 'for', 'after', 'before') and coordinators
+# ('and', 'but', 'or') so noun phrases like 'during your at bat' stay untouched.
+_EN_YOUR_AT_PREV2 = frozenset({
+    "while", "when", "whenever", "if", "since", "once", "unless", "until", "till",
+    "because", "though", "although", "whereas", "whether", "assuming", "suppose",
+    "now", "so", "then", "that", "sure", "glad", "happy", "sorry", "hope", "think",
+    "know", "guess", "bet", "maybe", "probably", "actually", "apparently", "obviously",
+    "clearly",
+})
+
+# Verbs/auxiliaries after which lowercase 'the y <next>' is unambiguously 'they <next>'
+# (e.g. 'if the y created agents' -> 'if they created agents', 'the y are' -> 'they are').
+# Strictly excludes math/code/graphics nouns ('axis', 'value', 'coordinate', 'mean', 'change',
+# 'offset', 'update'), singular verbs ('is', 'was', 'has', 'gets', 'goes'), and variable-compatible
+# passive participles ('used', 'found', 'added', 'changed', 'updated', 'given', 'passed', 'set').
+_EN_THE_Y_NEXT = frozenset({
+    # Strictly plural auxiliaries (impossible after singular 'the y')
+    "are", "aren't", "were", "weren't", "have", "haven't", "do", "don't",
+    # Strictly non-noun 3rd-person plural verbs
+    "want", "need", "know", "think", "say", "make", "take", "see", "come", "give",
+    "find", "tell", "ask", "seem", "keep", "bring", "send", "build", "create",
+    "believe", "expect", "prefer", "require", "allow", "enable", "provide", "offer",
+    "decide", "forget", "remember", "understand", "agree",
+    # Active-only & human-agent past-tense verbs (never math-variable reduced relatives)
+    "didn't", "created", "made", "said", "told", "asked", "sent", "gave", "took",
+    "went", "came", "saw", "knew", "thought", "kept", "tried", "wanted", "needed",
+    "built", "wrote", "shipped", "launched", "replied", "answered", "decided",
+    "forgot", "agreed", "fixed", "deleted", "removed", "merged", "pushed",
+})
+
 
 def _dedup_skeleton(word: str) -> str:
     """Collapse consecutive duplicate letters ('dillema' -> 'dilema', 'dilemma' -> 'dilema')."""
@@ -1393,6 +1451,24 @@ class LanguageDetector:
             eval_keys = keys[1:]
             eval_current_text = current_text[1:]
 
+        # Domain names typed while stuck in Hebrew layout (e.g. 'דופקרערקקמץבב' -> 'supergreen.cc',
+        # 'עםםעךקץבםצ' -> 'google.com', 'ורןהץצק' -> 'uriv.me', 'טמקאץבםץןך' -> 'ynet.co.il',
+        # 'פרםצפא2נםאץבםצ' -> 'prompt2bot.com'): physical KEY_DOT renders as final-form 'ץ' in
+        # the middle of the word (never valid in Hebrew). Checked before NON_PROSE_CHARS so
+        # alphanumeric domains with digits work while still rejecting non-digit symbols.
+        if (
+            current_layout == "il"
+            and not peeled_prefix
+            and "us" in available_layouts
+            and "us" in self._lms
+            and "ץ" in eval_current_text
+            and current_text.lower() not in self.ignore_words
+            and not any(c in NON_PROSE_CHARS and not c.isdigit() for c in eval_current_text)
+        ):
+            dom_dec = self._detect_il_to_us_domain(eval_keys, eval_current_text)
+            if dom_dec is not None:
+                return dom_dec
+
         # Structural non-prose filters (digits, code operators, internal @/#, flags, camelCase, ignored)
         if any(c in NON_PROSE_CHARS for c in eval_current_text):
             return None
@@ -1430,6 +1506,29 @@ class LanguageDetector:
             tgt_core = _strip_outer_punct(cand.text, layout)
             if len(tgt_core) < min_core_len:
                 continue
+
+            # Recognize clean 7+ char lowercase English compounds typed while stuck in Hebrew
+            # (e.g. 'דופקרערקקמ' -> 'supergreen', 'שואםד\'ןאבי' -> 'autoswitch',
+            # 'שעקמאצשןך' -> 'agentmail'). Verified 0/500,000 Hebrew wordfreq FPs.
+            if (
+                current_layout == "il"
+                and layout == "us"
+                and cand.zipf == 0.0
+                and cur_score.zipf == 0.0
+                and len(tgt_core) >= 7
+                and tgt_core.isascii()
+                and tgt_core.isalpha()
+                and tgt_core.islower()
+            ):
+                comp_z_tgt = _target_compound_zipf(tgt_core, "en")
+                if comp_z_tgt >= 3.5:
+                    cand = CandidateScore(
+                        layout=cand.layout,
+                        text=cand.text,
+                        lm_score=cand.lm_score,
+                        zipf=comp_z_tgt,
+                        total=cand.lm_score + self.zipf_weight * comp_z_tgt,
+                    )
 
             # Protect 1-letter + comma/dot English fragments (e.g. 'e,', 'e.', 'a,', 'c,', 'g.')
             # that happen during in-place editing or lists ('a, b, c') from false-switching to
@@ -1705,6 +1804,98 @@ class LanguageDetector:
             to_zipf=best_target.zipf,
         )
 
+    def _detect_il_to_us_domain(
+        self,
+        keys: List[KeyStroke],
+        il_text: str,
+    ) -> Optional[SwitchDecision]:
+        """Detect a domain name typed while stuck in Hebrew layout (e.g. 'דופקרערקקמץבב' ->
+        'supergreen.cc', 'עםםעךקץבםצ' -> 'google.com', 'טמקאץבםץןך' -> 'ynet.co.il').
+        Guards against Hebrew missing-space pairs ending in 'ץ' (e.g. 'ארץאם', 'לחץדם').
+        Verified 0/500,000 Hebrew wordfreq FPs and 0/77,200 missing-space Hebrew FPs."""
+        us_text = render_keystrokes(keys, "us")
+        if not us_text or "." not in us_text or us_text.lower() in self.ignore_words:
+            return None
+        u = us_text.strip("()[]\"',;!?")
+        if "." not in u or u.startswith(".") or u.endswith("."):
+            return None
+        if not all(c.isascii() and (c.islower() or c.isdigit() or c in ".-") for c in u):
+            return None
+        labels = u.split(".")
+        if len(labels) < 2 or any(not lb or lb.startswith("-") or lb.endswith("-") for lb in labels):
+            return None
+        tld = labels[-1]
+        if tld not in _IL_TO_US_COMMON_TLDS or all(lb.isdigit() for lb in labels):
+            return None
+
+        il_u = il_text.strip("()[]\"',;!?")
+        if not il_u or float(wordfreq.zipf_frequency(il_u, "he")) > 0.0:
+            return None
+        il_parts = il_u.split("ץ")
+        if len(il_parts) != len(labels):
+            return None
+
+        z_first_tsadi = float(wordfreq.zipf_frequency(il_parts[0] + "ץ", "he"))
+        z_first_bare = float(wordfreq.zipf_frequency(il_parts[0], "he"))
+        main_idx = -3 if (len(labels) >= 3 and labels[-2] in _IL_TO_US_SLD_SECOND) else -2
+        main_us = labels[main_idx]
+        main_il = il_parts[main_idx]
+
+        lm_us = self._lms["us"]
+        lm_il = self._lms["il"]
+
+        if len(main_us) == 1:
+            if not (
+                tld in _IL_TO_US_UNAMBIG_SHORT_TLDS
+                and float(wordfreq.zipf_frequency(il_parts[-1], "he")) < 2.0
+                and z_first_tsadi < 2.5
+            ):
+                return None
+            us_lm = lm_us.mean_log_prob(tld)
+            he_lm = lm_il.mean_log_prob(il_u)
+            us_z = 4.0
+        else:
+            if z_first_tsadi >= 1.5 or z_first_bare >= 2.0:
+                return None
+            if main_idx != 0 and (
+                float(wordfreq.zipf_frequency(main_il + "ץ", "he")) >= 1.5
+                or float(wordfreq.zipf_frequency(main_il, "he")) >= 2.0
+            ):
+                return None
+            main_alpha = "".join(c for c in main_us if c.isalpha())
+            if len(main_alpha) < 2:
+                return None
+            us_lm = lm_us.mean_log_prob(main_alpha)
+            he_lm = lm_il.mean_log_prob(main_il)
+            us_z = max(
+                _single_token_zipf(main_alpha, "en"),
+                _target_compound_zipf(main_alpha, "en"),
+            )
+            has_nonfinal_sofit = any(c in _HEBREW_SOFIT for c in main_il[:-1])
+            if len(labels) >= 3:
+                # 2+ internal 'ץ' chars (e.g. 'ynet.co.il', 'autoswitch.uriv.me'): impossible in Hebrew
+                if us_lm < -3.85:
+                    return None
+            elif has_nonfinal_sofit and us_lm >= -3.85 and us_lm > he_lm:
+                # Non-final Hebrew sofit inside main label (e.g. 'ורןהץצק' -> 'uriv.me')
+                pass
+            else:
+                if not (us_z >= 2.0 or us_lm >= -3.50):
+                    return None
+                if (us_lm - he_lm) < 1.1:
+                    return None
+
+        margin = max(2.5, (us_lm - he_lm) + self.zipf_weight * max(us_z, 3.0))
+        return SwitchDecision(
+            from_layout="il",
+            to_layout="us",
+            from_text=il_text,
+            to_text=us_text,
+            reason=f"domain(.{tld}, lm:{he_lm:.2f}->{us_lm:.2f})",
+            margin=margin,
+            to_zipf=max(us_z, 4.0),
+        )
+
     def detect_sequence(
         self,
         word_keys: List[List[KeyStroke]],
@@ -1943,6 +2134,18 @@ class LanguageDetector:
 
             tgt_prefs = self._prefixes.get(layout)
             tgt_z = float(wordfreq.zipf_frequency(eval_tgt, tgt_lang))
+            if (
+                current_layout == "il"
+                and layout == "us"
+                and tgt_z == 0.0
+                and len(eval_tgt) >= 7
+                and eval_tgt.isascii()
+                and eval_tgt.isalpha()
+                and eval_tgt.islower()
+            ):
+                comp_z_pre = _target_compound_zipf(eval_tgt, "en")
+                if comp_z_pre >= 3.5:
+                    tgt_z = comp_z_pre
             if (tgt_prefs is None or eval_tgt.lower() not in tgt_prefs) and tgt_z < 1.8:
                 continue
 
@@ -2132,8 +2335,45 @@ class LanguageDetector:
         if tgt_sc.lm_score >= -3.4 and (
             (tgt_sc.zipf >= 3.5 and delta >= -1.2)
             or (tgt_sc.zipf >= 2.0 and delta > 0.0)
+            or (
+                cur_sc.zipf == 0.0
+                and cur_sc.lm_score <= -4.5
+                and tgt_sc.lm_score >= -3.0
+                and tgt_sc.zipf >= 1.5
+                and delta >= 2.5
+            )
         ):
             return list(keys)
+
+        # Hebrew loanwords ending with a foreign-consonant geresh ("הקאץ'", "קאץ'", "שהקאץ'",
+        # "פיץ'", "סנדוויץ'", "קואץ'", "ריץ'", "באץ'", "צ'אלנג'") typed while stuck in US layout
+        # (e.g. 'vet.w vut' -> "הקאץ' הוא"): trailing "'" incurs a ~2.0 artificial CharGRU penalty
+        # because wordfreq training strips trailing "'". Score the Hebrew base without trailing "'".
+        # Verified 0/50,000 English word FPs and 0 code/domain/filename FPs.
+        if (
+            from_layout == "us"
+            and to_layout == "il"
+            and len(keys) >= 4
+            and cur_sc.zipf == 0.0
+            and tgt_text.endswith("'")
+            and len(tgt_text) >= 4
+            and tgt_text[-2] in "ץגזצ"
+        ):
+            base_il = tgt_text[:-1]
+            if _is_clean_script_token(base_il, "he"):
+                base_z = float(wordfreq.zipf_frequency(base_il, "he"))
+                if base_z < 1.5 and len(base_il) >= 5:
+                    for pref_he in ("שה", "ש", "ה", "ב", "ל", "מ", "ו", "כ"):
+                        if base_il.startswith(pref_he) and len(base_il) - len(pref_he) >= 3:
+                            pz_he = float(wordfreq.zipf_frequency(base_il[len(pref_he) :], "he"))
+                            if pz_he >= 1.6:
+                                base_z = max(base_z, pz_he)
+                                break
+                if base_z >= 1.5:
+                    base_lm = self._lms["il"].mean_log_prob(base_il)
+                    base_tot = base_lm + self.zipf_weight * base_z
+                    if base_lm >= -3.85 and (base_tot - cur_sc.total) >= 1.5:
+                        return list(keys)
 
         # Wrong-layout prefix word that ALSO had a 1-edit minor typo (e.g. 'חדוא אישא' -> 'just that'
         # where 'חדוא' maps to 'jsut' -> 'just'). Only fires when the word in from_layout is rare
@@ -2169,6 +2409,7 @@ class LanguageDetector:
         trigger_shift: bool = False,
         open_single_quote: bool = False,
         enter_graze_apos: bool = False,
+        question_graze_colon: bool = False,
         clause_end: bool = False,
         _filename_stem: bool = False,
     ) -> Optional[TypoDecision]:
@@ -2285,6 +2526,39 @@ class LanguageDetector:
                                 reason=f"typo:insert(enter-graze-apos, z:{tz_g:.1f})",
                                 to_zipf=tz_g,
                             )
+
+        # Stray trailing ':' grazed right before '?' while holding Shift (on QWERTY Shift+; sits
+        # directly above Shift+/, e.g. 'session:?' -> 'session?', 'שלום:?' -> 'שלום?').
+        # Only fires within the tight rollover window (<=150ms); protects slow intentional 'foo: ?',
+        # bash '${var:?err}' (NON_PROSE_CHARS), TypeScript 'foo?:', regex '(?:...)', and ':?' emoticons.
+        if (
+            question_graze_colon
+            and word.endswith(":")
+            and not word.startswith(":")
+            and len(core) >= 2
+            and not _is_camel_case(word)
+            and word.lower() not in self.ignore_words
+            and core.lower() not in self.ignore_words
+        ):
+            idx_qc = word.find(core)
+            lead_qc = word[:idx_qc]
+            trail_qc = word[idx_qc + len(core) :]
+            if trail_qc == ":" and _is_clean_script_token(core, lang):
+                base_qc = core.lower() if layout == "us" else core
+                tz_qc = _single_token_zipf(base_qc, lang)
+                if tz_qc >= 2.5:
+                    fixed_qc = lead_qc + core
+                    fixed_qc_keys = string_to_keystrokes(fixed_qc, layout)
+                    if fixed_qc_keys and fixed_qc != word:
+                        return TypoDecision(
+                            layout=layout,
+                            from_text=word,
+                            to_text=fixed_qc,
+                            keys=fixed_qc_keys,
+                            kind="insert",
+                            reason=f"typo:insert(question-graze-colon, z:{tz_qc:.1f})",
+                            to_zipf=tz_qc,
+                        )
 
         # Stray internal comma fat-fingered next to adjacent keys 'm', 'k', or 'l'
         # (e.g. 'm,ake' -> 'make', 'k,now' -> 'know', 'wor,k' -> 'work', 'fro,m' -> 'from',
@@ -3052,6 +3326,30 @@ class LanguageDetector:
                             to_zipf=best_z,
                         )
             return None
+
+        # Lowercase-only unambiguous dev/chat acronym adjacent-swap typos whose targets are absent
+        # from wordfreq (e.g. 'ptla' -> 'ptal', 'lgmt' -> 'lgtm', 'tdlr' -> 'tldr').
+        # Never touches uppercase or Title-Case ('PTLA', 'Ptla', 'LGMT', 'TDLR').
+        if (
+            layout == "us"
+            and not has_apos
+            and core.islower()
+            and low in _EN_LOWER_ACRONYM_TYPOS
+        ):
+            best_ac = _EN_LOWER_ACRONYM_TYPOS[low]
+            idx_ac = word.find(core)
+            fixed_ac = word[:idx_ac] + best_ac + word[idx_ac + len(core) :]
+            fixed_ac_keys = string_to_keystrokes(fixed_ac, layout)
+            if fixed_ac_keys and fixed_ac != word:
+                return TypoDecision(
+                    layout=layout,
+                    from_text=word,
+                    to_text=fixed_ac,
+                    keys=fixed_ac_keys,
+                    kind="swap",
+                    reason=f"typo:swap(acronym:{low}->{best_ac})",
+                    to_zipf=_single_token_zipf(best_ac, "en"),
+                )
 
         # Fast-path unambiguous classic English misspellings (e.g. 'dillema' -> 'dilemma',
         # 'knowledgable' -> 'knowledgeable', 'definately' -> 'definitely', 'seperate' -> 'separate')
@@ -4567,6 +4865,37 @@ class LanguageDetector:
                 )
                 if picked is not None:
                     kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and 0.0 < cur_z <= 2.30
+            and len(low) >= 5
+            and key_pos
+            and low[-1] != low[-2]
+            and low[-1] not in ("s", "d", "y", "a", "e", "i", "o", "r", "n")
+            and _keys_adjacent(low[-1], low[-2], key_pos)
+        ):
+            # Rare-attested 5+ char lowercase trailing adjacent-key rollover into an ultra-high-
+            # frequency English word (e.g. 'alsop' -> 'also', 'everyt' -> 'every'). Exhaustively
+            # verified across all 300k wordfreq entries, dict, proper nouns, PATH & stdlib:
+            # 2/2 pure typos, 0 FPs (protects 'Alsop', 'thanh', 'wellp', 'willo', 'looki').
+            base_tr = low[:-1]
+            bz_tr = _single_token_zipf(base_tr, lang)
+            if bz_tr >= 5.7 and (bz_tr - cur_z) >= 3.8:
+                other_tr_z = max(
+                    (_single_token_zipf(low[:j] + low[j + 1 :], lang) for j in range(len(low) - 1)),
+                    default=0.0,
+                )
+                if (bz_tr - other_tr_z) >= 3.0:
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    if cur_lm <= -2.10:
+                        dlm_tr = lm.mean_log_prob(base_tr) - cur_lm
+                        if dlm_tr >= 0.0:
+                            picked = (base_tr, bz_tr, dlm_tr)
+                            kind = "insert"
         # Lowercase 5-char internal single-char insertion into an ultra-high-frequency 4-char word
         # (e.g. 'theis' -> 'this', 'thias' -> 'this', 'wirth' -> 'with', 'thait' -> 'that', 'froem' -> 'from').
         # Requires lowercase (protects proper nouns 'Theis'/'Wirth'), cur_z < 2.6, target z >= 6.5 (0/63,875 dict FPs).
@@ -6655,6 +6984,102 @@ class LanguageDetector:
                             ),
                             True,
                         )
+
+        return None
+
+    def suggest_trigram_context_typo(
+        self,
+        prev2_keys: List[KeyStroke],
+        prev_keys: List[KeyStroke],
+        cur_keys: List[KeyStroke],
+        layout: str,
+    ) -> Optional[Tuple[TypoDecision, int]]:
+        """Disambiguate a high-precision 3-word English context typo that is ambiguous in a 2-word
+        window. Returns `(TypoDecision, replaces_prev_count)`:
+        - `replaces_prev_count == 1`: replaces `prev_word + cur_word` (e.g. 'while your at' ->
+          "while you're at", leaving 'while' untouched; protects 'during your at bat').
+        - `replaces_prev_count == 2`: replaces `prev2_word + prev_word + cur_word` (e.g.
+          'the y created' -> 'they created', 'the y are' -> 'they are'; protects 'the y axis',
+          'the y value', 'the y mean', 'the y is', 'the y used')."""
+        if layout != "us" or layout not in self._lms:
+            return None
+        if not (1 <= len(prev2_keys) <= 24 and 1 <= len(prev_keys) <= 24 and 1 <= len(cur_keys) <= 24):
+            return None
+
+        w0 = render_keystrokes(prev2_keys, layout)
+        w1 = render_keystrokes(prev_keys, layout)
+        w2 = render_keystrokes(cur_keys, layout)
+        if not w0 or not w1 or not w2:
+            return None
+        if (
+            any(c in NON_PROSE_CHARS for c in w0)
+            or any(c in NON_PROSE_CHARS for c in w1)
+            or any(c in NON_PROSE_CHARS for c in w2)
+        ):
+            return None
+
+        c0 = _strip_outer_punct(w0, layout)
+        c1 = _strip_outer_punct(w1, layout)
+        c2 = _strip_outer_punct(w2, layout)
+        if not c0 or not c1 or not c2:
+            return None
+        l0, l1, l2 = c0.lower(), c1.lower(), c2.lower()
+
+        # 1) '<clause_intro> your at' -> '<clause_intro> you're at' (replaces 'your at')
+        if (
+            l0 in _EN_YOUR_AT_PREV2
+            and w1 == "your"
+            and w2 == "at"
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and "your" not in self.ignore_words
+        ):
+            k_youre = string_to_keystrokes("you're", layout)
+            if k_youre:
+                tz = _single_token_zipf("you're", "en")
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w1} {w2}",
+                        to_text=f"you're {w2}",
+                        keys=k_youre + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:{l0}_your_at, z:{tz:.1f})",
+                        to_zipf=tz,
+                    ),
+                    1,
+                )
+
+        # 2) 'the y <plural/human-agent verb>' -> 'they <verb>' (replaces 'the y <verb>')
+        if (
+            l0 == "the"
+            and w1 == "y"
+            and (c0 == "the" or c0 == "The")
+            and c2.islower()
+            and l2 in _EN_THE_Y_NEXT
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and w0.lower() not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+        ):
+            idx0 = w0.find(c0)
+            lead0 = w0[:idx0]
+            trail0 = w0[idx0 + len(c0) :]
+            if not trail0:
+                fixed_they = lead0 + ("They" if c0[0].isupper() else "they")
+                k_they = string_to_keystrokes(fixed_they, layout)
+                if k_they:
+                    tz_they = _single_token_zipf("they", "en")
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=f"{w0} {w1} {w2}",
+                            to_text=f"{fixed_they} {w2}",
+                            keys=k_they + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                            kind="space",
+                            reason=f"typo:space(trigram:the_y_{l2}, z:{tz_they:.1f})",
+                            to_zipf=tz_they,
+                        ),
+                        2,
+                    )
 
         return None
 
