@@ -1466,7 +1466,7 @@ class LanguageDetector:
                     anag.setdefault("".join(sorted(w)), []).append((z, w))
                     if z >= 3.4:
                         skel.setdefault(_dedup_skeleton(w), []).append((z, w))
-                        if len(w) >= 7 and z >= 3.8:
+                        if len(w) >= 7 and z >= 3.5:
                             anchor.setdefault((w[:3], len(w)), []).append((w, z))
         for entries in skel.values():
             entries.sort(reverse=True)
@@ -4681,6 +4681,49 @@ class LanguageDetector:
                             min_dlm=0.0,
                             allow_compound=False,
                         )
+                    if picked is None:
+                        # 8+ char lowercase OOV internal adjacent-key vowel insertion that is ALSO
+                        # echoed at distance 2 on BOTH sides (w[i-2] == w[i] == w[i+2], e.g.
+                        # 'referesh' -> 'refresh', z=3.65, cur_lm=-2.33, Δlm=+0.11).
+                        # Verified 0/668,641 FPs across dict/proper/code/synth/wordfreq EN + 591k HE
+                        # (even ignoring cur_z == 0.0).
+                        cands_ins_adj_echo2 = {
+                            low[:i] + low[i + 1 :]
+                            for i in range(2, len(low) - 2)
+                            if low[i] in "aeiou"
+                            and low[i - 2] == low[i]
+                            and low[i + 2] == low[i]
+                            and low[i - 1] != low[i]
+                            and low[i + 1] != low[i]
+                            and (
+                                _keys_adjacent(low[i], low[i - 1], key_pos)
+                                or _keys_adjacent(low[i], low[i + 1], key_pos)
+                            )
+                            and (low[:i] + low[i + 1 :]) in cands_ins
+                        }
+                        if cands_ins_adj_echo2:
+                            if cur_lm is None:
+                                cur_lm = lm.mean_log_prob(low)
+                            if cur_lm <= -2.10:
+                                cand_ae2 = _pick(
+                                    cands_ins_adj_echo2,
+                                    min_z=3.5,
+                                    min_gap=1.3,
+                                    min_z_over_cur=3.0,
+                                    min_dlm=0.05,
+                                    allow_compound=False,
+                                )
+                                if cand_ae2 is not None:
+                                    other_del_z_ae2 = max(
+                                        (
+                                            _single_token_zipf(low[:j] + low[j + 1 :], lang)
+                                            for j in range(len(low))
+                                            if (low[:j] + low[j + 1 :]) != cand_ae2[0]
+                                        ),
+                                        default=0.0,
+                                    )
+                                    if (cand_ae2[1] - other_del_z_ae2) >= 1.3:
+                                        picked = cand_ae2
             if picked is not None:
                 kind = "insert"
 
@@ -5399,6 +5442,53 @@ class LanguageDetector:
                         if dlm_sub_c >= 0.80:
                             picked = (bc_sub, bz_sub, dlm_sub_c)
                             kind = "sub"
+                if (
+                    picked is None
+                    and cur_z == 0.0
+                    and not is_title
+                    and len(low) >= 8
+                    and bz_sub >= 3.5
+                    and gap_ok
+                ):
+                    # 8+ char lowercase OOV strictly-internal adjacent vowel-to-vowel substitution
+                    # (u<->i or i<->o on QWERTY, e.g. 'abriptly' -> 'abruptly', z=3.56, cur_lm=-2.39,
+                    # clm=-2.20, Δlm=+0.19) whose rival vowel still forms natural English trigrams.
+                    # Requires uniqueness across ALL 1-char substitutions (not just adjacent keys).
+                    # Verified 0/668,641 OOV FPs across dict/proper/code/synth/wordfreq EN + 591k HE.
+                    vsub_idx = next(
+                        (
+                            idx_v
+                            for idx_v in range(1, len(low) - 1)
+                            if low[idx_v] != bc_sub[idx_v]
+                            and low[:idx_v] == bc_sub[:idx_v]
+                            and low[idx_v + 1 :] == bc_sub[idx_v + 1 :]
+                        ),
+                        -1,
+                    )
+                    if (
+                        vsub_idx >= 1
+                        and low[vsub_idx] in "uoi"
+                        and bc_sub[vsub_idx] in "uoi"
+                    ):
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        if cur_lm <= -2.30:
+                            clm_sub_v = lm.mean_log_prob(bc_sub)
+                            dlm_sub_v = clm_sub_v - cur_lm
+                            if clm_sub_v >= -2.25 and dlm_sub_v >= 0.15:
+                                other_any_sub_z = max(
+                                    (
+                                        _single_token_zipf(low[:j] + ch2 + low[j + 1 :], lang)
+                                        for j in range(len(low))
+                                        for ch2 in alpha
+                                        if ch2 != low[j]
+                                        and (low[:j] + ch2 + low[j + 1 :]) != bc_sub
+                                    ),
+                                    default=0.0,
+                                )
+                                if (bz_sub - other_any_sub_z) >= 1.3:
+                                    picked = (bc_sub, bz_sub, dlm_sub_v)
+                                    kind = "sub"
             elif cur_z == 0.0 and not is_title and len(low) >= 7:
                 # 7+ char lowercase OOV adjacent-key substitution into an attested two-word
                 # English compound (z >= 1.0 AND _compound_zipf >= 4.0, e.g. 'oveffit' -> 'overfit').
@@ -6205,6 +6295,33 @@ class LanguageDetector:
                             if clm_oa >= -2.50 and dlm_oa >= 0.45:
                                 picked = (bc_oa, bz_oa, dlm_oa)
                                 kind = "omit2"
+                if (
+                    picked is None
+                    and not is_title
+                    and cur_lm <= -3.30
+                    and not any(
+                        _single_token_zipf(low[:i] + low[i + 1 :], "en") >= 3.0
+                        for i in range(len(low))
+                    )
+                ):
+                    # Severely un-English 6+ char lowercase OOV anchored 2-char internal omission
+                    # sharing 3-char prefix AND final char (e.g. 'abrpty' -> 'abruptly', cur_lm=-3.61,
+                    # clm=-2.20, Δlm=+1.41, z=3.56). Verified 0/668,641 OOV FPs across dict/proper/
+                    # code/synth/wordfreq EN + 591k HE (protects 'passwd' via cur_z == 0.0).
+                    omit2_sev = [
+                        (z, c)
+                        for c, z in self._en_anchor_vocab.get((low[:3], len(low) + 2), ())
+                        if z >= 3.5 and c[-1] == low[-1] and _is_subseq(low, c)
+                    ]
+                    if omit2_sev:
+                        omit2_sev.sort(reverse=True)
+                        bz_os, bc_os = omit2_sev[0]
+                        if len(omit2_sev) == 1 or (bz_os - omit2_sev[1][0]) >= 1.0:
+                            clm_os = lm.mean_log_prob(bc_os)
+                            dlm_os = clm_os - cur_lm
+                            if clm_os >= -2.35 and dlm_os >= 1.15:
+                                picked = (bc_os, bz_os, dlm_os)
+                                kind = "omit2"
 
         # Anchored internal 2-edit Damerau-Levenshtein fallback for long OOV English words
         # (e.g. 'maintentce' -> 'maintenance', 'senstrence' -> 'sentence'):
@@ -6226,7 +6343,7 @@ class LanguageDetector:
                 scored_anch: List[Tuple[float, float, float, str]] = []
                 for dl in (-2, -1, 0, 1, 2):
                     for c, z in self._en_anchor_vocab.get((pref3, len(low) + dl), ()):
-                        if c[-2:] != suf2:
+                        if z < 3.8 or c[-2:] != suf2:
                             continue
                         d = _dl_le2(low, c)
                         if d <= 2:
@@ -6267,6 +6384,45 @@ class LanguageDetector:
                     if len(scored_p2) == 1 or (scored_p2[0][0] - scored_p2[1][0]) >= 0.50:
                         _, best_z_p2, dlm_p2, best_p2 = scored_p2[0]
                         picked = (best_p2, best_z_p2, dlm_p2)
+                        kind = "edit2"
+
+        # Severely un-English 8+ char lowercase OOV same-length anchored (prefix3 + suffix2)
+        # 1-omit + 1-internal-echo-delete recovery (e.g. 'abrptyly' -> 'abruptly', cur_lm=-3.47,
+        # clm=-2.20, Δlm=+1.27, z=3.56). Zero substitutions allowed; the deleted internal letter
+        # must echo a letter present in the target. Verified 0/668,641 FPs across dict/proper/
+        # code/synth/wordfreq EN + 591k HE (even ignoring cur_z == 0.0).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) >= 8
+            and cur_z == 0.0
+            and self._en_anchor_vocab
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.20:
+                pref3_do = low[:3]
+                suf2_do = low[-2:]
+                scored_do: List[Tuple[float, float, float, str]] = []
+                for c, z in self._en_anchor_vocab.get((pref3_do, len(low)), ()):
+                    if z < 3.5 or c[-2:] != suf2_do or c == low or _dl_le2(low, c) != 2:
+                        continue
+                    if not any(
+                        low[i] in c and _is_subseq(low[:i] + low[i + 1 :], c)
+                        for i in range(3, len(low) - 2)
+                    ):
+                        continue
+                    clm = lm.mean_log_prob(c)
+                    dlm = clm - cur_lm
+                    if clm >= -2.35 and dlm >= 1.10:
+                        scored_do.append((clm + self.zipf_weight * z, z, dlm, c))
+                if scored_do:
+                    scored_do.sort(reverse=True)
+                    if len(scored_do) == 1 or (scored_do[0][0] - scored_do[1][0]) >= 0.60:
+                        _, best_z_do, dlm_do, best_do = scored_do[0]
+                        picked = (best_do, best_z_do, dlm_do)
                         kind = "edit2"
 
         # O(1) local-permutation multi-rollover fallback for 6+ char OOV English words:

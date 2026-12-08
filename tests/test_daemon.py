@@ -3176,6 +3176,40 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertIn("boolean:transient:true", popen_cmds[0])
         self.assertIn("string:x-canonical-private-synchronous:autoswitch", popen_cmds[0])
 
+    def test_referesh_and_abruptly_variants_passthrough(self) -> None:
+        """Reports #1-#3 (Dec 9): passthrough replays for 'until a referesh, and the ',
+        'why did it stop abrpty?', 'why did it stop abrptyly?', and 'abriptly?' must fix
+        to 'refresh,' and 'abruptly?', while leaving Title-Case/UPPER/real words untouched."""
+        # Report #1: 'until a referesh, and the ' -> 'until a refresh, and the '
+        d1, dm1 = self._make_daemon("us")
+        evs1: List[RawKeyEvent] = []
+        for w in ("until", "a", "referesh,", "and", "the"):
+            evs1.extend(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm1.process_events(evs1)
+        self.assertEqual(d1.text, "until a refresh, and the ")
+
+        # Reports #2-#3: 'abrpty?', 'abrptyly?', 'abriptly?' -> 'abruptly?' on Shift+'/' ('?')
+        for typed_q in ("abrpty", "abrptyly", "abriptly"):
+            dq, dmq = self._make_daemon("us")
+            evsq: List[RawKeyEvent] = []
+            for w in ("why", "did", "it", "stop"):
+                evsq.extend(_tap_keystrokes(dq, string_to_keystrokes(w, "us"), trailing_space=True))
+            evsq.extend(_tap_keystrokes(dq, string_to_keystrokes(typed_q, "us"), trailing_space=False))
+            evsq.extend([
+                dq.physical_event(KEY_RIGHTSHIFT, 1),
+                dq.physical_event(KEY_SLASH, 1),
+                dq.physical_event(KEY_SLASH, 0),
+                dq.physical_event(KEY_RIGHTSHIFT, 0),
+            ])
+            dmq.process_events(evsq)
+            self.assertEqual(dq.text, "why did it stop abruptly?", f"Failed replay for {typed_q!r}?")
+
+        # Safety: Title-Case, ALL-CAPS, and real/code words stay untouched
+        for safe_w in ("Referesh,", "Abriptly", "ABRIPTLY", "passwd", "humidify"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

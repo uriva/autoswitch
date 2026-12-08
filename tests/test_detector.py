@@ -2214,6 +2214,65 @@ class TestDetector(unittest.TestCase):
             )
         )
 
+        # Reports #1-#3 (Dec 9):
+        # - Report #1: 8+ char lowercase OOV internal adjacent-key vowel insertion echoed at
+        #   distance 2 on both sides ('referesh' -> 'refresh', 'referesh,' -> 'refresh,').
+        # - Report #2: severely un-English anchored 2-char omission ('abrpty' -> 'abruptly')
+        #   and same-length anchored 1-omit + 1-internal-echo-delete ('abrptyly' -> 'abruptly').
+        # - Report #3: 8+ char lowercase OOV strictly-internal adjacent vowel-to-vowel sub
+        #   ('abriptly' -> 'abruptly').
+        # Protects Title-Case/UPPER/camelCase/code tokens, real dict words, and attested/foreign words.
+        for typed_r, exp_r, exp_kind in [
+            ("referesh", "refresh", "insert"),
+            ("referesh,", "refresh,", "insert"),
+            ("beteween", "between", "insert"),
+            ("perefect", "perfect", "insert"),
+            ("themeselves", "themselves", "insert"),
+            ("seceretary", "secretary", "insert"),
+            ("abrpty", "abruptly", "omit2"),
+            ("abrptyly", "abruptly", "edit2"),
+            ("abriptly", "abruptly", "sub"),
+        ]:
+            res_r9 = self.det.suggest_minor_typo(string_to_keystrokes(typed_r, "us"), "us")
+            self.assertIsNotNone(res_r9, f"Expected typo fix for {typed_r!r} -> {exp_r!r}")
+            self.assertEqual(res_r9.to_text, exp_r)
+            self.assertEqual(res_r9.kind, exp_kind)
+        for safe_r9 in (
+            "Referesh",
+            "REFERESH",
+            "reFeresh",
+            "referesh_1",
+            "refresh",
+            "funereal",
+            "andrewes",
+            "planetes",
+            "Abrpty",
+            "ABRPTY",
+            "Abrptyly",
+            "ABRPTYLY",
+            "abrpty_1",
+            "passwd",
+            "citoyens",
+            "craufurd",
+            "exeggcute",
+            "wanxiang",
+            "abrupt",
+            "abruptly",
+            "Abriptly",
+            "ABRIPTLY",
+            "abRiptly",
+            "abriptly_1",
+            "humidify",
+            "vapidity",
+            "nobelist",
+            "advocare",
+            "numerius",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_r9, "us"), "us"),
+                f"False positive minor typo fix on {safe_r9!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
