@@ -170,6 +170,15 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "at a",
         ),
     ),
+    # Lowercase 'egenerate' after 'good' is a leading-'r' omission for 'regenerate'
+    # (e.g. "sounds good egenerate plz" -> "sounds good regenerate plz"); standalone
+    # 'egenerate' stays ambiguous with 'degenerate' and is left untouched.
+    "egenerate": (
+        (
+            frozenset({"good"}),
+            "regenerate",
+        ),
+    ),
     # Lowercase 'fomr' after 'club' is the double-rollover typo for 'from', not 'form'
     # ("club fomr outside" -> "club from outside"); suggest_minor_typo abstains on this
     # ambiguous 4-char swap so this context rule can decide.
@@ -320,6 +329,12 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
+    # Lowercase 'i' before 'any' can only be the 'f'-omission typo 'if' ("else i any other
+    # note" -> "else if any other note"): a pronoun 'i' can never be followed directly by
+    # the determiner 'any'. Capital 'I' and pronoun uses before verbs stay untouched.
+    "i": (
+        (frozenset({"any"}), "if"),
+    ),
     "thnk": (
         (frozenset({"you", "god", "goodness", "him", "her", "them", "everyone"}), "thank"),
         (
@@ -7081,7 +7096,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -7252,6 +7267,32 @@ class LanguageDetector:
                         ),
                         2,
                     )
+
+        # 3) 'better t than' -> 'better than' (replaces 't than' with 'than'): a stray
+        # anticipatory 't' (first letter of 'than', typed ~30ms after the preceding space)
+        # wedged between 'better' and 'than' is unambiguously deletable once 'than' lands.
+        # Title/UPPER 'T'/'Than' and punctuated 'better,' stay untouched.
+        if (
+            c0 in ("better", "Better")
+            and w1 == "t"
+            and w2 == "than"
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and "better" not in self.ignore_words
+            and "than" not in self.ignore_words
+        ):
+            tz_than = _single_token_zipf("than", "en")
+            return (
+                TypoDecision(
+                    layout=layout,
+                    from_text=f"{w1} {w2}",
+                    to_text=w2,
+                    keys=list(cur_keys),
+                    kind="ctx",
+                    reason=f"typo:ctx(trigram:better_t_than, z:{tz_than:.1f})",
+                    to_zipf=tz_than,
+                ),
+                1,
+            )
 
         return None
 

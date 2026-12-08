@@ -1886,6 +1886,67 @@ class TestDetector(unittest.TestCase):
             self.assertIsNotNone(dec_tok, f"Expected legit US->IL switch for {us_tok!r} -> {exp_il!r}")
             self.assertEqual(dec_tok.to_text, exp_il)
 
+        # Reports #10-#12 (Dec 8 late):
+        # - 'good egenerate' -> 'regenerate' (leading-'r' omission; standalone 'egenerate'
+        #   stays ambiguous with 'degenerate' in suggest_minor_typo)
+        # - 'i any' -> 'if any' lookahead ('f' omission; pronoun 'i' before verbs and
+        #   capital 'I' stay untouched)
+        # - 'better t than' -> 'better than' trigram (stray anticipatory 't' deleted only
+        #   once 'than' confirms; 'better t-shirt', 'better T than', 'better, t than' safe)
+        res_eg = self.det.suggest_context_typo(
+            string_to_keystrokes("good", "us"), string_to_keystrokes("egenerate", "us"), "us"
+        )
+        self.assertIsNotNone(res_eg)
+        self.assertEqual(res_eg[0].to_text, "regenerate")
+        self.assertEqual(res_eg[1], False)
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("egenerate", "us"), "us"))
+        for w1_eg, w2_eg in [("bad", "egenerate"), ("good", "Egenerate"), ("good", "degenerate")]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_eg, "us"), string_to_keystrokes(w2_eg, "us"), "us"
+                ),
+                f"False positive egenerate context fix on {w1_eg!r} {w2_eg!r}",
+            )
+        res_ia = self.det.suggest_context_typo(
+            string_to_keystrokes("i", "us"), string_to_keystrokes("any", "us"), "us"
+        )
+        self.assertIsNotNone(res_ia)
+        self.assertEqual(res_ia[0].to_text, "if any")
+        self.assertEqual(res_ia[1], True)
+        for w1_ia, w2_ia in [("i", "give"), ("i", "treat"), ("I", "any"), ("else", "i")]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_ia, "us"), string_to_keystrokes(w2_ia, "us"), "us"
+                ),
+                f"False positive i-any lookahead fix on {w1_ia!r} {w2_ia!r}",
+            )
+        for w0_bt, w1_bt, w2_bt, exp_bt in [
+            ("better", "t", "than", "than"),
+            ("Better", "t", "than", "than"),
+        ]:
+            res_bt = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0_bt, "us"),
+                string_to_keystrokes(w1_bt, "us"),
+                string_to_keystrokes(w2_bt, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_bt, f"Expected trigram fix for {w0_bt!r} {w1_bt!r} {w2_bt!r}")
+            self.assertEqual(res_bt[0].to_text, exp_bt)
+            self.assertEqual(res_bt[1], 1)
+        for w0_bn, w1_bn, w2_bn in [
+            ("better", "t", "then"), ("worse", "t", "than"), ("better", "T", "than"),
+            ("better,", "t", "than"), ("better", "t-shirt", "design"), ("better", "t", "Than"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0_bn, "us"),
+                    string_to_keystrokes(w1_bn, "us"),
+                    string_to_keystrokes(w2_bn, "us"),
+                    "us",
+                ),
+                f"False positive better-t trigram fix on {w0_bn!r} {w1_bn!r} {w2_bn!r}",
+            )
+
         # Hebrew 'במאת' -> 'באמת' on clause-end (Enter or punctuation) & non-complement lookahead,
         # while keeping construct phrases ('במאת האחוזים', 'במאת השנים', 'במאת אלף', 'במאת ה-20') untouched,
         # plus deep-internal Hebrew adjacent-key fat-finger ('תכעסבי' -> 'תכעסי', protecting 'כבמקרה'/'ככלבלב')

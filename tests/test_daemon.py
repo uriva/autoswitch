@@ -2024,6 +2024,11 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("two ata devices", "two ata devices "),
             ("create an image of a club fomr outside", "create an image of a club from outside "),
             ("an image from outsdie", "an image from outside "),
+            ("sounds good egenerate plz", "sounds good regenerate plz "),
+            ("anything else i any other note i give", "anything else if any other note i give "),
+            ("anything else i give you", "anything else i give you "),
+            ("a new free model better t than", "a new free model better than "),
+            ("a better t-shirt design", "a better t-shirt design "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
