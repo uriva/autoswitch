@@ -3881,6 +3881,59 @@ class TestDaemonPassthrough(unittest.TestCase):
             self.assertEqual(di.text, f"שלום {en_word} ", f"IL->US {en_word!r} should switch cleanly")
             self.assertEqual(di.layout, "us")
 
+    def test_report11_etc_trailing_slash_no_idle_switch_to_hebrew(self) -> None:
+        """Report #11 (Dec 9): typing 'etc/' mid-English-sentence ('all have good avatars,
+        banners, bios etc/') and pausing 508ms before Backspace + '.' must NOT idle-switch
+        US->IL to 'קאב.' (turning the user's fix into 'קאבץ'). Unix dirs + '/' ('src/', 'var/',
+        'usr/', 'api/') also stay in US, while genuine Hebrew words + '.' typed in US
+        ('akuo/' -> 'שלום.', 'yuc/' -> 'טוב.', ',usv/' -> 'תודה.') still switch cleanly."""
+        # 1) Exact Report #11 sequence: idle pause after 'etc/', then user Backspace + '.'
+        d1, dm1 = self._make_daemon("us")
+        for w in ("the", "social", "hadnles", "all", "have", "good", "avatars,", "banners,", "bios"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("etc/", "us"), trailing_space=False))
+        self.assertFalse(dm1._try_idle_correction(now=dm1._last_key_time + 0.508))
+        self.assertEqual(d1.layout, "us")
+        self.assertEqual(d1.text, "the social handles all have good avatars, banners, bios etc/")
+
+        dot_code = string_to_keystrokes(".", "us")[0].code
+        t_bs = dm1._last_key_time + 0.510
+        dm1.process_events([
+            RawKeyEvent(code=KEY_BACKSPACE, value=1, timestamp=t_bs, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_BACKSPACE, value=0, timestamp=t_bs + 0.025, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=dot_code, value=1, timestamp=t_bs + 0.134, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=dot_code, value=0, timestamp=t_bs + 0.246, is_pointer=False, device_name="sim"),
+        ])
+        self.assertEqual(d1.layout, "us")
+        self.assertEqual(d1.text, "the social handles all have good avatars, banners, bios etc.")
+
+        # 2) Safety: Unix dirs and English words + '/' stay in US on both Space and idle pause
+        for tok in ("etc/", "src/", "var/", "usr/", "api/", "to/"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(tok, "us"), trailing_space=True))
+            self.assertEqual(ds.layout, "us", f"False Space switch on {tok!r}")
+            self.assertEqual(ds.text, f"{tok} ")
+            di, dmi = self._make_daemon("us")
+            dmi.process_events(_tap_keystrokes(di, string_to_keystrokes(tok, "us"), trailing_space=False))
+            self.assertFalse(dmi._try_idle_correction(now=dmi._last_key_time + 0.45))
+            self.assertEqual(di.layout, "us", f"False idle switch on {tok!r}")
+            self.assertEqual(di.text, tok)
+
+        # 3) Positive: genuine Hebrew words + '.' typed in US still switch cleanly
+        #    (mid-word for 'שלום.'/'תודה.', idle pause for 'טוב.'/'קצת.', and Space for all)
+        for he_word, via_idle in (("שלום.", False), ("טוב.", True), ("תודה.", False), ("קצת.", True)):
+            ks_he = string_to_keystrokes(he_word, "il")
+            dh, dmh = self._make_daemon("us")
+            dmh.process_events(_tap_keystrokes(dh, ks_he, trailing_space=True))
+            self.assertEqual(dh.layout, "il")
+            self.assertEqual(dh.text, f"{he_word} ")
+            dhi, dmhi = self._make_daemon("us")
+            dmhi.process_events(_tap_keystrokes(dhi, ks_he, trailing_space=False))
+            if via_idle:
+                self.assertTrue(dmhi._try_idle_correction(now=dmhi._last_key_time + 0.45))
+            self.assertEqual(dhi.layout, "il")
+            self.assertEqual(dhi.text, he_word)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

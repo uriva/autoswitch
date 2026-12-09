@@ -1628,6 +1628,40 @@ class LanguageDetector:
                 scores[layout] = self.score_candidate(text, layout)
         return scores
 
+    def _fair_us_slash_scores(
+        self,
+        cur_sc: CandidateScore,
+        tgt_sc: CandidateScore,
+    ) -> Tuple[CandidateScore, CandidateScore, bool]:
+        """Eliminate US trailing-'/' -> IL trailing-'.' scoring asymmetry: in US, '/' is not
+        stripped as outer punctuation and incurs a ~2.0 CharGRU penalty + zeroed Zipf, whereas
+        in IL physical KEY_SLASH renders as '.' which IS stripped. For clean English stems
+        followed by '/' (e.g. 'etc/' -> 'קאב.', 'src/' -> 'דרב.', 'var/' -> 'השר.', 'to/' ->
+        'אם.'), compare the bare US and IL stems symmetrically while keeping full-token text
+        for output. Preserves genuine Hebrew-plus-period words ('akuo/' -> 'שלום.', 'yuc/' ->
+        'טוב.', 'em,/' -> 'קצת.', ',usv/' -> 'תודה.')."""
+        if (
+            cur_sc.layout == "us"
+            and tgt_sc.layout == "il"
+            and cur_sc.text.endswith("/")
+            and tgt_sc.text.endswith(".")
+        ):
+            us_stem = cur_sc.text.rstrip("/")
+            il_stem = tgt_sc.text.rstrip(".")
+            if (
+                len(us_stem) >= self.min_word_length
+                and len(us_stem) == len(il_stem)
+                and _is_clean_script_token(us_stem, "en")
+            ):
+                s_cur = self.score_candidate(us_stem, "us")
+                s_tgt = self.score_candidate(il_stem, "il")
+                return (
+                    CandidateScore(cur_sc.layout, cur_sc.text, s_cur.lm_score, s_cur.zipf, s_cur.total),
+                    CandidateScore(tgt_sc.layout, tgt_sc.text, s_tgt.lm_score, s_tgt.zipf, s_tgt.total),
+                    True,
+                )
+        return cur_sc, tgt_sc, False
+
     def detect(
         self,
         keys: List[KeyStroke],
@@ -1721,6 +1755,7 @@ class LanguageDetector:
 
         min_core_len = max(self.min_word_length, 3) if sigil else self.min_word_length
         best_target: Optional[CandidateScore] = None
+        best_cur: CandidateScore = cur_score
         best_margin = 0.0
 
         for layout, cand in scores.items():
@@ -1734,6 +1769,9 @@ class LanguageDetector:
             if len(tgt_core) < min_core_len:
                 continue
 
+            eff_cur, cand, used_fair_slash = self._fair_us_slash_scores(cur_score, cand)
+            eff_cur_clean = used_fair_slash or (cur_core == eval_current_text)
+
             # Recognize clean 7+ char lowercase English compounds typed while stuck in Hebrew
             # (e.g. 'דופקרערקקמ' -> 'supergreen', 'שואםד\'ןאבי' -> 'autoswitch',
             # 'שעקמאצשןך' -> 'agentmail'), and 6+ char English compounds whose Hebrew
@@ -1743,7 +1781,7 @@ class LanguageDetector:
                 current_layout == "il"
                 and layout == "us"
                 and cand.zipf == 0.0
-                and cur_score.zipf == 0.0
+                and eff_cur.zipf == 0.0
                 and len(tgt_core) >= 6
                 and tgt_core.isascii()
                 and tgt_core.isalpha()
@@ -1759,9 +1797,9 @@ class LanguageDetector:
                         total=cand.lm_score + self.zipf_weight * comp_z_tgt,
                     )
                 elif (
-                    cur_score.lm_score <= -4.20
+                    eff_cur.lm_score <= -4.20
                     and cand.lm_score >= -3.10
-                    and (cand.lm_score - cur_score.lm_score) >= 1.50
+                    and (cand.lm_score - eff_cur.lm_score) >= 1.50
                 ):
                     sofit_comp_z = _il_sofit_to_us_compound_zipf(
                         cur_core, tgt_core, self._prefixes.get("il")
@@ -1804,12 +1842,12 @@ class LanguageDetector:
                 and len(tgt_core) >= 3
                 and tgt_core.isascii()
                 and tgt_core.isalpha()
-                and cur_score.zipf == 0.0
+                and eff_cur.zipf == 0.0
                 and cand.zipf >= 1.7
                 and cand.lm_score >= -5.25
                 and (
-                    cur_score.lm_score <= -5.20
-                    or (len(tgt_core) >= 4 and cand.zipf >= 3.5 and cur_score.lm_score <= -3.75)
+                    eff_cur.lm_score <= -5.20
+                    or (len(tgt_core) >= 4 and cand.zipf >= 3.5 and eff_cur.lm_score <= -3.75)
                 )
             )
             if cand.lm_score < -4.5 and not il_to_us_acronym:
@@ -1819,7 +1857,7 @@ class LanguageDetector:
             # 1) Any US->IL target with zipf < 3.0, terrible LM (< -3.65), and weak LM gain (< 1.2).
             # 2) Trailing-apostrophe->comma asymmetry when target is rare (zipf < 3.2) and LM/gain is weak.
             if current_layout == "us" and layout == "il":
-                lm_gain = cand.lm_score - cur_score.lm_score
+                lm_gain = cand.lm_score - eff_cur.lm_score
                 if cand.zipf < 3.0 and cand.lm_score < -3.65 and lm_gain < 1.2:
                     continue
                 if (
@@ -1835,27 +1873,27 @@ class LanguageDetector:
             # sentence-continuity prior). For sigil-prefixed handles/tags (@mention, #tag) that
             # are completely unattested in the current layout (cur_zipf == 0), don't penalize for
             # the preceding sentence's grammar since mentions/tags freely cross languages.
-            effective_ctx = 0 if (peeled_prefix and cur_score.zipf == 0.0) else context_words
+            effective_ctx = 0 if (peeled_prefix and eff_cur.zipf == 0.0) else context_words
             required_margin = self.switch_margin
             if len(tgt_core) == 2:
                 required_margin += 0.65
-            if cur_score.zipf >= 1.2 and cand.zipf < 3.8 and cur_core == eval_current_text:
+            if eff_cur.zipf >= 1.2 and cand.zipf < 3.8 and eff_cur_clean:
                 required_margin += 0.50
-            if cur_score.zipf >= 2.4 and cur_core == eval_current_text:
+            if eff_cur.zipf >= 2.4 and eff_cur_clean:
                 required_margin += 0.75
-            if cur_score.zipf >= 3.5 and cur_score.lm_score >= -3.25:
+            if eff_cur.zipf >= 3.5 and eff_cur.lm_score >= -3.25:
                 required_margin += 1.4
             if effective_ctx >= 1:
                 # Mid-sentence in current layout: require stronger evidence to switch
                 required_margin += 1.45
-                if cur_score.zipf >= 2.2:
+                if eff_cur.zipf >= 2.2:
                     required_margin += 0.5
 
             # Special case: target is clearly attested in target corpus (e.g. 'ubuntu', 'nginx')
             # while current layout rendering is completely absent from current corpus
             attested_vs_oov = (
                 cand.zipf >= 2.5
-                and cur_score.zipf == 0.0
+                and eff_cur.zipf == 0.0
                 and len(tgt_core) >= 4
             )
             if attested_vs_oov and effective_ctx == 0:
@@ -1881,14 +1919,14 @@ class LanguageDetector:
             # When switching into an OOV word (typo / username), require strong neural LM margin
             # and zero corpus evidence in current layout
             if cand.zipf == 0.0:
-                if cur_score.zipf > 0.0:
+                if eff_cur.zipf > 0.0:
                     continue
                 if current_layout == "us":
                     continue
-                if (cand.lm_score - cur_score.lm_score) < 2.0:
+                if (cand.lm_score - eff_cur.lm_score) < 2.0:
                     continue
 
-            margin = cand.total - cur_score.total
+            margin = cand.total - eff_cur.total
             # Standalone leading '.' from physical KEY_SLASH in Hebrew (which is '/' in US) is
             # never valid Hebrew syntax — if the US rendering is a clean 3+ letter English slash
             # command (e.g. '.נוע' -> '/bug', '.רומ' -> '/run', '.דקא' -> '/set', '.עקא' -> '/get',
@@ -1902,6 +1940,7 @@ class LanguageDetector:
                 margin = max(margin, required_margin)
             if margin >= required_margin and margin > best_margin:
                 best_margin = margin
+                best_cur = eff_cur
                 best_target = cand
 
         # Expressively elongated / repeated-letter wrong-layout words (e.g. 'xcccv' -> 'סבבבה',
@@ -2052,8 +2091,8 @@ class LanguageDetector:
 
         reason = (
             f"model(Δ={best_margin:+.2f}, "
-            f"lm:{cur_score.lm_score:.2f}->{best_target.lm_score:.2f}, "
-            f"z:{cur_score.zipf:.1f}->{best_target.zipf:.1f})"
+            f"lm:{best_cur.lm_score:.2f}->{best_target.lm_score:.2f}, "
+            f"z:{best_cur.zipf:.1f}->{best_target.zipf:.1f})"
         )
         prefix_out = render_keystrokes(keys[:1], best_target.layout) if peeled_prefix else ""
         return SwitchDecision(
@@ -2225,6 +2264,7 @@ class LanguageDetector:
                     valid = False
                     break
                 tgt_sc = self.score_candidate(tgt_text, layout)
+                eff_cur_sc, tgt_sc, _ = self._fair_us_slash_scores(cur_sc, tgt_sc)
                 if tgt_sc.zipf == 0.0 or tgt_sc.lm_score < -3.8:
                     valid = False
                     break
@@ -2239,7 +2279,7 @@ class LanguageDetector:
                 ):
                     valid = False
                     break
-                delta = tgt_sc.total - cur_sc.total
+                delta = tgt_sc.total - eff_cur_sc.total
                 if delta <= 0.0:
                     valid = False
                     break
@@ -2247,9 +2287,9 @@ class LanguageDetector:
                 wp = 0.0
                 if len(tgt_core) == 2:
                     wp += 0.65
-                if cur_sc.zipf > 2.4:
-                    wp += (cur_sc.zipf - 2.4) * 0.40
-                if cur_sc.zipf >= 3.5 and cur_sc.lm_score >= -3.25:
+                if eff_cur_sc.zipf > 2.4:
+                    wp += (eff_cur_sc.zipf - 2.4) * 0.40
+                if eff_cur_sc.zipf >= 3.5 and eff_cur_sc.lm_score >= -3.25:
                     wp += 1.40
 
                 tgt_texts.append(tgt_text)
@@ -2594,6 +2634,7 @@ class LanguageDetector:
 
         cur_sc = self.score_candidate(cur_text, from_layout)
         tgt_sc = self.score_candidate(tgt_text, to_layout)
+        cur_sc, tgt_sc, _ = self._fair_us_slash_scores(cur_sc, tgt_sc)
 
         # Standalone 1-char prefix words (e.g. 'ן' -> 'i', 'ש' -> 'a')
         if len(keys) == 1:

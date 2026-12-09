@@ -3101,6 +3101,68 @@ class TestDetector(unittest.TestCase):
                 f"False positive 3-char leading mash fix on {typed_3n!r} (mash={pairs_3n})",
             )
 
+    def test_report11_us_trailing_slash_fair_scoring_and_safety(self) -> None:
+        """Report #11 (Dec 9): US trailing-'/' -> IL trailing-'.' scoring symmetry.
+        Clean English words / Unix path segments ending in '/' (e.g. 'etc/' -> 'קאב.',
+        'src/' -> 'דרב.', 'var/' -> 'השר.', 'usr/' -> 'ודר.', 'api/' -> 'שפן.', 'to/' -> 'אם.')
+        must NOT false-switch US->IL at ctx=0 or mid-sentence, while genuine Hebrew words
+        ending in '.' typed in US ('akuo/' -> 'שלום.', 'yuc/' -> 'טוב.', 'em,/' -> 'קצת.',
+        ',usv/' -> 'תודה.', 'zv/' -> 'זה.', 'kt/' -> 'לא.') still switch cleanly."""
+        # 1) Safety: English words, Title/UPPER variants, and Unix dirs + '/' never switch US->IL
+        for tok in (
+            "etc/", "etc//", "Etc/", "ETC/",
+            "src/", "var/", "usr/", "api/", "cmd/", "mnt/", "ssh/", "bin/", "dev/", "tmp/", "lib/",
+            "to/", "do/", "go/", "be/", "as/", "are/", "car/", "far/", "bar/", "her/", "she/",
+            "key/", "pre/", "pro/", "fact/", "near/", "pay/", "buy/", "act/", "cut/",
+        ):
+            ks = string_to_keystrokes(tok, "us")
+            for ctx in (0, 1, 5):
+                self.assertIsNone(
+                    self.det.detect(ks, "us", ["us", "il"], context_words=ctx),
+                    f"False US->IL switch on {tok!r} at ctx={ctx}",
+                )
+
+        # 2) Sequence safety: English word + English-word/'/' must not trigger detect_sequence
+        for w1, w2 in (
+            ("go", "etc/"),
+            ("go", "var/"),
+            ("go", "usr/"),
+            ("go", "to/"),
+            ("do", "src/"),
+            ("bios", "etc/"),
+        ):
+            ks1 = string_to_keystrokes(w1, "us")
+            ks2 = string_to_keystrokes(w2, "us")
+            for ctx in (0, 1):
+                self.assertIsNone(
+                    self.det.detect_sequence([ks1, ks2], "us", ["us", "il"], context_words=ctx),
+                    f"False sequence switch on ({w1!r}, {w2!r}) at ctx={ctx}",
+                )
+
+        # 3) Positive: genuine Hebrew words + '.' (typed as '/' in US) still switch to IL
+        for he_word in (
+            "שלום.", "שלום...", "טוב.", "בסדר.", "תודה.", "קצת.", "בית.", "את.",
+            "זה.", "לא.", "של.", "אני.",
+        ):
+            ks = string_to_keystrokes(he_word, "il")
+            dec = self.det.detect(ks, "us", ["us", "il"], context_words=0)
+            self.assertIsNotNone(dec, f"Expected US->IL switch for {he_word!r}")
+            self.assertEqual(dec.to_layout, "il")
+            self.assertEqual(dec.to_text, he_word)
+
+        # 4) Positive: Hebrew 2-word sequences ending in '.' still trigger detect_sequence
+        for w1, w2, exp_he in (
+            ("nh", "pv/", "מי פה."),
+            ("ha", "kv/", "יש לה."),
+            ("guss", "purr/", "עודד פורר."),
+        ):
+            ks1 = string_to_keystrokes(w1, "us")
+            ks2 = string_to_keystrokes(w2, "us")
+            sdec = self.det.detect_sequence([ks1, ks2], "us", ["us", "il"], context_words=0)
+            self.assertIsNotNone(sdec, f"Expected Hebrew sequence switch for ({w1!r}, {w2!r})")
+            self.assertEqual(sdec.to_layout, "il")
+            self.assertEqual(sdec.to_text, exp_he)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
