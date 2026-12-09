@@ -4407,6 +4407,41 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms6.process_events(_tap_keystrokes(ds6, string_to_keystrokes(safe_tok, "us"), trailing_space=True))
             self.assertEqual(ds6.text, f"{safe_tok} ", f"False positive replay on {safe_tok!r}")
 
+    def test_report7_justadded_and_report8_teeing_passthrough_replays(self) -> None:
+        """End-to-end passthrough replays for Reports #7-#8 (Dec 9 19:19):
+        - #7: 'we started out with less things freom js and justadded them ' ->
+          'we started out with less things from js and just added them '
+        - #7 safety: 'Justadded ', 'withdrawn ', 'thevoice ' stay untouched.
+        - #8 safety: 'as agents are used to teeing them up ' stays untouched."""
+        d7, dm7 = self._make_daemon("us")
+        for w in ("we", "started", "out", "with", "less", "things", "freom", "js", "and", "justadded", "them"):
+            dm7.process_events(_tap_keystrokes(d7, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d7.text, "we started out with less things from js and just added them ")
+
+        for safe_w in ("Justadded", "withdrawn", "thevoice"):
+            ds7, dms7 = self._make_daemon("us")
+            dms7.process_events(_tap_keystrokes(ds7, string_to_keystrokes(safe_w, "us"), trailing_space=True))
+            self.assertEqual(ds7.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
+        d8, dm8 = self._make_daemon("us")
+        for w in ("as", "agents", "are", "used", "to", "teeing", "them", "up"):
+            dm8.process_events(_tap_keystrokes(d8, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d8.text, "as agents are used to teeing them up ")
+
+    def test_report9_hebrew_optimizatzia_passthrough_replay(self) -> None:
+        """End-to-end passthrough replay for Report #9 (Dec 9 19:23):
+        'עבודות אופטעימיזציה על הרתמה ' -> 'עבודות אופטימיזציה על הרתמה ',
+        while ambiguous 'עובודות ' and suffixed 'הרפובליקניתך ' stay untouched."""
+        d9, dm9 = self._make_daemon("il")
+        for w in ("עבודות", "אופטעימיזציה", "על", "הרתמה"):
+            dm9.process_events(_tap_keystrokes(d9, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d9.text, "עבודות אופטימיזציה על הרתמה ")
+
+        for safe_he in ("עובודות", "הרפובליקניתך", "הסתייגותך"):
+            ds9, dms9 = self._make_daemon("il")
+            dms9.process_events(_tap_keystrokes(ds9, string_to_keystrokes(safe_he, "il"), trailing_space=True))
+            self.assertEqual(ds9.text, f"{safe_he} ", f"False positive Hebrew replay on {safe_he!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -4073,6 +4073,73 @@ class TestDetector(unittest.TestCase):
             self.assertIsNotNone(res_ok, f"Expected typo fix for {typed_ok!r}")
             self.assertEqual(res_ok.to_text, exp_ok)
 
+    def test_report7_justadded_5char_missing_space_and_report8_teeing_safety(self) -> None:
+        """Reports #7-#8 (Dec 9 19:19):
+        - #7: lowercase OOV 8+ char merge of non-compounding function word + 5-char high-freq
+          word ('justadded' -> 'just added', 'justfixed' -> 'just fixed', 'justtried' ->
+          'just tried', 'haveadded' -> 'have added', 'notadded' -> 'not added'), while
+          protecting TitleCase ('Justadded'), attested words/handles ('withdrawn', 'thevoice',
+          'sheknows'), 7-char 2+5 ('weadded', 'itviews', 'wescott'), and stdlib identifiers.
+        - #8 safety: real English word 'teeing' ('used to teeing them up/off') stays untouched."""
+        for typed, expected in [
+            ("justadded", "just added"),
+            ("justfixed", "just fixed"),
+            ("justtried", "just tried"),
+            ("justbuilt", "just built"),
+            ("justwrote", "just wrote"),
+            ("justmoved", "just moved"),
+            ("justsaved", "just saved"),
+            ("haveadded", "have added"),
+            ("alsoadded", "also added"),
+            ("andadded", "and added"),
+            ("theyadded", "they added"),
+            ("notadded", "not added"),
+            ("wasadded", "was added"),
+        ]:
+            res = self.det.suggest_missing_space_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected missing-space split for {typed!r}")
+            self.assertEqual(res.to_text, expected)
+
+        for safe in (
+            "Justadded", "JUSTADDED", "withdrawn", "thevoice", "sheknows", "thejudge",
+            "thetruth", "weadded", "itviews", "wescott", "heworth", "andslope", "shouldflush",
+            "teeing", "Teeing",
+        ):
+            self.assertIsNone(
+                self.det.suggest_missing_space_typo(string_to_keystrokes(safe, "us"), "us"),
+                f"False positive missing-space split on {safe!r}",
+            )
+
+        # #8 safety: 'teeing' is a real English verb and must never be rewritten
+        ks_tee = string_to_keystrokes("teeing", "us")
+        self.assertIsNone(self.det.suggest_minor_typo(ks_tee, "us"))
+        self.assertIsNone(self.det.suggest_context_typo(string_to_keystrokes("to", "us"), ks_tee, "us"))
+        self.assertIsNone(
+            self.det.suggest_trigram_context_typo(
+                string_to_keystrokes("used", "us"),
+                string_to_keystrokes("to", "us"),
+                ks_tee,
+                "us",
+            )
+        )
+
+    def test_report9_hebrew_long_internal_graze_optimizatzia_and_safety(self) -> None:
+        """Report #9 (Dec 9 19:23): 10+ char OOV Hebrew loanword/compound deep-internal
+        distinct adjacent-key graze ('אופטעימיזציה' -> 'אופטימיזציה', cur_lm=-3.07,
+        best_lm=-2.48, Δlm=+0.59, z=3.30), while protecting ambiguous 'עובודות'
+        ('עבודות' z=4.84 vs 'עובדות' z=4.56) and suffixed/attested Hebrew words
+        ('הרפובליקניתך', 'הסתייגותך', 'דמוגראפיים')."""
+        res = self.det.suggest_minor_typo(string_to_keystrokes("אופטעימיזציה", "il"), "il")
+        self.assertIsNotNone(res)
+        self.assertEqual(res.kind, "insert")
+        self.assertEqual(res.to_text, "אופטימיזציה")
+
+        for safe_he in ("עובודות", "הרפובליקניתך", "הסתייגותך", "דמוגראפיים", "אופטימיזציה", "עבודות"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_he, "il"), "il"),
+                f"False positive Hebrew typo fix on {safe_he!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
