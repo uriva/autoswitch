@@ -3885,6 +3885,150 @@ class TestDetector(unittest.TestCase):
                 f"False positive re-prefix trailing repeat fix on {safe_re!r}",
             )
 
+    def test_reports3_and_5_ptgal_acronym_mash_and_a_lot_fo_trigram_and_safety(self) -> None:
+        """Reports #3 & #5 (Dec 9 18:32-18:34):
+        - #3: hardware <=30ms same-finger adjacent-key mash on 5-char lowercase OOV dev/chat
+          acronyms ('ptgal' -> 'ptal' with 2ms t+g mash, 'lgtgm' -> 'lgtm', 'tldrf' -> 'tldr');
+          protects untimed typing, wrong mash_pairs, Title/UPPER/camelCase/code, and DL=1 rivals
+          ('toldr', 'lgbtm', 'tlder', 'ptalo', 'pftal', 'pgtal', 'prtal'->'portal').
+        - #5: trigram 'a <quantifier> fo' -> 'of' (replaces_prev_count=0, e.g. 'a lot fo' -> 'of',
+          'a bunch fo' -> 'of'); protects standalone 'fo', 'fo sho', 'fee fi fo', 'a set fo',
+          'parking lot fo', 'a lot, fo', 'a lot Fo/FO', and 'a lot fo.'.
+        - #4 safety: attested 'forme' (z=2.44; English printing / French loanword / brand /
+          omitted-'r'/'d' from 'former'/'formed') stays untouched."""
+        # #3: positive hardware-mash acronym fixes
+        for typed_ac, pairs_ac, exp_ac in [
+            ("ptgal", ((1, 2),), "ptal"),
+            ("(ptgal)", ((2, 3),), "(ptal)"),
+            ("ptgal,", ((1, 2),), "ptal,"),
+            ("lgtgm", ((2, 3),), "lgtm"),
+            ("tldrf", ((3, 4),), "tldr"),
+        ]:
+            res_ac = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_ac, "us"), "us", mash_pairs=pairs_ac
+            )
+            self.assertIsNotNone(res_ac, f"Expected acronym mash fix for {typed_ac!r}")
+            self.assertEqual(res_ac.kind, "insert")
+            self.assertEqual(res_ac.to_text, exp_ac)
+
+        # #3: negative safety — untimed, wrong mash_pairs, casing, code, DL=1 rivals
+        for untimed_ac in ("ptgal", "lgtgm", "tldrf"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(untimed_ac, "us"), "us"),
+                f"Untimed {untimed_ac!r} without mash_pairs must abstain",
+            )
+        for bad_ac, bad_pairs in [
+            ("ptgal", ((0, 1),)),
+            ("ptgal", ((3, 4),)),
+            ("Ptgal", ((1, 2),)),
+            ("PTGAL", ((1, 2),)),
+            ("ptGal", ((1, 2),)),
+            ("ptgal_1", ((1, 2),)),
+            ("Lgtgm", ((2, 3),)),
+            ("TLDRF", ((3, 4),)),
+            ("lgbtm", ((1, 2),)),
+            ("tlder", ((2, 3),)),
+            ("ptalo", ((3, 4),)),
+            ("pftal", ((1, 2),)),
+            ("pgtal", ((1, 2),)),
+            ("ptal", ((1, 2),)),
+            ("lgtm", ((1, 2),)),
+            ("tldr", ((1, 2),)),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(bad_ac, "us"), "us", mash_pairs=bad_pairs
+                ),
+                f"False positive acronym mash fix on {bad_ac!r} pairs={bad_pairs!r}",
+            )
+        # Real-word DL=1 rivals ('prtal'->'portal', 'toldr'->'told') must never turn into acronyms
+        for rival_w, rival_p, bad_tgt in [
+            ("prtal", ((1, 2),), "ptal"),
+            ("toldr", ((1, 2),), "tldr"),
+        ]:
+            res_riv = self.det.suggest_minor_typo(
+                string_to_keystrokes(rival_w, "us"), "us", mash_pairs=rival_p
+            )
+            if res_riv is not None:
+                self.assertNotEqual(res_riv.to_text, bad_tgt)
+
+        # #5: positive trigram 'a <quantifier> fo' -> 'of' (replaces only 'fo')
+        for w0, w1, w2 in [
+            ("a", "lot", "fo"),
+            ("A", "lot", "fo"),
+            ("(a", "lot", "fo"),
+            ("a", "bunch", "fo"),
+            ("a", "couple", "fo"),
+            ("a", "ton", "fo"),
+            ("a", "kind", "fo"),
+            ("a", "sort", "fo"),
+            ("a", "lack", "fo"),
+        ]:
+            res_fo = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0, "us"),
+                string_to_keystrokes(w1, "us"),
+                string_to_keystrokes(w2, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_fo, f"Expected a-<quant>-fo fix on {(w0, w1, w2)!r}")
+            self.assertEqual(res_fo[0].to_text, "of")
+            self.assertEqual(res_fo[1], 0)
+
+        # #5: negative safety — casing, punct, non-quantifiers, code/slang, already-valid words
+        for s0, s1, s2 in [
+            ("a", "lot", "Fo"),
+            ("a", "lot", "FO"),
+            ("a", "lot", "fo."),
+            ("a", "lot", "fo,"),
+            ("a", "lot,", "fo"),
+            ("a.", "lot", "fo"),
+            ("a", "set", "fo"),
+            ("a", "list", "fo"),
+            ("a", "group", "fo"),
+            ("parking", "lot", "fo"),
+            ("the", "lot", "fo"),
+            ("fee", "fi", "fo"),
+            ("with", "open", "fo"),
+            ("a", "lot", "of"),
+            ("a", "lot", "for"),
+            ("a", "lot", "foo"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(s0, "us"),
+                    string_to_keystrokes(s1, "us"),
+                    string_to_keystrokes(s2, "us"),
+                    "us",
+                ),
+                f"False positive fo trigram on {(s0, s1, s2)!r}",
+            )
+        self.assertIsNone(
+            self.det.suggest_context_typo(
+                string_to_keystrokes("lot", "us"), string_to_keystrokes("fo", "us"), "us"
+            )
+        )
+        self.assertIsNone(
+            self.det.suggest_context_typo(
+                string_to_keystrokes("fo", "us"), string_to_keystrokes("sho", "us"), "us"
+            )
+        )
+
+        # #4 safety: 'forme' stays untouched standalone, at clause_end, and after 'the instagram'
+        ks_forme = string_to_keystrokes("forme", "us")
+        self.assertIsNone(self.det.suggest_minor_typo(ks_forme, "us", clause_end=True))
+        self.assertIsNone(self.det.suggest_missing_space_typo(ks_forme, "us"))
+        self.assertIsNone(
+            self.det.suggest_context_typo(string_to_keystrokes("instagram", "us"), ks_forme, "us")
+        )
+        self.assertIsNone(
+            self.det.suggest_trigram_context_typo(
+                string_to_keystrokes("the", "us"),
+                string_to_keystrokes("instagram", "us"),
+                ks_forme,
+                "us",
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

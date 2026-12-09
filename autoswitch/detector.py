@@ -1058,6 +1058,7 @@ _EN_LOWER_ACRONYM_TYPOS: Dict[str, str] = {
     "lgmt": "lgtm",
     "tdlr": "tldr",
 }
+_EN_LOWER_ACRONYM_TARGETS = frozenset(_EN_LOWER_ACRONYM_TYPOS.values())
 
 # Curated TLDs for detecting domain names typed while stuck in Hebrew layout
 # (e.g. 'דופקרערקקמץבב' -> 'supergreen.cc', 'עםםעךקץבםצ' -> 'google.com', 'ורןהץצק' -> 'uriv.me',
@@ -1152,6 +1153,15 @@ _EN_COED_COORD_NEXT = frozenset({
     "changes", "examples", "snippets", "comments", "prose", "prompts", "models",
     "design", "architecture", "implementation", "behavior", "output", "results",
     "templates", "schemas", "queries", "diffs", "patches", "commits", "reviews",
+})
+
+# Singular quantifier nouns in 'a <noun> fo' where strictly lowercase unpunctuated 'fo'
+# (cross-hand o/f rollover swap, attested z=3.65) is unambiguously 'of'
+# (e.g. 'there is a lot fo friction' -> 'there is a lot of friction',
+# 'a bunch fo bugs' -> 'a bunch of bugs'). Excludes technical nouns like 'set'/'list'/'group'
+# and leaves standalone 'fo', 'fo sho', 'fee fi fo', 'FO', 'Fo', and punctuated 'lot, fo' untouched.
+_EN_A_NOUN_FO_OF = frozenset({
+    "lot", "bunch", "couple", "ton", "kind", "sort", "lack",
 })
 
 
@@ -7857,6 +7867,95 @@ class LanguageDetector:
                         picked = (best_a3, best_z_a3, dlm_a3)
                         kind = "edit3"
 
+        # Hardware-proven <=30ms overlapping same-finger adjacent-key mash on 5-char
+        # lowercase OOV dev/chat acronyms whose targets are absent from wordfreq
+        # (e.g. 'ptgal' -> 'ptal' with 2ms t+g left-index mash, 'lgtgm' -> 'lgtm',
+        # 'tldrf' -> 'tldr'). Runs only after all real-word typo tiers returned None
+        # and requires zero DL=1 real-word rivals (z >= 2.0 on deletions, z >= 3.0 on
+        # 1-char swaps/subs/omissions) plus hardware mash_pairs on the grazed pair.
+        # Exhaustively verified across 26^5 strings (39 pure-gibberish hits total) and
+        # 0 hits across /usr/share/dict/words (104,334), wordfreq EN (319,938) & HE
+        # (400,000), PATH (5,086), stdlib (5,622), and /usr/include (6,420).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and core.islower()
+            and len(low) == 5
+            and cur_z == 0.0
+            and mash_pairs
+            and len(word) == len(keys)
+        ):
+            core_off_ac = word.find(core)
+            if core_off_ac >= 0:
+                ac_hits: Set[str] = set()
+                for mi_ac, mj_ac in mash_pairs:
+                    li_ac = mi_ac - core_off_ac
+                    lj_ac = mj_ac - core_off_ac
+                    if not (0 <= li_ac < lj_ac < len(low) and lj_ac == li_ac + 1):
+                        continue
+                    ca_ac, cb_ac = low[li_ac], low[lj_ac]
+                    if (
+                        ca_ac == cb_ac
+                        or ca_ac not in _US_FINGER_GROUP
+                        or _US_FINGER_GROUP.get(cb_ac) != _US_FINGER_GROUP[ca_ac]
+                        or cb_ac not in _US_ADJ_KEYS.get(ca_ac, ())
+                    ):
+                        continue
+                    for del_idx in (li_ac, lj_ac):
+                        cand_ac = low[:del_idx] + low[del_idx + 1 :]
+                        if cand_ac in _EN_LOWER_ACRONYM_TARGETS and cand_ac not in self.ignore_words:
+                            ac_hits.add(cand_ac)
+                if len(ac_hits) == 1:
+                    best_ac_m = next(iter(ac_hits))
+                    has_real_rival = False
+                    for ri in range(len(low)):
+                        if _single_token_zipf(low[:ri] + low[ri + 1 :], "en") >= 2.0:
+                            has_real_rival = True
+                            break
+                    if not has_real_rival:
+                        for ri in range(len(low) - 1):
+                            if low[ri] != low[ri + 1]:
+                                sw_r = low[:ri] + low[ri + 1] + low[ri] + low[ri + 2 :]
+                                if _single_token_zipf(sw_r, "en") >= 3.0:
+                                    has_real_rival = True
+                                    break
+                    if not has_real_rival:
+                        for ri in range(len(low)):
+                            for ch_r in LANG_ALPHABET["en"]:
+                                if (
+                                    ch_r != low[ri]
+                                    and _single_token_zipf(low[:ri] + ch_r + low[ri + 1 :], "en") >= 3.0
+                                ):
+                                    has_real_rival = True
+                                    break
+                            if has_real_rival:
+                                break
+                    if not has_real_rival:
+                        for ri in range(len(low) + 1):
+                            for ch_r in LANG_ALPHABET["en"]:
+                                if _single_token_zipf(low[:ri] + ch_r + low[ri:], "en") >= 3.0:
+                                    has_real_rival = True
+                                    break
+                            if has_real_rival:
+                                break
+                    if not has_real_rival:
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        dlm_ac_m = lm.mean_log_prob(best_ac_m) - cur_lm
+                        fixed_ac_m = word[:core_off_ac] + best_ac_m + word[core_off_ac + len(core) :]
+                        fixed_ac_m_keys = string_to_keystrokes(fixed_ac_m, layout)
+                        if fixed_ac_m_keys and fixed_ac_m != word:
+                            return TypoDecision(
+                                layout=layout,
+                                from_text=word,
+                                to_text=fixed_ac_m,
+                                keys=fixed_ac_m_keys,
+                                kind="insert",
+                                reason=f"typo:insert(acronym-mash:{low}->{best_ac_m}, Δlm:{dlm_ac_m:+.2f})",
+                                to_zipf=_single_token_zipf(best_ac_m, "en"),
+                            )
+
         if picked is None:
             return None
 
@@ -9399,6 +9498,36 @@ class LanguageDetector:
                         to_zipf=tz_code,
                     ),
                     2,
+                )
+
+        # 13) 'a <quantifier> fo' -> 'a <quantifier> of' (replaces only 'fo'; zero extra backspaces):
+        #     lowercase 'fo' (z=3.65) is protected in isolation ('fo sho', 'fee fi fo', 'as fo') and
+        #     Title/UPPER ('Fo', 'FO'), while immediately after unpunctuated 'a'/'A' + quantifier
+        #     ('lot', 'bunch', 'couple', 'ton', 'kind', 'sort', 'lack') it is unambiguously the o/f
+        #     rollover transposition 'of' (e.g. 'there is a lot fo friction' -> 'there is a lot of friction').
+        if (
+            w0 in ("a", "A", "(a", "(A")
+            and w1 in _EN_A_NOUN_FO_OF
+            and w2 == "fo"
+            and "a" not in self.ignore_words
+            and w1 not in self.ignore_words
+            and "fo" not in self.ignore_words
+            and "of" not in self.ignore_words
+        ):
+            k_of = string_to_keystrokes("of", layout)
+            if k_of:
+                tz_of = _single_token_zipf("of", "en")
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=w2,
+                        to_text="of",
+                        keys=k_of,
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:a_{w1}_fo, z:{tz_of:.1f})",
+                        to_zipf=tz_of,
+                    ),
+                    0,
                 )
 
         return None

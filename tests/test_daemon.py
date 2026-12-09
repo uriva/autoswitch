@@ -4283,6 +4283,113 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(d1s.text, "jjjj")
         self.assertEqual(d1s.layout, "us")
 
+    def test_reports3_and_5_ptgal_mash_and_a_lot_fo_passthrough_replays(self) -> None:
+        """End-to-end passthrough replays for Reports #3 & #5 (Dec 9 18:32-18:34):
+        - #3: 'ptgal on this ' with 2ms overlapping t+g left-index mash -> 'ptal on this ';
+          slow/non-overlapping 'ptgal ' and TitleCase 'Ptgal ' stay untouched.
+        - #5: 'there is a lot fo friction' fixes 'fo' -> 'of' immediately on Space after 'fo'
+          ('there is a lot of friction'), while idle pause on 'there is a lot fo' (prefix of
+          'for'/'form'/'found') and safety phrases ('a lot FO ', 'a lot, fo ', 'a set fo ',
+          'fo sho ') stay untouched.
+        - #4 safety: 'can you link the instgaram forme' + Enter fixes 'instgaram' -> 'instagram'
+          while leaving attested 'forme' untouched."""
+        def _build_ptgal_events(
+            tg_gap_s: float = 0.002,
+            overlap: bool = True,
+            capitalized: bool = False,
+            trailing_space: bool = True,
+        ) -> List[RawKeyEvent]:
+            p_c = string_to_keystrokes("p", "us")[0].code
+            t_c = string_to_keystrokes("t", "us")[0].code
+            g_c = string_to_keystrokes("g", "us")[0].code
+            a_c = string_to_keystrokes("a", "us")[0].code
+            l_c = string_to_keystrokes("l", "us")[0].code
+            evs: List[RawKeyEvent] = []
+            ts = 500.0
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=1, timestamp=ts - 0.005, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=p_c, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=ts + 0.010, is_pointer=False, device_name="sim"))
+            if overlap:
+                evs.append(RawKeyEvent(code=t_c, value=1, timestamp=ts + 0.084, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=g_c, value=1, timestamp=ts + 0.084 + tg_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=p_c, value=0, timestamp=ts + 0.093, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=a_c, value=1, timestamp=ts + 0.131, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=g_c, value=0, timestamp=ts + 0.182, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=t_c, value=0, timestamp=ts + 0.207, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=l_c, value=1, timestamp=ts + 0.219, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=l_c, value=0, timestamp=ts + 0.264, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=a_c, value=0, timestamp=ts + 0.280, is_pointer=False, device_name="sim"))
+                ts += 0.314
+            else:
+                evs.append(RawKeyEvent(code=p_c, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                ts += 0.080
+                for c_k in (t_c, g_c, a_c, l_c):
+                    evs.append(RawKeyEvent(code=c_k, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                    evs.append(RawKeyEvent(code=c_k, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                    ts += 0.080
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.069, is_pointer=False, device_name="sim"))
+            return evs
+
+        # 1a) Exact Report #3 replay: 'ptgal' (2ms t+g overlap) + 'on this ' -> 'ptal on this '
+        d3, dm3 = self._make_daemon("us")
+        dm3.process_events(_build_ptgal_events(tg_gap_s=0.002, overlap=True, trailing_space=False))
+        self.assertEqual(dm3._word_mash_pairs, [(1, 2)])
+        dm3.process_events([d3.physical_event(KEY_SPACE, 1), d3.physical_event(KEY_SPACE, 0)])
+        for w in ("on", "this"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d3.text, "ptal on this ")
+
+        # 1b) Safety: non-overlapping, slow (>30ms), or TitleCase 'Ptgal' stay untouched
+        for kwargs_p, exp_p in [
+            ({"overlap": False}, "ptgal "),
+            ({"tg_gap_s": 0.050, "overlap": True}, "ptgal "),
+            ({"tg_gap_s": 0.002, "overlap": True, "capitalized": True}, "Ptgal "),
+        ]:
+            dsp, dmsp = self._make_daemon("us")
+            dmsp.process_events(_build_ptgal_events(**kwargs_p, trailing_space=True))
+            self.assertEqual(dsp.text, exp_p, f"False positive ptgal replay for {kwargs_p}")
+
+        # 2a) Exact Report #5 replay: 'there is a lot fo ' -> 'there is a lot of ', then 'friction'
+        d5, dm5 = self._make_daemon("us")
+        for w in ("there", "is", "a", "lot", "fo"):
+            dm5.process_events(_tap_keystrokes(d5, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d5.text, "there is a lot of ")
+        dm5.process_events(_tap_keystrokes(d5, string_to_keystrokes("friction", "us"), trailing_space=False))
+        self.assertEqual(d5.text, "there is a lot of friction")
+
+        # 2b) Idle-pause safety: 'there is a lot fo' without Space must NOT rewrite ('for'/'form')
+        d5i, dm5i = self._make_daemon("us")
+        for w in ("there", "is", "a", "lot"):
+            dm5i.process_events(_tap_keystrokes(d5i, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm5i.process_events(_tap_keystrokes(d5i, string_to_keystrokes("fo", "us"), trailing_space=False))
+        self.assertFalse(dm5i._try_idle_correction(now=dm5i._last_key_time + 0.60))
+        self.assertEqual(d5i.text, "there is a lot fo")
+
+        # 2c) Safety phrases around 'fo' stay untouched
+        for seq_s, exp_s in [
+            (("a", "lot", "FO"), "a lot FO "),
+            (("a", "lot", "Fo"), "a lot Fo "),
+            (("a", "lot,", "fo"), "a lot, fo "),
+            (("a", "set", "fo"), "a set fo "),
+            (("fo", "sho"), "fo sho "),
+        ]:
+            ds5, dms5 = self._make_daemon("us")
+            for w in seq_s:
+                dms5.process_events(_tap_keystrokes(ds5, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(ds5.text, exp_s, f"False positive fo replay on {seq_s!r}")
+
+        # 3) Report #4 safety: 'can you link the instgaram forme' + Enter fixes 'instgaram', keeps 'forme'
+        d4, dm4 = self._make_daemon("us")
+        for w in ("can", "you", "link", "the", "instgaram"):
+            dm4.process_events(_tap_keystrokes(d4, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm4.process_events(_tap_keystrokes(d4, string_to_keystrokes("forme", "us"), trailing_space=False))
+        dm4.process_events([d4.physical_event(KEY_ENTER, 1), d4.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d4.text, "can you link the instagram forme\n")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
