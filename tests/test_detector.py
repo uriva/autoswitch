@@ -3656,6 +3656,83 @@ class TestDetector(unittest.TestCase):
                 f"False positive coed bigram on {a_cs!r} {b_cs!r}",
             )
 
+    def test_reports1_to_3_he_echo_he_lead_graze_how_ware_and_safety(self) -> None:
+        """Reports #1-#3 (Dec 9 17:11-17:13):
+        - #1: Hebrew 5+ char OOV internal consonant dist-2 echo insertion ('עבובד' -> 'עובד',
+          'יורתר' -> 'יותר', 'לפנפי' -> 'לפני', 'צרציך' -> 'צריך', 'רורצה' -> 'רוצה', 'אחנחנו' -> 'אנחנו')
+        - #2: English lookbehind 'how ware' -> 'how are' (protects 'how, ware', 'how Ware', 'the ware')
+        - #3: Hebrew 6+ char OOV leading strictly-non-prefix adjacent-key graze ('קרציתי' -> 'רציתי',
+          'טעכשיו' -> 'עכשיו', 'חלעשות' -> 'לעשות', 'טאנחנו' -> 'אנחנו'); protects all Hebrew proclitics
+          (בהוכלמש), future prefixes (איתן), and Aramaic ד."""
+        # #1: Hebrew consonant dist-2 echo insertion
+        for typed_ec, exp_ec in [
+            ("עבובד", "עובד"),
+            ("יורתר", "יותר"),
+            ("לפנפי", "לפני"),
+            ("צרציך", "צריך"),
+            ("רורצה", "רוצה"),
+            ("אחנחנו", "אנחנו"),
+        ]:
+            res_ec = self.det.suggest_minor_typo(string_to_keystrokes(typed_ec, "il"), "il")
+            self.assertIsNotNone(res_ec, f"Expected Hebrew echo fix for {typed_ec!r}")
+            self.assertEqual(res_ec.kind, "insert")
+            self.assertEqual(res_ec.to_text, exp_ec)
+        for safe_ec in ("עובד", "לדלעת", "קרקוב", "אמארה", "אראגון", "באראש", "מאיאר"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_ec, "il"), "il"),
+                f"False positive Hebrew echo fix on {safe_ec!r}",
+            )
+
+        # #2: 'how ware' -> 'how are'
+        for p_hw, c_hw in [("how", "ware"), ("How", "ware")]:
+            res_hw = self.det.suggest_context_typo(
+                string_to_keystrokes(p_hw, "us"),
+                string_to_keystrokes(c_hw, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_hw, f"Expected how ware fix on {p_hw!r} {c_hw!r}")
+            self.assertEqual(res_hw[0].to_text, "are")
+            self.assertFalse(res_hw[1])
+        for p_hs, c_hs in [
+            ("how,", "ware"),
+            ("how", "Ware"),
+            ("how", "WARE"),
+            ("the", "ware"),
+            ("some", "ware"),
+            ("glass", "ware"),
+            ("how", "wares"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(p_hs, "us"),
+                    string_to_keystrokes(c_hs, "us"),
+                    "us",
+                ),
+                f"False positive how ware fix on {p_hs!r} {c_hs!r}",
+            )
+
+        # #3: Hebrew leading strictly-non-prefix adjacent-key graze
+        for typed_hl, exp_hl in [
+            ("קרציתי", "רציתי"),
+            ("טעכשיו", "עכשיו"),
+            ("חלעשות", "לעשות"),
+            ("טאנחנו", "אנחנו"),
+            ("טאנשים", "אנשים"),
+            ("עהייתי", "הייתי"),
+        ]:
+            res_hl = self.det.suggest_minor_typo(string_to_keystrokes(typed_hl, "il"), "il")
+            self.assertIsNotNone(res_hl, f"Expected Hebrew leading graze fix for {typed_hl!r}")
+            self.assertEqual(res_hl.kind, "insert")
+            self.assertEqual(res_hl.to_text, exp_hl)
+        for safe_hl in (
+            "רציתי", "שרציתי", "ורציתי", "לרציתי",
+            "נהייתה", "אעמוד", "אעבור", "דשנים", "יחייב", "יואילו", "דשבועות",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_hl, "il"), "il"),
+                f"False positive Hebrew leading graze fix on {safe_hl!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

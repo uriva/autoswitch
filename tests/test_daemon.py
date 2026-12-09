@@ -4161,6 +4161,42 @@ class TestDaemonPassthrough(unittest.TestCase):
                 dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
             self.assertEqual(ds.text, " ".join(safe_phrase) + " ", f"False positive replay on {safe_phrase!r}")
 
+    def test_reports1_to_3_he_echo_he_lead_graze_how_ware_passthrough_replays(self) -> None:
+        """End-to-end passthrough replays for Reports #1-#3 (Dec 9 17:11-17:13):
+        - #1: 'אז עכשיו זה עבובד הרבה יותר טוב' -> 'אז עכשיו זה עובד הרבה יותר טוב'
+        - #2: 'hi friends how ware yuo ' -> 'hi friends how are you '
+        - #3: 'היי חברים קרציתי להראות ' -> 'היי חברים רציתי להראות '."""
+        # #1: עבובד -> עובד
+        d1, dm1 = self._make_daemon("il")
+        for w in ("אז", "עכשיו", "זה", "עבובד", "הרבה", "יותר", "טוב"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d1.text, "אז עכשיו זה עובד הרבה יותר טוב ")
+
+        # #2: how ware yuo -> how are you
+        d2, dm2 = self._make_daemon("us")
+        for w in ("hi", "friends", "how", "ware", "yuo"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d2.text, "hi friends how are you ")
+
+        # #3: קרציתי -> רציתי
+        d3, dm3 = self._make_daemon("il")
+        for w in ("היי", "חברים", "קרציתי", "להראות"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d3.text, "היי חברים רציתי להראות ")
+
+        # Safety replays
+        for layout, phrase in [
+            ("us", ("how,", "ware")),
+            ("us", ("how", "Ware")),
+            ("us", ("the", "ware")),
+            ("il", ("שרציתי", "להראות")),
+            ("il", ("אעבור", "לדלעת")),
+        ]:
+            ds, dms = self._make_daemon(layout)
+            for w in phrase:
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, layout), trailing_space=True))
+            self.assertEqual(ds.text, " ".join(phrase) + " ", f"False positive replay on {phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

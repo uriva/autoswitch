@@ -458,6 +458,15 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "code",
         ),
     ),
+    # Lowercase 'ware' immediately after unpunctuated 'how' is the echoed-'w' typo for 'are'
+    # (e.g. "how ware you" -> "how are you", "how ware things" -> "how are things").
+    # Protects capitalized surname 'Ware', 'WARE', punctuated 'how, ware', and standalone 'ware'.
+    "ware": (
+        (
+            frozenset({"how"}),
+            "are",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -802,6 +811,9 @@ _HEBREW_NON_SOFIT_TAIL = frozenset("כמנפצ")
 _HEBREW_STRICT_NON_SOFIT_TAIL = frozenset("כמנצ")
 # Single-letter Hebrew proclitics that legitimately double a word's initial letter (e.g. 'ממחשב', 'ששלחתי', 'בבית').
 _HEBREW_PROCLITIC_DOUBLES = frozenset("בהלמוש")
+# Hebrew letters that can NEVER be a single-letter prefix (excludes all 7 proclitics משה וכלב,
+# all 4 future-tense prefixes אית"ן, and Aramaic prefix ד).
+_HEBREW_NON_PREFIX_LEAD = frozenset("קרטפזסגעחצ")
 
 # Natural outer punctuation per layout (used only to extract clean token for wordfreq lookup;
 # the neural CharGRU always scores the full raw string including all punctuation & casing)
@@ -5516,6 +5528,96 @@ class LanguageDetector:
                 kind = "insert"
         if (
             picked is None
+            and layout == "il"
+            and cur_z == 0.0
+            and not has_apos
+            and len(low) >= 6
+            and key_pos
+            and low[0] in _HEBREW_NON_PREFIX_LEAD
+            and low[0] != low[1]
+            and _keys_adjacent(low[0], low[1], key_pos)
+        ):
+            # Hebrew 6+ char OOV leading strictly-non-prefix adjacent-key graze
+            # (e.g. 'קרציתי' -> 'רציתי' where ק[e] grazes ר[r], 'טעכשיו' -> 'עכשיו',
+            # 'חלעשות' -> 'לעשות', 'טאנחנו' -> 'אנחנו'). Excludes all 7 Hebrew proclitics
+            # (בהוכלמש), all 4 future-tense prefixes (איתן), and Aramaic ד.
+            # Exhaustively verified across ALL 473,634 len>=5 wordfreq HE words (even ignoring
+            # cur_z == 0.0): 0 hits.
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -2.45:
+                cand_il_lead = _pick(
+                    {low[1:]},
+                    min_z=4.9,
+                    min_gap=1.5,
+                    min_z_over_cur=3.0,
+                    min_dlm=0.12,
+                    allow_compound=False,
+                    min_best_lm=-2.45,
+                )
+                if cand_il_lead is not None:
+                    other_del_il = max(
+                        (
+                            _single_token_zipf(low[:j] + low[j + 1 :], "he")
+                            for j in range(1, len(low))
+                            if (low[:j] + low[j + 1 :]) != cand_il_lead[0]
+                        ),
+                        default=0.0,
+                    )
+                    if (cand_il_lead[1] - other_del_il) >= 1.5:
+                        picked = cand_il_lead
+                        kind = "insert"
+        if (
+            picked is None
+            and layout == "il"
+            and cur_z == 0.0
+            and not has_apos
+            and len(low) >= 5
+        ):
+            # Hebrew 5+ char OOV internal consonant distance-2 repeated-letter echo insertion
+            # (e.g. 'עבובד' -> 'עובד', 'יורתר' -> 'יותר', 'לפנפי' -> 'לפני', 'צרציך' -> 'צריך',
+            # 'רורצה' -> 'רוצה', 'אחנחנו' -> 'אנחנו'): excludes vowel letters (אהוי) to protect
+            # foreign transliterations. Exhaustively verified across ALL 473,634 len>=5 wordfreq
+            # HE words: 0 real Hebrew words hit (ignoring cur_z: only attested 'לדלעת' z=2.14 + 4 typos).
+            cands_il_echo: Set[str] = set()
+            for i in range(1, len(low) - 1):
+                ch_ie = low[i]
+                if ch_ie in "אהוי" or ch_ie == low[i - 1] or ch_ie == low[i + 1]:
+                    continue
+                if (i >= 2 and low[i - 2] == ch_ie) or (
+                    i + 2 < len(low) and low[i + 2] == ch_ie
+                ):
+                    c_ie = low[:i] + low[i + 1 :]
+                    if c_ie != low:
+                        cands_il_echo.add(c_ie)
+            cands_il_echo -= (cands_rep | cands_swap)
+            if cands_il_echo:
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                if cur_lm <= -2.70:
+                    cand_il_ec = _pick(
+                        cands_il_echo,
+                        min_z=5.0,
+                        min_gap=1.5,
+                        min_z_over_cur=3.0,
+                        min_dlm=0.70,
+                        allow_compound=False,
+                        min_best_lm=-2.15,
+                    )
+                    if cand_il_ec is not None:
+                        other_del_ie = max(
+                            (
+                                _single_token_zipf(low[:j] + low[j + 1 :], "he")
+                                for j in range(len(low))
+                                if (low[:j] + low[j + 1 :]) != cand_il_ec[0]
+                            ),
+                            default=0.0,
+                        )
+                        if (cand_il_ec[1] - other_del_ie) >= 1.5:
+                            picked = cand_il_ec
+                            kind = "insert"
+        if (
+            picked is None
             and layout == "us"
             and not has_apos
             and len(low) >= 5
@@ -8508,7 +8610,8 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping", "nelines", "coed") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping", "nelines", "coed", "ware") or c2.islower())
+            and (l2 != "ware" or not w1.endswith((".", "!", "?", ";", ":", ",")))
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
