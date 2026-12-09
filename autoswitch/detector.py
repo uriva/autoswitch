@@ -409,6 +409,18 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "thought",
         ),
     ),
+    # Lowercase 'thianks' after 'ok'/'okay'/'many' is a stray-'i' typo for 'thanks'
+    # (e.g. "ok thianks" -> "ok thanks"): 'thianks' is OOV everywhere (0 in wordfreq
+    # EN/HE, /usr/share/dict, stdlib, PATH), and standalone 'thianks' rightly abstains
+    # because delete-'i' ('thanks', z=5.43) competes with delete-'a' ('thinks', z=4.78).
+    # 'ok'/'okay'/'many' cannot precede 3rd-person singular 'thinks'; other prev words
+    # (e.g. 'he'/'she') and Title/UPPER forms stay untouched via the guard below.
+    "thianks": (
+        (
+            frozenset({"ok", "okay", "many"}),
+            "thanks",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -7552,7 +7564,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -7884,6 +7896,48 @@ class LanguageDetector:
                         ),
                         2,
                     )
+
+        # 8) 'iss mo much' -> 'is so much' (replaces 'iss mo much'): doubled-'s' 'iss'
+        #    (attested z=3.45 for ISS / JWT 'iss' claim) followed by anticipatory-'m' 'mo'
+        #    (attested z=4.38 for month/moment/MO, anticipating 'm' of 'much'). Both words
+        #    are intentionally protected in isolation and in 2-word windows ('this iss claim',
+        #    'per mo much'), while the exact lowercase unpunctuated triple 'iss mo much'
+        #    cannot occur in real English prose, names, acronyms, or code. Title/UPPER and
+        #    punctuated variants stay untouched.
+        if (
+            w0 == "iss"
+            and w1 == "mo"
+            and c2 == "much"
+            and w2.startswith("much")
+            and "iss" not in self.ignore_words
+            and "mo" not in self.ignore_words
+            and "much" not in self.ignore_words
+            and "is" not in self.ignore_words
+            and "so" not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+        ):
+            k_is = string_to_keystrokes("is", layout)
+            k_so = string_to_keystrokes("so", layout)
+            if k_is and k_so:
+                tz_issmo = min(_single_token_zipf("is", "en"), _single_token_zipf("so", "en"))
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w0} {w1} {w2}",
+                        to_text=f"is so {w2}",
+                        keys=(
+                            k_is
+                            + [KeyStroke(KEY_SPACE, False)]
+                            + k_so
+                            + [KeyStroke(KEY_SPACE, False)]
+                            + list(cur_keys)
+                        ),
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:iss_mo_much, z:{tz_issmo:.1f})",
+                        to_zipf=tz_issmo,
+                    ),
+                    2,
+                )
 
         return None
 

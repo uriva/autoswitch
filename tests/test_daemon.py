@@ -2058,6 +2058,13 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("reply to this i thiguoght:", "reply to this i thought: "),
             ("we thiguoght: maybe", "we thiguoght: maybe "),
             ("handle prompt2bnot", "handle prompt2bnot "),
+            ("ok thianks", "ok thanks "),
+            ("he thianks so", "he thianks so "),
+            ("ok Thianks", "ok Thianks "),
+            ("cool sounds good! this iss mo much fun.", "cool sounds good! this is so much fun. "),
+            ("check this iss claim", "check this iss claim "),
+            ("costs 10 per mo much cheaper", "costs 10 per mo much cheaper "),
+            ("ISS mo much", "ISS mo much "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")

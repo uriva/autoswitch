@@ -2206,6 +2206,80 @@ class TestDetector(unittest.TestCase):
             "Alphanumeric identifier 'prompt2bnot' must stay untouched",
         )
 
+        # Report #1 (Dec 9 03:00): 'ok thianks' -> 'thanks' lookbehind (stray-'i' OOV
+        # typo ambiguous standalone between 'thanks' z=5.43 and 'thinks' z=4.78;
+        # 'ok'/'okay'/'many' select 'thanks', while other prev words, Title/UPPER, and
+        # standalone 'thianks' stay untouched).
+        for w1_tk, w2_tk, exp_tk in [
+            ("ok", "thianks", "thanks"),
+            ("Ok", "thianks", "thanks"),
+            ("ok,", "thianks", "thanks"),
+            ("ok", "thianks!", "thanks!"),
+            ("okay", "thianks", "thanks"),
+            ("many", "thianks", "thanks"),
+        ]:
+            res_tk = self.det.suggest_context_typo(
+                string_to_keystrokes(w1_tk, "us"), string_to_keystrokes(w2_tk, "us"), "us"
+            )
+            self.assertIsNotNone(res_tk, f"Expected context fix for {w1_tk!r} {w2_tk!r}")
+            self.assertEqual(res_tk[0].to_text, exp_tk)
+            self.assertEqual(res_tk[1], False)
+        for w1_tkn, w2_tkn in [
+            ("he", "thianks"), ("she", "thianks"), ("who", "thianks"), ("we", "thianks"),
+            ("ok", "Thianks"), ("ok", "THIANKS"), ("ok", "thanks"), ("ok", "thinks"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_tkn, "us"), string_to_keystrokes(w2_tkn, "us"), "us"
+                ),
+                f"False positive context fix on {w1_tkn!r} {w2_tkn!r}",
+            )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("thianks", "us"), "us"),
+            "Standalone 'thianks' must abstain in suggest_minor_typo (thanks/thinks ambiguity)",
+        )
+
+        # Report #2 (Dec 9 03:00): 'iss mo much' -> 'is so much' trigram (attested 'iss'
+        # z=3.45 + attested 'mo' z=4.38 stay protected in isolation and 2-word contexts like
+        # 'this iss claim' / 'per mo much', while exact lowercase 'iss mo much' fixes).
+        for w0_im, w1_im, w2_im, exp_im in [
+            ("iss", "mo", "much", "is so much"),
+            ("iss", "mo", "much.", "is so much."),
+            ("iss", "mo", "much!", "is so much!"),
+        ]:
+            res_im = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0_im, "us"),
+                string_to_keystrokes(w1_im, "us"),
+                string_to_keystrokes(w2_im, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_im, f"Expected trigram fix for {w0_im!r} {w1_im!r} {w2_im!r}")
+            self.assertEqual(res_im[0].to_text, exp_im)
+            self.assertEqual(res_im[1], 2)
+        for w0_imn, w1_imn, w2_imn in [
+            ("ISS", "mo", "much"), ("Iss", "mo", "much"),
+            ("iss", "Mo", "much"), ("iss", "MO", "much"),
+            ("iss", "mo", "Much"), ("iss", "mo", "MUCH"),
+            ("iss,", "mo", "much"), ("iss", "mo,", "much"), ("iss", "mo", "(much)"),
+            ("this", "iss", "claim"), ("this", "iss", "so"),
+            ("per", "mo", "much"), ("this", "is", "mo"),
+            ("iss", "mo", "fun"), ("is", "so", "much"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0_imn, "us"),
+                    string_to_keystrokes(w1_imn, "us"),
+                    string_to_keystrokes(w2_imn, "us"),
+                    "us",
+                ),
+                f"False positive trigram fix on {w0_imn!r} {w1_imn!r} {w2_imn!r}",
+            )
+        for safe_im in ("iss", "mo"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_im, "us"), "us"),
+                f"Attested token {safe_im!r} must stay untouched in suggest_minor_typo",
+            )
+
         # Report #1 (Dec 9): physical simultaneous same-finger adjacent-key mash
         # ('secrtion' with r+t mashed -> 'section', '(secrtion)' -> '(section)',
         # 'Secrtion' -> 'Section', 'internmet' -> 'internet', 'sedction' -> 'section')
