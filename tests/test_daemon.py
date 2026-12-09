@@ -4197,6 +4197,32 @@ class TestDaemonPassthrough(unittest.TestCase):
                 dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, layout), trailing_space=True))
             self.assertEqual(ds.text, " ".join(phrase) + " ", f"False positive replay on {phrase!r}")
 
+    def test_report1_propmt2bot_alnum_swap_passthrough_replay(self) -> None:
+        """Report #1 (Dec 9 17:24): 'by using compaction adn dreaming in propmt2bot and '
+        fixes 'adn' -> 'and' and 'propmt2bot' -> 'prompt2bot', while leaving 'prompt2bnot',
+        'Propmt2bot', 'propmt2bot.com', and 'oauth2token' untouched."""
+        d1, dm1 = self._make_daemon("us")
+        for w in ("by", "using", "compaction", "adn", "dreaming", "in", "propmt2bot", "and"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "by using compaction and dreaming in prompt2bot and ")
+
+        # Also works on idle pause
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("propmt2bot", "us"), trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.45))
+        self.assertEqual(d2.text, "prompt2bot")
+
+        for safe_w in ("prompt2bnot", "Propmt2bot", "propmt2bot.com", "oauth2token"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
+        # Report #2 (Dec 9 17:26): 'number, desopite aafaik it ' -> 'number, despite afaik it '
+        d_af, dm_af = self._make_daemon("us")
+        for w in ("number,", "desopite", "aafaik", "it"):
+            dm_af.process_events(_tap_keystrokes(d_af, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d_af.text, "number, despite afaik it ")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

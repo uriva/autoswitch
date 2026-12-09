@@ -3733,6 +3733,56 @@ class TestDetector(unittest.TestCase):
                 f"False positive Hebrew leading graze fix on {safe_hl!r}",
             )
 
+    def test_report1_alnum_2_4_left_swap_propmt2bot_and_safety(self) -> None:
+        """Report #1 (Dec 9 17:24): lowercase '<swap_typo><2|4><word>' phonetic-digit compounds
+        ('propmt2bot' -> 'prompt2bot', 'promtp2bot' -> 'prompt2bot', 'speehc2text' -> 'speech2text',
+        'imaeg2video' -> 'image2video'); protects URLs/domains, 'prompt2bnot', 'oauth2token',
+        'http2client', 'sqlite3db', 'base64url', 'word2vec', Title/UPPER, and multi-digit tokens."""
+        for typed_d, exp_d in [
+            ("propmt2bot", "prompt2bot"),
+            ("(propmt2bot)", "(prompt2bot)"),
+            ("propmt2bot,", "prompt2bot,"),
+            ("promtp2bot", "prompt2bot"),
+            ("speehc2text", "speech2text"),
+            ("imaeg2video", "image2video"),
+        ]:
+            res_d = self.det.suggest_minor_typo(string_to_keystrokes(typed_d, "us"), "us")
+            self.assertIsNotNone(res_d, f"Expected alnum-joiner swap fix for {typed_d!r}")
+            self.assertEqual(res_d.kind, "swap")
+            self.assertEqual(res_d.to_text, exp_d)
+
+        for safe_d in (
+            "prompt2bot", "prompt2bnot", "Propmt2bot", "PROPMT2BOT",
+            "propmt2bot.com", "propmt2bot1", "propmt2b", "propmt2xyz", "propmt3bot",
+            "oauth2token", "http2client", "sqlite3db", "python3env",
+            "base64url", "utf8str", "sha256sum", "word2vec", "f0mo",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_d, "us"), "us"),
+                f"False positive alnum-joiner fix on {safe_d!r}",
+            )
+
+        # Report #2 (Dec 9 17:26): doubled-initial internet initialism typos ('aafaik' -> 'afaik')
+        for typed_ini, exp_ini in [
+            ("aafaik", "afaik"),
+            ("Aafaik", "Afaik"),
+            ("afaikk", "afaik"),
+            ("iiirc", "iirc"),
+            ("iiiuc", "iiuc"),
+            ("iimho", "imho"),
+            ("ffwiw", "fwiw"),
+            ("aasap", "asap"),
+            ("llmao", "lmao"),
+        ]:
+            res_ini = self.det.suggest_minor_typo(string_to_keystrokes(typed_ini, "us"), "us")
+            self.assertIsNotNone(res_ini, f"Expected initialism fix for {typed_ini!r}")
+            self.assertEqual(res_ini.to_text, exp_ini)
+        for safe_ini in ("AAFAIK", "afaik", "iirc", "imho", "fwiw", "ddebug", "lloyd", "aamir"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_ini, "us"), "us"),
+                f"False positive initialism/lead-double fix on {safe_ini!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

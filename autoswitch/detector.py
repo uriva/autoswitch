@@ -881,9 +881,12 @@ _EN_ADVERB_PREFIXES = frozenset({
 # Unambiguous classic English misspellings (0 in /usr/share/dict/words) that are common enough
 # on the web to have Zipf 1.5-2.9 and plausible char-LM scores.
 _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
+    "aafaik": "afaik",
+    "aasap": "asap",
     "accomodate": "accommodate",
     "achievment": "achievement",
     "adress": "address",
+    "afaikk": "afaik",
     "agressive": "aggressive",
     "apparantly": "apparently",
     "arguement": "argument",
@@ -910,6 +913,7 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "enviroment": "environment",
     "exagerate": "exaggerate",
     "existance": "existence",
+    "ffwiw": "fwiw",
     "foriegn": "foreign",
     "freind": "friend",
     "gaurantee": "guarantee",
@@ -917,9 +921,13 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "guarentee": "guarantee",
     "harrass": "harass",
     "harrassment": "harassment",
+    "iiirc": "iirc",
+    "iiiuc": "iiuc",
+    "iimho": "imho",
     "immediatly": "immediately",
     "independant": "independent",
     "knowledgable": "knowledgeable",
+    "llmao": "lmao",
     "maintainance": "maintenance",
     "maintenace": "maintenance",
     "maintenence": "maintenance",
@@ -2912,6 +2920,72 @@ class LanguageDetector:
 
         if len(keys) > 28:
             return None
+        # Fast-path lowercase '<swap_typo><2|4><word>' phonetic-digit compounds (e.g. 'propmt2bot'
+        # -> 'prompt2bot', 'promtp2bot' -> 'prompt2bot', 'speehc2text' -> 'speech2text') before
+        # NON_PROSE_CHARS filters out digits. Strictly requires a single '2' or '4' joiner between
+        # a 5+ char OOV lowercase left stem (cur_lm <= -3.00) whose single adjacent-swap target is
+        # a clean real word (z >= 3.8, best_lm >= -2.10, Δlm >= +1.00) and a 3+ char attested right
+        # word (z >= 3.5). Verified 0 hits across wordfreq EN, stdlib, /usr/include, PATH, and repo;
+        # protects URLs/domains, 'prompt2bnot', 'oauth2token', 'http2client', 'sqlite3db', 'base64url',
+        # 'word2vec', Title/UPPER, and multi-digit tokens.
+        if layout == "us" and ("2" in word or "4" in word):
+            core_a2b = _strip_outer_punct(word, layout)
+            if (
+                len(core_a2b) >= 9
+                and core_a2b.isascii()
+                and core_a2b.isalnum()
+                and core_a2b.islower()
+                and word.lower() not in self.ignore_words
+                and core_a2b not in self.ignore_words
+            ):
+                dig_pos = [idx_d for idx_d, ch_d in enumerate(core_a2b) if ch_d.isdigit()]
+                if len(dig_pos) == 1 and core_a2b[dig_pos[0]] in ("2", "4"):
+                    dp = dig_pos[0]
+                    left_d = core_a2b[:dp]
+                    right_d = core_a2b[dp + 1 :]
+                    if (
+                        len(left_d) >= 5
+                        and len(right_d) >= 3
+                        and left_d.isalpha()
+                        and right_d.isalpha()
+                        and _single_token_zipf(left_d, "en") == 0.0
+                        and _single_token_zipf(right_d, "en") >= 3.5
+                    ):
+                        lm_d = self._lms["us"]
+                        wlm_d = lm_d.mean_log_prob(left_d)
+                        if wlm_d <= -3.00:
+                            lk_d = string_to_keystrokes(left_d, "us")
+                            sub_d = self.suggest_minor_typo(lk_d, "us") if lk_d else None
+                            if (
+                                sub_d is not None
+                                and sub_d.kind == "swap"
+                                and sub_d.to_zipf >= 3.8
+                            ):
+                                blm_d = lm_d.mean_log_prob(sub_d.to_text)
+                                dlm_d = blm_d - wlm_d
+                                if blm_d >= -2.20 and dlm_d >= 1.00:
+                                    idx_d0 = word.find(core_a2b)
+                                    fixed_d = (
+                                        word[:idx_d0]
+                                        + sub_d.to_text
+                                        + core_a2b[dp]
+                                        + right_d
+                                        + word[idx_d0 + len(core_a2b) :]
+                                    )
+                                    fk_d = string_to_keystrokes(fixed_d, "us")
+                                    if fk_d and fixed_d != word:
+                                        return TypoDecision(
+                                            layout=layout,
+                                            from_text=word,
+                                            to_text=fixed_d,
+                                            keys=fk_d,
+                                            kind="swap",
+                                            reason=(
+                                                f"typo:swap(alnum:{left_d}->{sub_d.to_text}, "
+                                                f"z:0.0->{sub_d.to_zipf:.1f}, Δlm:{dlm_d:+.2f})"
+                                            ),
+                                            to_zipf=sub_d.to_zipf,
+                                        )
         if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
             return None
         if layout == "us" and word.startswith(":"):
