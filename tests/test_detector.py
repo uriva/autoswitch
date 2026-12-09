@@ -4420,6 +4420,83 @@ class TestDetector(unittest.TestCase):
                 f"False positive top->to trigram on {(a, b, c)!r}",
             )
 
+    def test_hebrew_et_takpidu_context_and_leading_sofit_sub(self) -> None:
+        """Reports #1-#2 (Dec 9 21:09):
+        - #1: Hebrew lookbehind context disambiguation '<את|במסגרת|...> תקפידו' -> 'תפקידו'
+          (adjacent swap of 'תפקידו' colliding with 2nd-pl verb 'תקפידו'), while protecting
+          standalone 'תקפידו', 'אתם/אתן/רק/לא/אל/על/אם/בבקשה/ואת תקפידו', punctuated 'את, תקפידו',
+          and valid f.sg. 'את תקפידי'.
+        - #2: 5+ char Hebrew leading-sofit adjacent-key substitution ('ץפקידו' -> 'תפקידו',
+          'ץוכנית' -> 'תוכנית', 'ץוצאות' -> 'תוצאות', 'ףעילות' -> 'פעילות', 'ףרויקט' -> 'פרויקט'),
+          while protecting wrong-sofit medial typos ('ץמיד', 'ךתובת', 'םשחקים', 'םשימה'),
+          deletion rivals ('ץפקיד' vs 'פקיד', 'ץקופה' vs 'קופה'), missing-space pairs ('שלוםלך'),
+          and English words/dotfiles typed while stuck in Hebrew."""
+        for prev_he in ("את", "במסגרת", "מתוקף", "בתום", "במהלך", "בזכות", "בעקבות", "בגלל", "סיום", "מילוי"):
+            rc = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_he, "il"),
+                string_to_keystrokes("תקפידו", "il"),
+                "il",
+            )
+            self.assertIsNotNone(rc, f"Expected context fix for {prev_he!r} 'תקפידו'")
+            self.assertEqual(rc[0].to_text, "תפקידו")
+            self.assertFalse(rc[1])
+
+        rc_dot = self.det.suggest_context_typo(
+            string_to_keystrokes("את", "il"),
+            string_to_keystrokes("תקפידו.", "il"),
+            "il",
+        )
+        self.assertIsNotNone(rc_dot)
+        self.assertEqual(rc_dot[0].to_text, "תפקידו.")
+
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("תקפידו", "il"), "il"))
+        for safe_prev in ("אתם", "אתן", "רק", "לא", "אל", "על", "אם", "בבקשה", "ואת", "את,", "את."):
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(safe_prev, "il"),
+                    string_to_keystrokes("תקפידו", "il"),
+                    "il",
+                ),
+                f"False positive context fix for {safe_prev!r} 'תקפידו'",
+            )
+        self.assertIsNone(
+            self.det.suggest_context_typo(
+                string_to_keystrokes("את", "il"),
+                string_to_keystrokes("תקפידי", "il"),
+                "il",
+            ),
+            "Valid f.sg. 'את תקפידי' must stay untouched",
+        )
+
+        for typed_il, exp_il in [
+            ("ץפקידו", "תפקידו"),
+            ("ץפקידו.", "תפקידו."),
+            ("ץוכנית", "תוכנית"),
+            ("ץוצאות", "תוצאות"),
+            ("ץקשורת", "תקשורת"),
+            ("ףעילות", "פעילות"),
+            ("ףרויקט", "פרויקט"),
+            ("ףתרון", "פתרון"),
+            ("להםיץ", "להפיץ"),
+        ]:
+            rs = self.det.suggest_minor_typo(string_to_keystrokes(typed_il, "il"), "il")
+            self.assertIsNotNone(rs, f"Expected Hebrew sofit sub fix for {typed_il!r}")
+            self.assertEqual(rs.to_text, exp_il)
+
+        for safe_il in ("ץמיד", "ךתובת", "םשחקים", "םשימה", "ץפקיד", "ץקופה", "ץמונה", "שלוםלך", "פעיםות"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_il, "il"), "il"),
+                f"False positive Hebrew sofit sub on {safe_il!r}",
+            )
+
+        # English words & dotfiles typed while stuck in IL layout must never become Hebrew typos
+        for us_tok in (".config", ".bashrc", ".gitignore", ".json", "open", "input", "linux"):
+            ks_us = string_to_keystrokes(us_tok, "us")
+            self.assertIsNone(
+                self.det.suggest_minor_typo(ks_us, "il"),
+                f"False positive Hebrew typo on US token {us_tok!r} typed in IL",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

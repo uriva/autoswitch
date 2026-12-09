@@ -4608,6 +4608,46 @@ class TestDaemonPassthrough(unittest.TestCase):
                 dms7.process_events(_tap_keystrokes(ds7, string_to_keystrokes(w, "us"), trailing_space=True))
             self.assertEqual(ds7.text, f"{safe_phrase} ", f"False positive replay on {safe_phrase!r}")
 
+    def test_hebrew_et_takpidu_and_leading_sofit_passthrough_replays(self) -> None:
+        """End-to-end passthrough replays for Reports #1-#2 (Dec 9 21:09):
+        - #1: '...וסיים את תקפידו ' -> '...וסיים את תפקידו ' (both Space and idle pause),
+          while 'אתם תקפידו על זה ', 'רק תקפידו ', 'את תקפידי על זה ', 'אתה ואת תקפידו '
+          stay untouched.
+        - #2: 'ץפקידו' -> 'תפקידו' on both idle pause (exact report capture without Space)
+          and Space boundary, while dotfiles typed in IL never turn into Hebrew words."""
+        # #1a: exact Report #1 sentence
+        d1, dm1 = self._make_daemon("il")
+        for w in ("מאז", "שמנצור", "עבאס", "ניצח", "בבחירות", "וסיים", "את", "תקפידו"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d1.text, "מאז שמנצור עבאס ניצח בבחירות וסיים את תפקידו ")
+
+        # #1b: idle-pause fix on 'וסיים את תקפידו' without Space
+        d1i, dm1i = self._make_daemon("il")
+        for w in ("וסיים", "את"):
+            dm1i.process_events(_tap_keystrokes(d1i, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm1i.process_events(_tap_keystrokes(d1i, string_to_keystrokes("תקפידו", "il"), trailing_space=False))
+        self.assertTrue(dm1i._try_idle_correction(now=dm1i._last_key_time + 0.45))
+        self.assertEqual(d1i.text, "וסיים את תפקידו")
+
+        # #1 safety replays
+        for safe_he in ("אתם תקפידו על זה", "רק תקפידו לשתות מים", "את תקפידי על זה", "אתה ואת תקפידו"):
+            ds1, dms1 = self._make_daemon("il")
+            for w in safe_he.split(" "):
+                dms1.process_events(_tap_keystrokes(ds1, string_to_keystrokes(w, "il"), trailing_space=True))
+            self.assertEqual(ds1.text, f"{safe_he} ", f"False positive replay on {safe_he!r}")
+
+        # #2a: exact Report #2 idle-pause capture ('ץפקידו' without trailing Space)
+        d2i, dm2i = self._make_daemon("il")
+        dm2i.process_events(_tap_keystrokes(d2i, string_to_keystrokes("ץפקידו", "il"), trailing_space=False))
+        self.assertEqual(d2i.text, "ץפקידו")
+        self.assertTrue(dm2i._try_idle_correction(now=dm2i._last_key_time + 0.45))
+        self.assertEqual(d2i.text, "תפקידו")
+
+        # #2b: Space-boundary fix on 'ץפקידו '
+        d2s, dm2s = self._make_daemon("il")
+        dm2s.process_events(_tap_keystrokes(d2s, string_to_keystrokes("ץפקידו", "il"), trailing_space=True))
+        self.assertEqual(d2s.text, "תפקידו ")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

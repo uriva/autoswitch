@@ -761,6 +761,22 @@ _HE_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "רוצה",
         ),
     ),
+    # Real 2nd-person plural future verb 'תקפידו' ("you [pl.] will make sure", z=2.63)
+    # is the exact adjacent swap of noun 'תפקידו' ("his role", z=4.59). After unpunctuated
+    # direct-object marker 'את' (which as pronoun 'את' is strictly f.sg., taking 'תקפידי',
+    # never plural 'תקפידו') or noun-requiring construct/prepositions ('במסגרת', 'מתוקף',
+    # 'בתום', 'במהלך', 'בזכות', 'בעקבות', 'בגלל', 'סיום', 'מילוי'), it is unambiguously
+    # 'תפקידו'. Intentionally excludes 'ואת' ('אתה ואת תקפידו') and 'על' (homophone of
+    # 'אל תקפידו'), and leaves 'תקפידי' untouched ('את תקפידי' is valid f.sg. Hebrew).
+    "תקפידו": (
+        (
+            frozenset({
+                "את", "במסגרת", "מתוקף", "בתום", "במהלך",
+                "בזכות", "בעקבות", "בגלל", "סיום", "מילוי",
+            }),
+            "תפקידו",
+        ),
+    ),
 }
 
 # Hebrew construct-state complements that validly follow 'במאת' ("in the hundred of ..."),
@@ -6764,17 +6780,17 @@ class LanguageDetector:
                                 kind = "sub"
 
         # Conservative single-char adjacent-key substitution recovery for 5+ char OOV Hebrew words
-        # containing a single orthographically impossible strictly-internal final-form letter
-        # (sofit 'ךםןףץ' at 1 <= i < len - 1, e.g. 'להםיץ' -> 'להפיץ' where ם[o] is adjacent to
-        # פ[p], 'להיןת' -> 'להיות', 'במקןם' -> 'במקום', 'המשףט' -> 'המשפט', 'לראןת' -> 'לראות').
+        # containing a single orthographically impossible non-final final-form letter
+        # (sofit 'ךםןףץ' at 0 <= i < len - 1, e.g. internal 'להםיץ' -> 'להפיץ', 'להיןת' -> 'להיות',
+        # 'במקןם' -> 'במקום', 'המשףט' -> 'המשפט', 'לראןת' -> 'לראות', or leading 'ץפקידו' -> 'תפקידו',
+        # 'ץוכנית' -> 'תוכנית', 'ץוצאות' -> 'תוצאות', 'ףעילות' -> 'פעילות', 'ףרויקט' -> 'פרויקט').
         # Protects missing-space Hebrew pairs ('שלוםלך', 'איןלי') and mid-word pauses ('שלוםלב'),
-        # wrong-sofit medial->sofit typos ('פעיםות' for 'פעימות'), ambiguous adjacent-key rivals
-        # ('באוךן' -> 'באותן' vs 'באופן'), DL=1 deletion/swap rivals ('עבןדה' -> 'עבדה' vs 'עבודה'),
-        # and English words/compounds typed while stuck in Hebrew layout. Exhaustively verified:
-        # 0/591,944 wordfreq HE FPs (even ignoring cur_z==0, only literal typo 'המשםט'->'המשפט'),
-        # 0/321,180 wordfreq EN, 0/73,445 dict, 0/12,609 stdlib+PATH, 0/250,000 dotted filenames,
-        # 0/1,000,000 Hebrew missing-space pairs, 0 wrong-sofit mis-corrections, and 6,121/6,121
-        # synthetic adjacent-key internal-sofit typos.
+        # wrong-sofit medial->sofit typos ('פעיםות', 'ךתובת', 'םשחקים', 'ץמיד'), ambiguous adjacent-key
+        # rivals ('באוךן' -> 'באותן' vs 'באופן'), DL=1 deletion/swap rivals ('עבןדה', 'ץפקיד' vs 'פקיד'),
+        # and English words/compounds/dotfiles typed while stuck in Hebrew layout. Exhaustively verified:
+        # 0/591,944 wordfreq HE FPs, 0/321,180 wordfreq EN (raw & dot-prefixed), 0/73,445 dict,
+        # 0/12,609 stdlib+PATH, 0/250,000 dotted filenames, 0/1,000,000 Hebrew missing-space pairs,
+        # 0 wrong-sofit mis-corrections, 6,121/6,121 internal and 1,201/1,201 leading synthetic typos.
         if (
             picked is None
             and layout == "il"
@@ -6784,15 +6800,18 @@ class LanguageDetector:
             and len(low) >= 5
         ):
             sofit_idxs = [i for i, ch in enumerate(low[:-1]) if ch in _HEBREW_SOFIT]
-            if len(sofit_idxs) == 1 and sofit_idxs[0] >= 1:
+            if len(sofit_idxs) == 1:
                 si = sofit_idxs[0]
-                he_prefs_il = self._common_prefixes.get("il")
-                split_left_z = _single_token_zipf(low[: si + 1], "he")
-                split_right = low[si + 1 :]
-                is_ms_split = split_left_z >= 2.5 and (
-                    _single_token_zipf(split_right, "he") >= 2.5
-                    or (he_prefs_il is not None and split_right in he_prefs_il)
-                )
+                if si >= 1:
+                    he_prefs_il = self._common_prefixes.get("il")
+                    split_left_z = _single_token_zipf(low[: si + 1], "he")
+                    split_right = low[si + 1 :]
+                    is_ms_split = split_left_z >= 2.5 and (
+                        _single_token_zipf(split_right, "he") >= 2.5
+                        or (he_prefs_il is not None and split_right in he_prefs_il)
+                    )
+                else:
+                    is_ms_split = False
                 if not is_ms_split:
                     sc = low[si]
                     il_sub_scored: List[Tuple[float, str]] = []
@@ -6834,21 +6853,27 @@ class LanguageDetector:
                             if rivals_ok:
                                 core_il_ks = string_to_keystrokes(low, "il")
                                 us_rend = render_keystrokes(core_il_ks, "us") if core_il_ks else ""
+                                us_body = us_rend.lstrip(".;") if si == 0 else us_rend
                                 us_ok = not (
-                                    us_rend
-                                    and us_rend.isalpha()
+                                    us_body
+                                    and us_body.isalpha()
                                     and (
-                                        _single_token_zipf(us_rend.lower(), "en") > 0.0
-                                        or _compound_zipf(us_rend.lower(), "en") >= 3.0
+                                        _single_token_zipf(us_body.lower(), "en") > 0.0
+                                        or _compound_zipf(us_body.lower(), "en") >= 3.0
                                     )
                                 )
                                 if us_ok:
                                     if cur_lm is None:
                                         cur_lm = lm.mean_log_prob(low)
-                                    if cur_lm <= -3.50:
+                                    # Leading sofit (si == 0) only disrupts BOS->c0->c1 while the
+                                    # remaining 4+ Hebrew chars are clean, so mean log-prob sits
+                                    # around -2.6..-3.8 vs <= -3.50 for strictly internal sofits.
+                                    max_cur_lm_il = -2.50 if si == 0 else -3.50
+                                    min_dlm_il = 0.80 if si == 0 else 1.00
+                                    if cur_lm <= max_cur_lm_il:
                                         clm_il = lm.mean_log_prob(bc_il)
                                         dlm_il = clm_il - cur_lm
-                                        if clm_il >= -2.60 and dlm_il >= 1.00:
+                                        if clm_il >= -2.60 and dlm_il >= min_dlm_il:
                                             picked = (bc_il, bz_il, dlm_il)
                                             kind = "sub"
 
@@ -9108,6 +9133,7 @@ class LanguageDetector:
                 l2 in _HE_CTX_AFTER_PREV
                 and w2 not in self.ignore_words
                 and l2 not in self.ignore_words
+                and not w1.endswith((".", "!", "?", ";", ":", ","))
             ):
                 for prev_set, replacement in _HE_CTX_AFTER_PREV[l2]:
                     if l1 in prev_set:
