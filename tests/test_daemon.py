@@ -3507,6 +3507,170 @@ class TestDaemonPassthrough(unittest.TestCase):
         dmi.process_events(_tap_keystrokes(di, string_to_keystrokes("t", "us"), trailing_space=True))
         self.assertEqual(di.text, "movie t ")
 
+    def test_report2_asgani_idle_and_youj_mash_replay_and_safety(self) -> None:
+        """Report #2 (Dec 9):
+        1) Exact replay of 'ah sry try asgani' (9ms a+s overlap, 6ms n+i overlap) fixes to
+           'ah sry try again' on idle pause (and on Space), while non-overlapping, slow (>30ms),
+           single-overlap, and Title-Case 'Asgani' stay untouched.
+        2) Exact replay of 'youj want to see or not rn?' (1ms right-index u+j overlap) fixes to
+           'you want to see or not rn?', while deliberate non-overlapping 'youj '/'getf '/'outf '
+           and Title-Case 'Youj ' stay untouched.
+        3) Safety: pausing mid-word on 'watchgn' (prefix of 'watchgnupg', no trailing overlap)
+           must stay untouched."""
+        def _build_asgani_events(
+            as_gap_s: float = 0.009,
+            ni_gap_s: float = 0.006,
+            overlap_as: bool = True,
+            overlap_ni: bool = True,
+            capitalized: bool = False,
+            trailing_space: bool = False,
+        ) -> List[RawKeyEvent]:
+            a_code = string_to_keystrokes("a", "us")[0].code
+            s_code = string_to_keystrokes("s", "us")[0].code
+            g_code = string_to_keystrokes("g", "us")[0].code
+            n_code = string_to_keystrokes("n", "us")[0].code
+            i_code = string_to_keystrokes("i", "us")[0].code
+            evs: List[RawKeyEvent] = []
+            ts = 200.0
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=1, timestamp=ts - 0.005, is_pointer=False, device_name="sim"))
+            if overlap_as:
+                evs.append(RawKeyEvent(code=a_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                if capitalized:
+                    evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=ts + 0.003, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=s_code, value=1, timestamp=ts + as_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=s_code, value=0, timestamp=ts + as_gap_s + 0.048, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=g_code, value=1, timestamp=ts + 0.066, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=a_code, value=0, timestamp=ts + 0.085, is_pointer=False, device_name="sim"))
+                ts += 0.156
+            else:
+                evs.append(RawKeyEvent(code=a_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=a_code, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                if capitalized:
+                    evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=ts + 0.045, is_pointer=False, device_name="sim"))
+                ts += 0.080
+                evs.append(RawKeyEvent(code=s_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=s_code, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                ts += 0.080
+                evs.append(RawKeyEvent(code=g_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                ts += 0.080
+            evs.append(RawKeyEvent(code=a_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=g_code, value=0, timestamp=ts + 0.030, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=a_code, value=0, timestamp=ts + 0.116, is_pointer=False, device_name="sim"))
+            ts += 0.173
+            if overlap_ni:
+                evs.append(RawKeyEvent(code=n_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_code, value=1, timestamp=ts + ni_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_code, value=0, timestamp=ts + ni_gap_s + 0.090, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=n_code, value=0, timestamp=ts + 0.120, is_pointer=False, device_name="sim"))
+                ts += 0.150
+            else:
+                evs.append(RawKeyEvent(code=n_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=n_code, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                ts += 0.080
+                evs.append(RawKeyEvent(code=i_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_code, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                ts += 0.080
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.050, is_pointer=False, device_name="sim"))
+            return evs
+
+        # 1a) Exact Report #2 idle-pause replay: 'ah sry try asgani' -> 'ah sry try again'
+        d1, dm1 = self._make_daemon("us")
+        for w in ("ah", "sry", "try"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm1.process_events(_build_asgani_events(trailing_space=False))
+        self.assertEqual(dm1._word_mash_pairs, [(0, 1), (4, 5)])
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 0.40))
+        self.assertEqual(d1.text, "ah sry try again")
+        # Follow-up Space commits cleanly without re-corrupting
+        dm1.process_events([d1.physical_event(KEY_SPACE, 1), d1.physical_event(KEY_SPACE, 0)])
+        self.assertEqual(d1.text, "ah sry try again ")
+
+        # 1b) Same hardware timing followed immediately by Space -> 'try again '
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("try", "us"), trailing_space=True))
+        dm2.process_events(_build_asgani_events(trailing_space=True))
+        self.assertEqual(d2.text, "try again ")
+
+        # 1c) Safety: non-overlapping, slow (>30ms), single-overlap, or TitleCase stay untouched
+        for kwargs, exp_idle in [
+            ({"overlap_as": False, "overlap_ni": False}, "asgani"),
+            ({"as_gap_s": 0.050, "ni_gap_s": 0.050}, "asgani"),
+            ({"overlap_as": True, "overlap_ni": False}, "asgani"),
+            ({"overlap_as": False, "overlap_ni": True}, "asgani"),
+            ({"capitalized": True}, "Asgani"),
+        ]:
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_build_asgani_events(**kwargs, trailing_space=False))
+            self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 0.40))
+            self.assertEqual(ds.text, exp_idle, f"False positive idle fix for {kwargs}")
+            ds2, dms2 = self._make_daemon("us")
+            dms2.process_events(_build_asgani_events(**kwargs, trailing_space=True))
+            self.assertEqual(ds2.text, f"{exp_idle} ", f"False positive boundary fix for {kwargs}")
+
+        # 2) Exact Report #2 'youj' replay (1ms overlapping u+j right-index mash) -> 'you want '
+        def _build_youj_events(uj_gap_s: float = 0.001, overlap: bool = True, capitalized: bool = False) -> List[RawKeyEvent]:
+            y_code = string_to_keystrokes("y", "us")[0].code
+            o_code = string_to_keystrokes("o", "us")[0].code
+            u_code = string_to_keystrokes("u", "us")[0].code
+            j_code = string_to_keystrokes("j", "us")[0].code
+            evs: List[RawKeyEvent] = []
+            ts = 300.0
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=1, timestamp=ts - 0.005, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=y_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=y_code, value=0, timestamp=ts + 0.113, is_pointer=False, device_name="sim"))
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=ts + 0.118, is_pointer=False, device_name="sim"))
+            ts += 0.251
+            evs.append(RawKeyEvent(code=o_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=o_code, value=0, timestamp=ts + 0.080, is_pointer=False, device_name="sim"))
+            ts += 0.113
+            if overlap:
+                evs.append(RawKeyEvent(code=u_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=j_code, value=1, timestamp=ts + uj_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts + 0.050, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=u_code, value=0, timestamp=ts + 0.055, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=j_code, value=0, timestamp=ts + 0.055, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.171, is_pointer=False, device_name="sim"))
+            else:
+                evs.append(RawKeyEvent(code=u_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=u_code, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                ts += 0.080
+                evs.append(RawKeyEvent(code=j_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=j_code, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                ts += 0.080
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.050, is_pointer=False, device_name="sim"))
+            return evs
+
+        d3, dm3 = self._make_daemon("us")
+        dm3.process_events(_build_youj_events(uj_gap_s=0.001, overlap=True))
+        dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes("want", "us"), trailing_space=True))
+        self.assertEqual(d3.text, "you want ")
+
+        for kwargs_y, exp_y in [
+            ({"overlap": False}, "youj "),
+            ({"uj_gap_s": 0.045, "overlap": True}, "youj "),
+            ({"uj_gap_s": 0.001, "overlap": True, "capitalized": True}, "Youj "),
+        ]:
+            dy, dmy = self._make_daemon("us")
+            dmy.process_events(_build_youj_events(**kwargs_y))
+            self.assertEqual(dy.text, exp_y, f"False positive youj replay for {kwargs_y}")
+
+        for safe_code in ("getf", "outf"):
+            dc, dmc = self._make_daemon("us")
+            dmc.process_events(_tap_keystrokes(dc, string_to_keystrokes(safe_code, "us"), trailing_space=True))
+            self.assertEqual(dc.text, f"{safe_code} ")
+
+        # 3) Safety: pausing mid-word on 'watchgn' (prefix of 'watchgnupg', no trailing overlap)
+        dw, dmw = self._make_daemon("us")
+        dmw.process_events(_tap_keystrokes(dw, string_to_keystrokes("watchgn", "us"), trailing_space=False))
+        self.assertFalse(dmw._try_idle_correction(now=dmw._last_key_time + 0.40))
+        self.assertEqual(dw.text, "watchgn")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

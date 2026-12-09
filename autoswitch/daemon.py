@@ -1018,6 +1018,14 @@ class AutoSwitchDaemon:
                     and rendered[-2:].lower() == (typo.to_text[-1] + typo.to_text[-2]).lower()
                     and not self.detector.is_deep_prefix(keys, current_layout)
                 )
+                or (
+                    typo.kind == "edit2"
+                    and len(rendered) >= 6
+                    and typo.to_zipf >= 5.0
+                    and rendered[-2:].lower() == (typo.to_text[-1] + typo.to_text[-2]).lower()
+                    and (len(keys) - 2, len(keys) - 1) in mash_pairs
+                    and not self.detector.is_deep_prefix(keys, current_layout)
+                )
             )
             if (
                 not final_char_ok

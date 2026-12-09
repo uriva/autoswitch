@@ -2812,6 +2812,94 @@ class TestDetector(unittest.TestCase):
             )
         )
 
+    def test_report2_double_overlap_6char_and_4char_trailing_mash_safety(self) -> None:
+        """Report #2 (Dec 9):
+        1) 6-char lowercase OOV hardware-proven double-overlap (adjacent-key mash + disjoint
+           adjacent swap, e.g. 'asgani' with a+s and n+i overlaps -> 'again').
+        2) 4-char lowercase OOV hardware-proven trailing same-finger adjacent-key mash
+           (e.g. 'youj' with right-index u+j overlap -> 'you').
+        Without hardware mash_pairs, or on Title/UPPER/camelCase/code/attested/rival words,
+        both rules strictly abstain."""
+        # 1) Positive 6-char double-overlap cases
+        for typed_6, pairs_6, exp_6 in [
+            ("asgani", ((0, 1), (4, 5)), "again"),
+            ("asgani.", ((0, 1), (4, 5)), "again."),
+            ("(asgani)", ((1, 2), (5, 6)), "(again)"),
+            ("asobut", ((0, 1), (2, 3)), "about"),
+        ]:
+            res_6 = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_6, "us"), "us", mash_pairs=pairs_6
+            )
+            self.assertIsNotNone(res_6, f"Expected edit2 double-overlap fix for {typed_6!r}")
+            self.assertEqual(res_6.kind, "edit2")
+            self.assertEqual(res_6.to_text, exp_6)
+
+        # Safety for 6-char double-overlap: missing/partial overlaps, Title/UPPER/code,
+        # attested/rare names, and synthetic compounds stay untouched.
+        for typed_6n, pairs_6n in [
+            ("asgani", None),
+            ("asgani", ((0, 1),)),
+            ("asgani", ((4, 5),)),
+            ("asgani", ((0, 1), (1, 2))),
+            ("Asgani", ((0, 1), (4, 5))),
+            ("ASGANI", ((0, 1), (4, 5))),
+            ("asGani", ((0, 1), (4, 5))),
+            ("asgani_1", ((0, 1), (4, 5))),
+            ("aghani", ((1, 2), (4, 5))),
+            ("gerwen", ((1, 2), (4, 5))),
+            ("maenas", ((0, 1), (3, 4))),
+            ("uisign", ((0, 1), (4, 5))),
+            ("again", ((0, 1), (3, 4))),
+            ("agains", ((0, 1), (4, 5))),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(typed_6n, "us"), "us", mash_pairs=pairs_6n
+                ),
+                f"False positive 6-char double-overlap fix on {typed_6n!r} (mash={pairs_6n})",
+            )
+
+        # 2) Positive 4-char trailing same-finger adjacent-key mash cases
+        for typed_4, pairs_4, exp_4 in [
+            ("youj", ((2, 3),), "you"),
+            ("youj?", ((2, 3),), "you?"),
+            ("(youj)", ((3, 4),), "(you)"),
+            ("wasw", ((2, 3),), "was"),
+            ("canm", ((2, 3),), "can"),
+        ]:
+            res_4 = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_4, "us"), "us", mash_pairs=pairs_4
+            )
+            self.assertIsNotNone(res_4, f"Expected 4-char trailing mash fix for {typed_4!r}")
+            self.assertEqual(res_4.kind, "insert")
+            self.assertEqual(res_4.to_text, exp_4)
+
+        # Safety for 4-char trailing mash: no mash, Title/UPPER/code, adj-sub rivals
+        # ('notr'/'note', 'butg'/'butt', 'butr'/'butt', 'manm'/'mann'), and real words abstain.
+        for typed_4n, pairs_4n in [
+            ("youj", None),
+            ("youj", ((1, 2),)),
+            ("Youj", ((2, 3),)),
+            ("YOUJ", ((2, 3),)),
+            ("yoUj", ((2, 3),)),
+            ("youj_1", ((2, 3),)),
+            ("getf", None),
+            ("outf", None),
+            ("canm", None),
+            ("notr", ((2, 3),)),
+            ("butg", ((2, 3),)),
+            ("butr", ((2, 3),)),
+            ("manm", ((2, 3),)),
+            ("your", ((2, 3),)),
+            ("you", ((1, 2),)),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(typed_4n, "us"), "us", mash_pairs=pairs_4n
+                ),
+                f"False positive 4-char trailing mash fix on {typed_4n!r} (mash={pairs_4n})",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
