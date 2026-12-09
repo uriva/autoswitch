@@ -2764,7 +2764,6 @@ class LanguageDetector:
         question_graze_colon: bool = False,
         clause_end: bool = False,
         mash_pairs: Optional[Tuple[Tuple[int, int], ...]] = None,
-        graze_indices: Optional[Tuple[int, ...]] = None,
         _filename_stem: bool = False,
     ) -> Optional[TypoDecision]:
         """Minimal, high-precision single-char typo correction within the current layout:
@@ -5593,88 +5592,6 @@ class LanguageDetector:
                                 picked = cand_mv
             if picked is not None:
                 kind = "insert"
-        if (
-            picked is None
-            and layout == "us"
-            and not has_apos
-            and not is_title
-            and cur_z == 0.0
-            and len(low) >= 7
-            and graze_indices
-            and key_pos
-            and len(word) == len(keys)
-        ):
-            # Hardware-proven <=35ms brief-dwell internal graze strictly nested inside the held
-            # preceding key, where the grazed key sits on the same touch-typing finger bridging
-            # across an intervening key (e.g. 'targged' -> 'tagged': left-index 'r' grazed for
-            # 24ms while left-pinky 'a' stayed held on the way from 't' to 'g').
-            # Exhaustively verified even ignoring cur_z == 0.0 and timing: 0 hits across
-            # /usr/share/dict/words (73,445), wordfreq EN (289,023), wordfreq HE (591,944),
-            # Python stdlib + repo identifiers (10,360), and PATH binaries (1,284); requires
-            # zero DL=1 English rivals (z >= 1.5). Untimed typing, slow/non-nested holds,
-            # Title-Case, and ALL-CAPS stay untouched.
-            core_off_gr = word.find(core)
-            if core_off_gr >= 0:
-                cands_ins_graze: Set[str] = set()
-                for gi in graze_indices:
-                    ci = gi - core_off_gr
-                    if not (1 <= ci < len(low) - 1):
-                        continue
-                    ch_g = low[ci]
-                    fg_g = _US_FINGER_GROUP.get(ch_g, -1)
-                    if fg_g < 0:
-                        continue
-                    if _keys_adjacent(ch_g, low[ci - 1], key_pos) or _keys_adjacent(
-                        ch_g, low[ci + 1], key_pos
-                    ):
-                        continue
-                    left_bridge = (
-                        ci >= 2
-                        and _US_FINGER_GROUP.get(low[ci - 2], -2) == fg_g
-                        and _US_FINGER_GROUP.get(low[ci + 1], -3) == fg_g
-                        and _keys_adjacent(ch_g, low[ci - 2], key_pos)
-                        and ch_g != low[ci - 2]
-                        and ch_g != low[ci + 1]
-                    )
-                    right_bridge = (
-                        ci + 2 < len(low)
-                        and _US_FINGER_GROUP.get(low[ci - 1], -2) == fg_g
-                        and _US_FINGER_GROUP.get(low[ci + 2], -3) == fg_g
-                        and _keys_adjacent(ch_g, low[ci + 2], key_pos)
-                        and ch_g != low[ci - 1]
-                        and ch_g != low[ci + 2]
-                    )
-                    if left_bridge or right_bridge:
-                        cands_ins_graze.add(low[:ci] + low[ci + 1 :])
-                if cands_ins_graze:
-                    if cur_lm is None:
-                        cur_lm = lm.mean_log_prob(low)
-                    if cur_lm <= -2.30:
-                        cand_gr = _pick(
-                            cands_ins_graze,
-                            min_z=3.7,
-                            min_gap=1.3,
-                            min_z_over_cur=3.0,
-                            min_dlm=0.45,
-                            allow_compound=False,
-                            min_best_lm=-2.00,
-                        )
-                        if cand_gr is not None:
-                            best_gr = cand_gr[0]
-                            dl1_gr: Set[str] = (
-                                set(cands_swap) | set(cands_rep) | set(cands_omit)
-                            )
-                            for k_g in range(len(low)):
-                                dl1_gr.add(low[:k_g] + low[k_g + 1 :])
-                                for ch_r in alpha:
-                                    dl1_gr.add(low[:k_g] + ch_r + low[k_g + 1 :])
-                            dl1_gr.discard(low)
-                            dl1_gr.discard(best_gr)
-                            if not any(
-                                _single_token_zipf(rv, "en") >= 1.5 for rv in dl1_gr
-                            ):
-                                picked = cand_gr
-                                kind = "insert"
         if (
             picked is None
             and layout == "us"
