@@ -8274,6 +8274,52 @@ class LanguageDetector:
                     2,
                 )
 
+        # 9) 'whats going on' -> "what's going on" (replaces 'whats going on'):
+        #    apostrophe-less 'whats' is intentionally protected in isolation and in 2-word
+        #    windows ('the whys and whats', 'whats and hows', 'whats going forward') because
+        #    'whats' is an attested plural noun (dict + z=3.88). In the exact fixed idiom
+        #    'whats going on' (with optional trailing sentence punctuation on 'on', e.g.
+        #    'on?', 'on.', 'on,'), unpunctuated lowercase/Title 'whats'/'Whats' is
+        #    unambiguously the contraction "what's"/"What's". Uppercase 'WHATS', quoted
+        #    spans ('"whats going on"', "'whats going on'"), capitalized 'Going'/'On',
+        #    and 'whats going' with other follow-ups stay untouched.
+        if (
+            w0 in ("whats", "Whats")
+            and w1 == "going"
+            and c2 == "on"
+            and w2.startswith("on")
+            and "'" not in w2
+            and '"' not in w2
+            and "whats" not in self.ignore_words
+            and "what's" not in self.ignore_words
+            and "going" not in self.ignore_words
+            and "on" not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+        ):
+            fixed_whats = "What's" if w0[0].isupper() else "what's"
+            k_whats = string_to_keystrokes(fixed_whats, layout)
+            k_going = string_to_keystrokes(w1, layout)
+            if k_whats and k_going:
+                tz_whats = _single_token_zipf("what's", "en")
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w0} {w1} {w2}",
+                        to_text=f"{fixed_whats} {w1} {w2}",
+                        keys=(
+                            k_whats
+                            + [KeyStroke(KEY_SPACE, False)]
+                            + k_going
+                            + [KeyStroke(KEY_SPACE, False)]
+                            + list(cur_keys)
+                        ),
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:whats_going_on, z:{tz_whats:.1f})",
+                        to_zipf=tz_whats,
+                    ),
+                    2,
+                )
+
         return None
 
     def suggest_leaked_omit_prefix_typo(

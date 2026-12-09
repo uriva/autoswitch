@@ -2068,6 +2068,11 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("it's very poweful", "it's very powerful "),
             ("do grocery shoipping", "do grocery shopping "),
             ("free shoipping today", "free shoipping today "),
+            ("tell me whats going on", "tell me what's going on "),
+            ("Whats going on?", "What's going on?"),
+            ("the whys and whats going forward", "the whys and whats going forward "),
+            ("WHATS going on", "WHATS going on "),
+            ("whats going On", "whats going On "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")

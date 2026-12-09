@@ -2338,6 +2338,54 @@ class TestDetector(unittest.TestCase):
                 f"Attested token {safe_im!r} must stay untouched in suggest_minor_typo",
             )
 
+        # Report #1 (Dec 9 05:11): 'whats going on' -> "what's going on" trigram (attested
+        # plural noun 'whats' z=3.88 stays protected in isolation and 2-word contexts like
+        # 'the whys and whats' / 'whats going forward', while exact 'whats going on' fixes).
+        for w0_wg, w1_wg, w2_wg, exp_wg in [
+            ("whats", "going", "on", "what's going on"),
+            ("Whats", "going", "on", "What's going on"),
+            ("whats", "going", "on.", "what's going on."),
+            ("whats", "going", "on,", "what's going on,"),
+            ("whats", "going", "on!", "what's going on!"),
+        ]:
+            res_wg = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0_wg, "us"),
+                string_to_keystrokes(w1_wg, "us"),
+                string_to_keystrokes(w2_wg, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_wg, f"Expected trigram fix for {w0_wg!r} {w1_wg!r} {w2_wg!r}")
+            self.assertEqual(res_wg[0].to_text, exp_wg)
+            self.assertEqual(res_wg[1], 2)
+        for w0_wgn, w1_wgn, w2_wgn in [
+            ("WHATS", "going", "on"),
+            ("whats", "Going", "on"), ("whats", "GOING", "on"),
+            ("whats", "going", "On"), ("whats", "going", "ON"),
+            ("whats,", "going", "on"), ("whats", "going,", "on"),
+            ("'whats", "going", "on"), ('"whats', "going", "on"),
+            ("whats", "going", "on'"), ("whats", "going", 'on"'),
+            ("whats", "going", "(on)"),
+            ("whats", "going", "forward"), ("whats", "going", "into"),
+            ("whats", "going", "to"), ("whats", "going", "onto"),
+            ("whats", "going", "once"),
+            ("whys", "and", "whats"), ("the", "whats", "and"),
+            ("what's", "going", "on"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0_wgn, "us"),
+                    string_to_keystrokes(w1_wgn, "us"),
+                    string_to_keystrokes(w2_wgn, "us"),
+                    "us",
+                ),
+                f"False positive trigram fix on {w0_wgn!r} {w1_wgn!r} {w2_wgn!r}",
+            )
+        for safe_wg in ("whats", "Whats", "WHATS", "whats_going_on"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_wg, "us"), "us"),
+                f"Protected token {safe_wg!r} must stay untouched in suggest_minor_typo",
+            )
+
         # Report #1 (Dec 9): physical simultaneous same-finger adjacent-key mash
         # ('secrtion' with r+t mashed -> 'section', '(secrtion)' -> '(section)',
         # 'Secrtion' -> 'Section', 'internmet' -> 'internet', 'sedction' -> 'section')
