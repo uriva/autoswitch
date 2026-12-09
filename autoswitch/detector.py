@@ -1183,6 +1183,34 @@ _EN_A_NOUN_FO_OF = frozenset({
     "lot", "bunch", "couple", "ton", "kind", "sort", "lack",
 })
 
+# Preposition-'to'-taking verbs/adjectives + pure object pronouns where lowercase 'top'
+# (o+p adjacent-key graze on 'to') in '<prev> top <pron>' is unambiguously 'to <pron>'
+# (e.g. 'and link top it' -> 'and link to it', 'reply top me' -> 'reply to me',
+# 'similar top it' -> 'similar to it'). Excludes modals/aux/conjunctions ('can', 'will',
+# 'to', 'and', 'never', 'go', 'come', 'up', 'back') and non-pronoun complements ('items',
+# 'results', 'bar', 'us', 'this', 'that', 'her') so 'can top it', 'to top it off',
+# 'link top items', and 'link top us news' stay untouched.
+_EN_TOP_TO_PREV2 = frozenset({
+    "link", "links", "linked", "linking",
+    "point", "points", "pointed", "pointing",
+    "refer", "refers", "referred", "referring",
+    "reply", "replies", "replied", "replying",
+    "respond", "responds", "responded", "responding",
+    "listen", "listens", "listened", "listening",
+    "belong", "belongs", "belonged", "belonging",
+    "connect", "connects", "connected", "connecting",
+    "switch", "switches", "switched", "switching",
+    "subscribe", "subscribes", "subscribed", "subscribing",
+    "contribute", "contributes", "contributed", "contributing",
+    "adapt", "adapts", "adapted", "adapting",
+    "react", "reacts", "reacted", "reacting",
+    "talk", "talked", "talking", "speak", "spoke", "speaking",
+    "related", "compared", "attached", "dedicated", "relevant",
+    "similar", "adjacent", "identical", "equivalent", "accustomed",
+    "according", "prior", "thanks",
+})
+_EN_TOP_TO_NEXT = frozenset({"it", "them", "him", "me"})
+
 
 def _dedup_skeleton(word: str) -> str:
     """Collapse consecutive duplicate letters ('dillema' -> 'dilema', 'dilemma' -> 'dilema')."""
@@ -1956,9 +1984,10 @@ class LanguageDetector:
 
             # Recognize clean 7+ char lowercase English compounds typed while stuck in Hebrew
             # (e.g. 'דופקרערקקמ' -> 'supergreen', 'שואםד\'ןאבי' -> 'autoswitch',
-            # 'שעקמאצשןך' -> 'agentmail'), and 6+ char English compounds whose Hebrew
-            # rendering has an impossible non-final sofit (e.g. 'מםשואי' -> 'noauth').
-            # Verified 0/591,944 Hebrew wordfreq FPs.
+            # 'שעקמאצשןך' -> 'agentmail'), 6+ char English compounds whose Hebrew rendering
+            # has an impossible non-final sofit (e.g. 'מםשואי' -> 'noauth'), and 6+ char
+            # English single-swap typos with an impossible internal Hebrew sofit (e.g.
+            # 'פרצםפא' -> 'prmopt' for 'prompt'). Verified 0/591,944 Hebrew wordfreq FPs.
             if (
                 current_layout == "il"
                 and layout == "us"
@@ -1993,6 +2022,27 @@ class LanguageDetector:
                             lm_score=cand.lm_score,
                             zipf=sofit_comp_z,
                             total=cand.lm_score + self.zipf_weight * sofit_comp_z,
+                        )
+                if (
+                    cand.zipf == 0.0
+                    and not slash_prefix
+                    and eff_cur.lm_score <= -4.00
+                    and cand.lm_score >= -4.10
+                    and (cand.lm_score - eff_cur.lm_score) >= 1.20
+                ):
+                    tgt_core_ks = string_to_keystrokes(tgt_core, "us")
+                    sofit_swap_z = (
+                        self._il_sofit_to_us_swap_zipf(cur_core, tgt_core, tgt_core_ks)
+                        if tgt_core_ks
+                        else 0.0
+                    )
+                    if sofit_swap_z >= 3.8:
+                        cand = CandidateScore(
+                            layout=cand.layout,
+                            text=cand.text,
+                            lm_score=cand.lm_score,
+                            zipf=sofit_swap_z,
+                            total=cand.lm_score + self.zipf_weight * sofit_swap_z,
                         )
 
             # Protect 1-letter + comma/dot English fragments (e.g. 'e,', 'e.', 'a,', 'c,', 'g.')
@@ -2509,6 +2559,60 @@ class LanguageDetector:
             to_zipf=best_min_zipf,
         )
 
+    def _il_sofit_to_us_swap_zipf(
+        self,
+        il_text: str,
+        us_text: str,
+        us_keys: List[KeyStroke],
+    ) -> float:
+        """Detect a 6+ char lowercase English 1-swap typo (e.g. 'prmopt' -> 'prompt',
+        'porduct' -> 'product', 'porject' -> 'project', 'sholud' -> 'should') typed while
+        stuck in Hebrew when the Hebrew rendering has an orthographically impossible
+        strictly-internal sofit ('ךםןףץ' in il_text[:-1], e.g. 'פרצםפא').
+        Only switches layout IL->US (keeping exact user keystrokes) so English words/names
+        whose prefix happens to be a 1-swap of another word are never altered mid-word.
+        Protects Hebrew words, prefixes, missing-space pairs, and Hebrew typos (verified
+        0/591,944 wordfreq HE, 0/225,508 HE prefixes, 0/1,000,000 synthetic HE missing-space
+        pairs, 0/30,000 HE sofit typos, and 0/20,000 arbitrary non-adjacent HE sofit subs)."""
+        if (
+            len(us_text) < 6
+            or not us_text.isascii()
+            or not us_text.isalpha()
+            or not us_text.islower()
+        ):
+            return 0.0
+        if len(il_text) < 6 or not any(c in _HEBREW_SOFIT for c in il_text[:-1]):
+            return 0.0
+        he_prefs = self._prefixes.get("il")
+        en_prefs = self._prefixes.get("us")
+        if (he_prefs is not None and il_text in he_prefs) or _single_token_zipf(il_text, "he") > 0.0:
+            return 0.0
+        if (
+            (en_prefs is not None and us_text in en_prefs)
+            or _single_token_zipf(us_text, "en") > 0.0
+            or self.is_deep_prefix(us_keys, "us")
+        ):
+            return 0.0
+        for i, ch in enumerate(il_text[:-1]):
+            if ch in _HEBREW_SOFIT:
+                left, right = il_text[: i + 1], il_text[i + 1 :]
+                if _single_token_zipf(left, "he") >= 3.0 and (
+                    _single_token_zipf(right, "he") >= 2.5
+                    or (he_prefs is not None and right in he_prefs)
+                ):
+                    return 0.0
+        if self._lms["il"].prefix_mean_log_prob(il_text) > -4.50:
+            return 0.0
+        if self.suggest_minor_typo(us_keys, "il") is not None:
+            return 0.0
+        us_typo = self.suggest_minor_typo(us_keys, "us")
+        if us_typo is None or us_typo.kind != "swap":
+            return 0.0
+        tz = _single_token_zipf(us_typo.to_text, "en")
+        if tz < 3.8 or self._lms["us"].mean_log_prob(us_typo.to_text) < -2.20:
+            return 0.0
+        return tz
+
     def detect_prefix(
         self,
         keys: List[KeyStroke],
@@ -2619,6 +2723,7 @@ class LanguageDetector:
             tgt_prefs = self._prefixes.get(layout)
             tgt_z = float(wordfreq.zipf_frequency(eval_tgt, tgt_lang))
             sofit_comp_z_pre = 0.0
+            sofit_swap_z_pre = 0.0
             if (
                 current_layout == "il"
                 and layout == "us"
@@ -2635,6 +2740,12 @@ class LanguageDetector:
                     sofit_comp_z_pre = _il_sofit_to_us_compound_zipf(eval_cur, eval_tgt, cur_prefs)
                     if sofit_comp_z_pre >= 2.8:
                         tgt_z = sofit_comp_z_pre
+                    elif not slash_prefix and (tgt_prefs is None or eval_tgt not in tgt_prefs):
+                        sofit_swap_z_pre = self._il_sofit_to_us_swap_zipf(
+                            eval_cur, eval_tgt, eval_keys
+                        )
+                        if sofit_swap_z_pre >= 3.8:
+                            tgt_z = sofit_swap_z_pre
             if (tgt_prefs is None or eval_tgt.lower() not in tgt_prefs) and tgt_z < 1.8:
                 continue
 
@@ -2660,6 +2771,14 @@ class LanguageDetector:
                     and lp_tgt >= -3.20
                     and lm_delta >= 1.80
                     and self._lms[layout].mean_log_prob(eval_tgt) >= -3.10
+                ):
+                    continue
+            elif sofit_swap_z_pre >= 3.8:
+                if not (
+                    (cur_z or 0.0) == 0.0
+                    and lp_cur <= -4.50
+                    and lp_tgt >= -4.20
+                    and lm_delta >= 1.20
                 ):
                     continue
             elif is_short_il:
@@ -3691,28 +3810,63 @@ class LanguageDetector:
                     elif apos_count == 1:
                         stem_raw = core[:-2]
                         stem_low = stem_raw.lower()
+                        cur_z_s = _single_token_zipf(low_s, "en")
                         if (
                             len(stem_raw) >= 3
                             and stem_raw.isascii()
                             and stem_raw.isalpha()
                             and stem_low not in self.ignore_words
-                            and _single_token_zipf(low_s, "en") == 0.0
+                            and (cur_z_s == 0.0 or (core.islower() and cur_z_s <= 1.50))
                         ):
                             fixed_stem_raw: Optional[str] = None
                             fixed_kind_s = ""
                             fixed_reason_s = ""
                             tgt_z_s = 0.0
-                            stem_keys = string_to_keystrokes(stem_raw, layout)
-                            if stem_keys:
-                                stem_fix = self.suggest_minor_typo(stem_keys, layout)
-                                if stem_fix is not None and stem_fix.to_text != stem_raw:
-                                    z_cand_s = _single_token_zipf(stem_fix.to_text.lower() + "'s", "en")
-                                    if z_cand_s >= 4.0:
-                                        fixed_stem_raw = stem_fix.to_text
-                                        fixed_kind_s = stem_fix.kind
-                                        fixed_reason_s = stem_fix.reason
-                                        tgt_z_s = z_cand_s
-                            if fixed_stem_raw is None and _single_token_zipf(stem_low, "en") < 2.5:
+                            if cur_z_s == 0.0:
+                                stem_keys = string_to_keystrokes(stem_raw, layout)
+                                if stem_keys:
+                                    stem_fix = self.suggest_minor_typo(stem_keys, layout)
+                                    if stem_fix is not None and stem_fix.to_text != stem_raw:
+                                        z_cand_s = _single_token_zipf(stem_fix.to_text.lower() + "'s", "en")
+                                        if z_cand_s >= 4.0:
+                                            fixed_stem_raw = stem_fix.to_text
+                                            fixed_kind_s = stem_fix.kind
+                                            fixed_reason_s = stem_fix.reason
+                                            tgt_z_s = z_cand_s
+                            if fixed_stem_raw is None and core.islower():
+                                # Strictly lowercase doubled-letter stem in top-tier `'s` contractions
+                                # (e.g. `itt's` -> `it's`, `iit's` -> `it's`, `whatt's` -> `what's`,
+                                # `shhe's` -> `she's`, `llet's` -> `let's`, `heere's` -> `here's`).
+                                # Exhaustively verified: 0/73,445 dict stems; across all 289k wordfreq EN
+                                # words Δlm>=0.45 rejects surnames/tokens (`hee's`, `shee's`, `lett's`,
+                                # `leet's`, `herre's`, `whoo's`), and core.islower() protects `ITT's`/`Itt's`.
+                                lm_s = self._lms[layout]
+                                cur_lm_s = lm_s.mean_log_prob(low_s)
+                                best_rep_s: Optional[Tuple[float, float, str]] = None
+                                for i_r in range(len(stem_low) - 1):
+                                    if stem_low[i_r] == stem_low[i_r + 1]:
+                                        dedup_st = stem_low[:i_r] + stem_low[i_r + 1 :]
+                                        cand_r = dedup_st + "'s"
+                                        z_cr = _single_token_zipf(cand_r, "en")
+                                        if z_cr >= 4.8:
+                                            cand_lm_r = lm_s.mean_log_prob(cand_r)
+                                            dlm_cr = cand_lm_r - cur_lm_s
+                                            if (
+                                                cand_lm_r >= -2.35
+                                                and dlm_cr >= 0.45
+                                                and (best_rep_s is None or z_cr > best_rep_s[0])
+                                            ):
+                                                best_rep_s = (z_cr, dlm_cr, dedup_st)
+                                if best_rep_s is not None:
+                                    tgt_z_s, dlm_cr, dedup_st = best_rep_s
+                                    fixed_stem_raw = dedup_st
+                                    fixed_kind_s = "repeat"
+                                    fixed_reason_s = f"typo:repeat(z:{cur_z_s:.1f}->{tgt_z_s:.1f}, Δlm:{dlm_cr:+.2f})"
+                            if (
+                                fixed_stem_raw is None
+                                and cur_z_s == 0.0
+                                and _single_token_zipf(stem_low, "en") < 2.5
+                            ):
                                 lm_s = self._lms[layout]
                                 cur_lm_s = lm_s.mean_log_prob(low_s)
                                 best_swap_s: Optional[Tuple[float, float, str]] = None
@@ -9704,6 +9858,45 @@ class LanguageDetector:
                         to_zipf=tz_of,
                     ),
                     0,
+                )
+
+        # 14) '<to-verb/adj> top <it|them|him|me>' -> '<prev> to <pronoun>' (replaces 'top <pron>'):
+        #     lowercase 'top' (o+p adjacent-key graze on 'to', z=5.61) is protected in isolation
+        #     and in 2-word windows ('can top it', 'to top it off', 'link top items', 'link top bar'),
+        #     while sandwiched between an unpunctuated 'to'-taking verb/adjective ('link', 'point',
+        #     'refer', 'reply', 'respond', 'listen', 'connect', 'similar', 'according', ...) and a
+        #     pure object pronoun ('it', 'them', 'him', 'me', with optional trailing sentence punct)
+        #     it is unambiguously 'to' (e.g. 'and link top it.' -> 'and link to it.').
+        #     Capitalized 'Top'/'TOP'/'It', quoted spans, and punctuated 'link, top it' stay untouched.
+        if (
+            l0 in _EN_TOP_TO_PREV2
+            and w1 == "top"
+            and c2.islower()
+            and w2.startswith(c2)
+            and "'" not in w2
+            and '"' not in w2
+            and l2 in _EN_TOP_TO_NEXT
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and w0.lower() not in self.ignore_words
+            and "top" not in self.ignore_words
+            and "to" not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+        ):
+            k_to = string_to_keystrokes("to", layout)
+            if k_to:
+                tz_to = _single_token_zipf("to", "en")
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w1} {w2}",
+                        to_text=f"to {w2}",
+                        keys=k_to + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:{l0}_top_{l2}, z:{tz_to:.1f})",
+                        to_zipf=tz_to,
+                    ),
+                    1,
                 )
 
         return None

@@ -4266,6 +4266,160 @@ class TestDetector(unittest.TestCase):
                 f"False positive contraction '[' graze fix on {safe_cb!r} (open_single_quote={osq})",
             )
 
+    def test_report4_il_to_us_internal_sofit_swap_and_safety(self) -> None:
+        """Report #4 (Dec 9 19:52): 6+ char lowercase English 1-swap typo typed while stuck
+        in Hebrew with an impossible strictly-internal Hebrew sofit ('פרצםפא' -> 'prmopt' for
+        'prompt', 'פרםפצא' -> 'propmt', 'פםרגובא' -> 'porduct', 'פםרחקבא' -> 'porject',
+        'דיםךוג' -> 'sholud', 'דרקהןבק' -> 'srevice') switches IL->US cleanly in both
+        detect_prefix() and detect() (keeping exact user keystrokes so English names/words
+        are never corrupted mid-word). Protects Hebrew words, Hebrew missing-space pairs,
+        Hebrew sofit typos, Title/UPPER case, and short (<6 char) tokens."""
+        for us_swap in (
+            "prmopt",
+            "propmt",
+            "promtp",
+            "porduct",
+            "porject",
+            "wroking",
+            "sholud",
+            "improt",
+            "exprot",
+            "srevice",
+            "sesison",
+        ):
+            ks = string_to_keystrokes(us_swap, "us")
+            for ctx in (0, 2):
+                dp = self.det.detect_prefix(ks, "il", ["us", "il"], context_words=ctx)
+                self.assertIsNotNone(dp, f"Expected mid-word IL->US switch for {us_swap!r} (ctx={ctx})")
+                self.assertEqual(dp.to_layout, "us")
+                self.assertEqual(dp.to_text, us_swap)
+                self.assertIsNone(dp.replay_keys)
+
+                dt = self.det.detect(ks, "il", ["us", "il"], context_words=ctx)
+                self.assertIsNotNone(dt, f"Expected boundary IL->US switch for {us_swap!r} (ctx={ctx})")
+                self.assertEqual(dt.to_layout, "us")
+                self.assertEqual(dt.to_text, us_swap)
+
+        # Safety: Hebrew missing-space pairs, Hebrew sofit typos, real Hebrew words,
+        # short (<6 char) tokens, and Title/UPPER variants must NOT trigger IL->US switch.
+        for safe_he in (
+            "שלוםלך",
+            "בןאדם",
+            "אםאתה",
+            "שלוםלכם",
+            "להםיץ",
+            "הםפרד",
+            "פעיםות",
+            "באוךן",
+            "עבןדה",
+            "פרםיקט",
+            "רןבלין",
+            "מתקןם",
+            "המשףט",
+            "פרצם",
+            "פרצםפ",
+        ):
+            ks = string_to_keystrokes(safe_he, "il")
+            self.assertIsNone(
+                self.det.detect_prefix(ks, "il", ["us", "il"]),
+                f"False positive mid-word IL->US switch on Hebrew {safe_he!r}",
+            )
+            self.assertIsNone(
+                self.det.detect(ks, "il", ["us", "il"]),
+                f"False positive boundary IL->US switch on Hebrew {safe_he!r}",
+            )
+
+        # TitleCase / UPPERCASE US swap typed in IL (Shift held) stays untouched
+        for safe_us in ("Prmopt", "PRMOPT", "Porduct", "PORDUCT"):
+            ks = string_to_keystrokes(safe_us, "us")
+            self.assertIsNone(
+                self.det.detect_prefix(ks, "il", ["us", "il"]),
+                f"False positive mid-word switch on cased {safe_us!r}",
+            )
+
+    def test_reports5_to_7_itts_contraction_link_top_it_and_tewx_safety(self) -> None:
+        """Reports #5-#7 (Dec 9 20:36):
+        - #5: strictly lowercase doubled-letter stem in top-tier `'s` contractions
+          (`itt's` -> `it's`, `iit's` -> `it's`, `whatt's` -> `what's`, `shhe's` -> `she's`,
+          `llet's` -> `let's`, `heere's` -> `here's`, `wwho's` -> `who's`), while protecting
+          Title/UPPER (`Itt's`, `ITT's`, `Iit's`, `IIT's`), surnames (`hee's`, `shee's`,
+          `lett's`, `leet's`, `herre's`, `whoo's`), and possessives (`uri's`, `hat's`).
+        - #6 safety: 4-char multi-edit `tewx` stays untouched (competes with `tex`, `test`, `two`).
+        - #7: trigram `<to-verb/adj> top <it|them|him|me>` -> `<prev> to <pronoun>`
+          (`link top it` -> `to it`, `link top it.` -> `to it.`, `reply top me` -> `to me`),
+          while protecting `can top it`, `to top it off`, `link top items`, `link top us`,
+          `link Top it`, and `link, top it`."""
+        for typed_c, exp_c in [
+            ("itt's", "it's"),
+            ("iit's", "it's"),
+            ("whatt's", "what's"),
+            ("thatt's", "that's"),
+            ("shhe's", "she's"),
+            ("llet's", "let's"),
+            ("heere's", "here's"),
+            ("wwho's", "who's"),
+        ]:
+            rc = self.det.suggest_minor_typo(string_to_keystrokes(typed_c, "us"), "us")
+            self.assertIsNotNone(rc, f"Expected contraction repeat fix for {typed_c!r}")
+            self.assertEqual(rc.to_text, exp_c)
+
+        for safe_c in (
+            "Itt's", "ITT's", "Iit's", "IIT's", "Whatt's",
+            "hee's", "shee's", "lett's", "leet's", "herre's", "whoo's",
+            "it's", "uri's", "hat's", "tewx",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_c, "us"), "us"),
+                f"False positive minor typo on {safe_c!r}",
+            )
+
+        for a, b, c, exp_t in [
+            ("link", "top", "it", "to it"),
+            ("link", "top", "it.", "to it."),
+            ("link", "top", "them", "to them"),
+            ("reply", "top", "me", "to me"),
+            ("refer", "top", "him", "to him"),
+            ("similar", "top", "it", "to it"),
+            ("according", "top", "them", "to them"),
+        ]:
+            rt = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(a, "us"),
+                string_to_keystrokes(b, "us"),
+                string_to_keystrokes(c, "us"),
+                "us",
+            )
+            self.assertIsNotNone(rt, f"Expected top->to trigram fix on {(a, b, c)!r}")
+            self.assertEqual(rt[0].to_text, exp_t)
+            self.assertEqual(rt[1], 1)
+
+        for a, b, c in [
+            ("can", "top", "it"),
+            ("will", "top", "it"),
+            ("to", "top", "it"),
+            ("and", "top", "it"),
+            ("never", "top", "it"),
+            ("go", "top", "it"),
+            ("come", "top", "it"),
+            ("link", "top", "items"),
+            ("link", "top", "results"),
+            ("link", "top", "bar"),
+            ("link", "top", "us"),
+            ("link", "Top", "it"),
+            ("link", "TOP", "it"),
+            ("link,", "top", "it"),
+            ("link", "top", "It"),
+            ("link", "top", "IT"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(a, "us"),
+                    string_to_keystrokes(b, "us"),
+                    string_to_keystrokes(c, "us"),
+                    "us",
+                ),
+                f"False positive top->to trigram on {(a, b, c)!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

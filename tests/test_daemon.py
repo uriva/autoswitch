@@ -4544,6 +4544,70 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertFalse(dms_dict._try_idle_correction(now=dms_dict._last_key_time + 0.40))
         self.assertEqual(ds_dict.text, "it['s")
 
+    def test_reports4_to_7_il_sofit_swap_itts_and_link_top_it_passthrough_replays(self) -> None:
+        """End-to-end passthrough replays for Reports #4-#7 (Dec 9 19:52-20:36):
+        - #4: typing 'prmoptb2ot' (or 'prmopt2bot ') while stuck in Hebrew after Hebrew prose
+          mid-word switches IL->US at 'פרצםפא' ('prmopt'); 'prmopt2bot ' further fixes to
+          'prompt2bot ', while Hebrew 'אפשר להםיץ ' stays in IL and fixes to 'אפשר להפיץ '.
+        - #5: 'chaff landing page should explain itt's the official ' -> \"... it's the official \",
+          while 'ITT's ' and 'Itt's ' stay untouched.
+        - #6 safety: 'for tewx and voice ' stays untouched.
+        - #7: 'and voice and link top it<Enter>' -> 'and voice and link to it\\n' (and Space/period),
+          while idle pause mid-'it' and 'link top items ' / 'can top it ' stay untouched."""
+        # #4a: exact Report #4 sequence
+        d4, dm4 = self._make_daemon("il")
+        for w in ("בגדול", "איך", "שזה", "עובד"):
+            dm4.process_events(_tap_keystrokes(d4, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm4.process_events(_tap_keystrokes(d4, string_to_keystrokes("prmoptb2ot", "us"), trailing_space=False))
+        self.assertEqual(d4.text, "בגדול איך שזה עובד prmoptb2ot")
+        self.assertEqual(d4.layout, "us")
+
+        # #4b: 'prmopt2bot ' typed while stuck in Hebrew switches mid-word AND fixes to 'prompt2bot '
+        d4b, dm4b = self._make_daemon("il")
+        for w in ("איך", "שזה", "עובד"):
+            dm4b.process_events(_tap_keystrokes(d4b, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm4b.process_events(_tap_keystrokes(d4b, string_to_keystrokes("prmopt2bot", "us"), trailing_space=True))
+        self.assertEqual(d4b.text, "איך שזה עובד prompt2bot ")
+        self.assertEqual(d4b.layout, "us")
+
+        # #5: 'itt's' -> "it's" on Space and idle pause, while 'ITT's'/'Itt's' stay untouched
+        d5, dm5 = self._make_daemon("us")
+        for w in ("chaff", "landing", "page", "should", "explain", "itt's", "the", "ofificila"):
+            dm5.process_events(_tap_keystrokes(d5, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d5.text, "chaff landing page should explain it's the official ")
+
+        d5i, dm5i = self._make_daemon("us")
+        dm5i.process_events(_tap_keystrokes(d5i, string_to_keystrokes("itt's", "us"), trailing_space=False))
+        self.assertTrue(dm5i._try_idle_correction(now=dm5i._last_key_time + 0.45))
+        self.assertEqual(d5i.text, "it's")
+
+        for safe_c in ("ITT's", "Itt's", "hee's"):
+            ds5, dms5 = self._make_daemon("us")
+            dms5.process_events(_tap_keystrokes(ds5, string_to_keystrokes(safe_c, "us"), trailing_space=True))
+            self.assertEqual(ds5.text, f"{safe_c} ")
+
+        # #6 safety: 'for tewx and voice ' stays untouched
+        d6, dm6 = self._make_daemon("us")
+        for w in ("uses", "for", "tewx", "and", "voice"):
+            dm6.process_events(_tap_keystrokes(d6, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d6.text, "uses for tewx and voice ")
+
+        # #7: 'and voice and link top it<Enter>' -> 'and voice and link to it\n',
+        # with idle pause before finishing 'it' protected for 'link top items'
+        d7, dm7 = self._make_daemon("us")
+        for w in ("and", "voice", "and", "link", "top"):
+            dm7.process_events(_tap_keystrokes(d7, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm7.process_events(_tap_keystrokes(d7, string_to_keystrokes("it", "us"), trailing_space=False))
+        self.assertFalse(dm7._try_idle_correction(now=dm7._last_key_time + 0.45))
+        dm7.process_events([d7.physical_event(KEY_ENTER, 1), d7.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d7.text, "and voice and link to it\n")
+
+        for safe_phrase in ("link top items", "can top it", "to top it off", "link top us news"):
+            ds7, dms7 = self._make_daemon("us")
+            for w in safe_phrase.split(" "):
+                dms7.process_events(_tap_keystrokes(ds7, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(ds7.text, f"{safe_phrase} ", f"False positive replay on {safe_phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
