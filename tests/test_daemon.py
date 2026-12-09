@@ -4648,6 +4648,57 @@ class TestDaemonPassthrough(unittest.TestCase):
         dm2s.process_events(_tap_keystrokes(d2s, string_to_keystrokes("ץפקידו", "il"), trailing_space=True))
         self.assertEqual(d2s.text, "תפקידו ")
 
+    def test_report1_hebrew_lash_to_shel_trigram_passthrough_replay(self) -> None:
+        """End-to-end passthrough replay for Report #1 (Dec 9 21:34):
+        - Exact captured flow: Alt+D (il->us), 'thl ' -> 'איך ', 'קוראים לסיעה לש בנט'+Enter
+          -> 'איך קוראים לסיעה של בנט\\n'.
+        - Space-triggered trigram ('הממשלה לש נתניהו ' -> 'הממשלה של נתניהו ').
+        - Safety replays: verb 'לש', syndrome/brand 'לש', standalone 'קוראים לסיעה לש'+Enter,
+          and existential predicate 'לסיעה לש יש חמישה מנדטים ' all stay untouched."""
+        # 1) Exact Report #1 capture flow (Alt+D -> 'thl ' -> 'קוראים לסיעה לש בנט' + Enter)
+        d1, dm1 = self._make_daemon("il")
+        dm1.process_events([
+            d1.physical_event(KEY_LEFTALT, 1),
+            d1.physical_event(32, 1),  # KEY_D
+            d1.physical_event(KEY_LEFTALT, 0),
+            d1.physical_event(32, 0),
+        ])
+        self.assertEqual(d1.layout, "us")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("thl", "us"), trailing_space=True))
+        self.assertEqual(d1.layout, "il")
+        for w in ("קוראים", "לסיעה", "לש"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("בנט", "il"), trailing_space=False))
+        dm1.process_events([d1.physical_event(KEY_ENTER, 1), d1.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d1.text, "איך קוראים לסיעה של בנט\n")
+
+        # 2) Space-triggered positive
+        d2, dm2 = self._make_daemon("il")
+        for w in ("הממשלה", "לש", "נתניהו"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d2.text, "הממשלה של נתניהו ")
+
+        # 3) Safety replays (verb, brand/syndrome, clause-end name, existential predicate)
+        for safe_he in (
+            "הוא לש את הבצק",
+            "האופה לש בצק",
+            "איך קוראים לתסמונת לש ניהן בעברית",
+            "לחנות לש יש מבצע",
+            "לסיעה לש יש חמישה מנדטים",
+        ):
+            ds, dms = self._make_daemon("il")
+            for w in safe_he.split(" "):
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "il"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe_he} ", f"False positive replay on {safe_he!r}")
+
+        # Clause-end naming statement ('קוראים לסיעה לש' + Enter) stays untouched
+        de, dme = self._make_daemon("il")
+        for w in ("קוראים", "לסיעה"):
+            dme.process_events(_tap_keystrokes(de, string_to_keystrokes(w, "il"), trailing_space=True))
+        dme.process_events(_tap_keystrokes(de, string_to_keystrokes("לש", "il"), trailing_space=False))
+        dme.process_events([de.physical_event(KEY_ENTER, 1), de.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(de.text, "קוראים לסיעה לש\n")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -789,6 +789,34 @@ _HE_BEMEAT_COMPLEMENT_WORDS = frozenset({
     "המאה", "השנה", "שנה", "העשרים",
 })
 
+# Non-homograph inanimate institutional/abstract Hebrew nouns after which bare unpunctuated
+# 'לש' (z=3.70, verb "kneads" / surname Lasch / brand Lush) followed by a solid non-pronoun,
+# non-copula Hebrew word is unambiguously the 2-char rollover swap 'של' (z=7.27, e.g.
+# 'איך קוראים לסיעה לש בנט' -> 'איך קוראים לסיעה של בנט'). Excludes verb homographs
+# ('הסיעה', 'סיעה', 'מסיעה', 'עמדה'), fronted locative/forum 'ב-' adverbials ('בממשלה',
+# 'בוועדה'), time/manner/beneficiary adverbials ('למחרת', 'לפעמים', 'למשפחה', 'לשבת'),
+# and brandable/naming nouns ('חנות', 'חברה', 'להקה', 'תסמונת', 'טיפול', 'ספר', 'סרט').
+_HE_LASH_SHEL_PREV2 = frozenset({
+    "לסיעה",
+    "מפלגה", "המפלגה", "למפלגה",
+    "ממשלה", "הממשלה", "לממשלה",
+    "קואליציה", "הקואליציה", "לקואליציה",
+    "אופוזיציה", "האופוזיציה", "לאופוזיציה",
+    "הקבינט", "לקבינט",
+    "ההחלטה", "להחלטה",
+    "ההצעה", "להצעה",
+    "המדיניות", "למדיניות",
+})
+_HE_LASH_SHEL_EXCLUDED_NEXT = frozenset({
+    # Personal pronouns (ungrammatical after 'של'; valid predicates after a name)
+    "אני", "אתה", "את", "הוא", "היא", "אנחנו", "אנו", "אתם", "אתן", "הם", "הן",
+    # Existential / copula predicates (protect hypothetical '<noun> לש יש/היה/...' clauses)
+    "יש", "אין", "היה", "היתה", "הייתה", "היו", "יהיה", "תהיה", "יהיו",
+    "אינו", "אינה", "אינם", "אינן",
+    # Kneading objects, Lash/Lesch compounds, grammar shorthand, and self/target tokens
+    "בצק", "חימר", "ניהן", "ליפט", "רבים", "יחיד", "זכר", "נקבה", "לש", "של",
+})
+
 # Unambiguous major email-provider domain typos (e.g. 'user@gmial.com' -> 'user@gmail.com').
 _EN_EMAIL_DOMAIN_TYPOS: Dict[str, str] = {
     "gmial.com": "gmail.com",
@@ -9367,17 +9395,18 @@ class LanguageDetector:
         cur_keys: List[KeyStroke],
         layout: str,
     ) -> Optional[Tuple[TypoDecision, int]]:
-        """Disambiguate a high-precision 3-word English context typo that is ambiguous in a 2-word
-        window. Returns `(TypoDecision, replaces_prev_count)`:
+        """Disambiguate a high-precision 3-word English or Hebrew context typo that is ambiguous
+        in a 2-word window. Returns `(TypoDecision, replaces_prev_count)`:
         - `replaces_prev_count == 0`: replaces only `cur_word` (e.g. 'some of myprojects' ->
           'some of my projects', leaving 'some of' untouched; protects standalone 'myprojects'
           and 'part of myproject').
         - `replaces_prev_count == 1`: replaces `prev_word + cur_word` (e.g. 'while your at' ->
-          "while you're at", leaving 'while' untouched; protects 'during your at bat').
+          "while you're at", leaving 'while' untouched; protects 'during your at bat';
+          Hebrew 'לסיעה לש בנט' -> 'לסיעה של בנט').
         - `replaces_prev_count == 2`: replaces `prev2_word + prev_word + cur_word` (e.g.
           'the y created' -> 'they created', 'the y are' -> 'they are'; protects 'the y axis',
           'the y value', 'the y mean', 'the y is', 'the y used')."""
-        if layout != "us" or layout not in self._lms:
+        if layout not in ("us", "il") or layout not in self._lms:
             return None
         if not (1 <= len(prev2_keys) <= 24 and 1 <= len(prev_keys) <= 24 and 1 <= len(cur_keys) <= 24):
             return None
@@ -9399,6 +9428,51 @@ class LanguageDetector:
         c2 = _strip_outer_punct(w2, layout)
         if not c0 or not c1 or not c2:
             return None
+
+        if layout == "il":
+            # Hebrew trigram: '<institutional/abstract noun> לש <possessor>' -> '<prev> של <possessor>'
+            # (replaces 'לש <possessor>'): protects standalone 'לש', verb 'הוא/האופה לש בצק',
+            # names/brands 'כריסטופר לש', 'תסמונת לש ניהן', 'לחנות לש יש', punctuated 'לסיעה, לש בנט'
+            # / 'לסיעה לש.', geresh 'לש\'', and existential/pronoun predicates ('לסיעה לש יש/היא').
+            if (
+                c0 in _HE_LASH_SHEL_PREV2
+                and w1 == "לש"
+                and w0.endswith(c0)
+                and "'" not in w0
+                and '"' not in w0
+                and "-" not in w0
+                and w2.startswith(c2)
+                and "'" not in w2
+                and '"' not in w2
+                and "-" not in w2
+                and len(c2) >= 2
+                and c2 not in _HE_LASH_SHEL_EXCLUDED_NEXT
+                and _is_clean_script_token(c2, "he")
+                and _single_token_zipf(c2, "he") >= 3.0
+                and w0 not in self.ignore_words
+                and c0 not in self.ignore_words
+                and "לש" not in self.ignore_words
+                and "של" not in self.ignore_words
+                and w2 not in self.ignore_words
+                and c2 not in self.ignore_words
+            ):
+                k_shel = string_to_keystrokes("של", layout)
+                if k_shel:
+                    tz_shel = _single_token_zipf("של", "he")
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=f"{w1} {w2}",
+                            to_text=f"של {w2}",
+                            keys=k_shel + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                            kind="ctx",
+                            reason=f"typo:ctx(trigram:{c0}_לש_{c2}, z:{tz_shel:.1f})",
+                            to_zipf=tz_shel,
+                        ),
+                        1,
+                    )
+            return None
+
         l0, l1, l2 = c0.lower(), c1.lower(), c2.lower()
 
         # 1) '<clause_intro> your at' -> '<clause_intro> you're at' (replaces 'your at')

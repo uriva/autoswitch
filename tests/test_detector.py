@@ -4497,6 +4497,131 @@ class TestDetector(unittest.TestCase):
                 f"False positive Hebrew typo on US token {us_tok!r} typed in IL",
             )
 
+    def test_report1_hebrew_trigram_lash_to_shel_and_safety(self) -> None:
+        """Report #1 (Dec 9 21:34): Hebrew trigram '<institutional/abstract noun> לש <possessor>'
+        -> '<prev> של <possessor>' ('איך קוראים לסיעה לש בנט' -> 'איך קוראים לסיעה של בנט'),
+        while protecting standalone 'לש', 2-word windows, verb 'לש' ("kneads"), surnames/brands
+        (Lasch/Lesch/Lush/Lash), verb/adverb homographs, punctuation/geresh/quotes, and
+        pronoun/existential/copula predicates."""
+        positives = [
+            ("לסיעה", "לש", "בנט", "של בנט"),
+            ("(לסיעה", "לש", "בנט", "של בנט"),
+            ("לסיעה", "לש", "בנט.", "של בנט."),
+            ("למפלגה", "לש", "לפיד", "של לפיד"),
+            ("המפלגה", "לש", "בנט", "של בנט"),
+            ("מפלגה", "לש", "גנץ", "של גנץ"),
+            ("הממשלה", "לש", "נתניהו", "של נתניהו"),
+            ("לממשלה", "לש", "בנט", "של בנט"),
+            ("לקואליציה", "לש", "נתניהו", "של נתניהו"),
+            ("האופוזיציה", "לש", "ישראל", "של ישראל"),
+            ("המדיניות", "לש", "הממשלה", "של הממשלה"),
+            ("ההחלטה", "לש", "הממשלה", "של הממשלה"),
+            ("ההצעה", "לש", "בנט", "של בנט"),
+            ("הקבינט", "לש", "המלחמה", "של המלחמה"),
+        ]
+        for w0, w1, w2, expected in positives:
+            res = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0, "il"),
+                string_to_keystrokes(w1, "il"),
+                string_to_keystrokes(w2, "il"),
+                "il",
+            )
+            self.assertIsNotNone(res, f"Expected trigram fix for {w0!r} {w1!r} {w2!r}")
+            self.assertEqual(res[0].to_text, expected)
+            self.assertEqual(res[1], 1)
+
+        # Standalone and 2-word windows stay untouched
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("לש", "il"), "il"))
+        self.assertIsNone(
+            self.det.suggest_context_typo(
+                string_to_keystrokes("לסיעה", "il"),
+                string_to_keystrokes("לש", "il"),
+                "il",
+            )
+        )
+        self.assertIsNone(
+            self.det.suggest_context_typo(
+                string_to_keystrokes("לש", "il"),
+                string_to_keystrokes("בנט", "il"),
+                "il",
+            )
+        )
+
+        # Negative safety cases
+        negatives = [
+            # Verb 'לש' ("kneads/kneaded")
+            ("הוא", "לש", "את"),
+            ("הוא", "לש", "בצק"),
+            ("אני", "לש", "בצק"),
+            ("האופה", "לש", "בצק"),
+            ("למחרת", "לש", "האופה"),
+            ("לפעמים", "לש", "בצק"),
+            ("למשפחה", "לש", "אבא"),
+            ("ליאור", "לש", "בצק"),
+            # Verb/adverb homographs excluded from prev2
+            ("הסיעה", "לש", "בנט"),
+            ("סיעה", "לש", "בנט"),
+            ("מסיעה", "לש", "בנט"),
+            ("בממשלה", "לש", "בנט"),
+            ("בוועדה", "לש", "בנט"),
+            ("בתגובה", "לש", "בנט"),
+            # Surname / syndrome / brand / loanword
+            ("כריסטופר", "לש", "כתב"),
+            ("תסמונת", "לש", "ניהן"),
+            ("לתסמונת", "לש", "ניהן"),
+            ("לטיפול", "לש", "ליפט"),
+            ("לחנות", "לש", "יש"),
+            ("לחברה", "לש", "יש"),
+            ("ללהקה", "לש", "יש"),
+            # Punctuation, geresh, quotes, hyphens
+            ("לסיעה,", "לש", "בנט"),
+            ("לסיעה)", "לש", "בנט"),
+            ("לסיעה", "לש.", "בנט"),
+            ("לסיעה", "לש'", "בנט"),
+            ("לסיעה", 'לש"', "בנט"),
+            ("לסיעה", "לש", '"בנט"'),
+            ("לסיעה", "לש", "בנט-לפיד"),
+            # Excluded predicates / pronouns / kneading / self / target
+            ("לסיעה", "לש", "יש"),
+            ("לסיעה", "לש", "אין"),
+            ("לסיעה", "לש", "היא"),
+            ("לסיעה", "לש", "הוא"),
+            ("לסיעה", "לש", "את"),
+            ("לסיעה", "לש", "בצק"),
+            ("לסיעה", "לש", "ניהן"),
+            ("לסיעה", "לש", "לש"),
+            ("לסיעה", "לש", "של"),
+            # OOV w2
+            ("לסיעה", "לש", "זקגכד"),
+        ]
+        for w0, w1, w2 in negatives:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0, "il"),
+                    string_to_keystrokes(w1, "il"),
+                    string_to_keystrokes(w2, "il"),
+                    "il",
+                ),
+                f"False positive trigram fix for {w0!r} {w1!r} {w2!r}",
+            )
+
+        # ignore_words respected
+        orig_ignore = self.det.ignore_words
+        try:
+            for ig in ("לש", "של", "לסיעה", "בנט"):
+                self.det.ignore_words = {ig}
+                self.assertIsNone(
+                    self.det.suggest_trigram_context_typo(
+                        string_to_keystrokes("לסיעה", "il"),
+                        string_to_keystrokes("לש", "il"),
+                        string_to_keystrokes("בנט", "il"),
+                        "il",
+                    ),
+                    f"ignore_words={ig!r} did not suppress trigram fix",
+                )
+        finally:
+            self.det.ignore_words = orig_ignore
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
