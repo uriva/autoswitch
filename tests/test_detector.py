@@ -3369,6 +3369,117 @@ class TestDetector(unittest.TestCase):
                 f"False positive partitive-of-my trigram fix on {w0_n!r} {w1_n!r} {w2_n!r}",
             )
 
+    def test_report4_latin_abbr_comma_and_4char_dist2_omit(self) -> None:
+        """Report #4 (Dec 9 16:29):
+        - Latin abbreviation comma-for-dot substitution:
+          * 'e,g.'/'i,e.' (trailing dot) in suggest_minor_typo -> 'e.g.'/'i.e.' (preserving
+            leading '(' / trailing punct / Title case), while leaving bare 'e,g'/'i,e',
+            code member 'e.g,'/'i.e,', valid 'e.g.'/'e.g.,', and ALL-CAPS untouched.
+          * Prose lookbehind 'concisely, e,g,' -> 'concisely, e.g.', 'projects (e,g,' ->
+            'projects (e.g.', 'meaning, i,e,' -> 'meaning, i.e.'; leaves code tuples/lists
+            ('return e,g,', 'for e,g,', 'd, e,g,', 'foo(bar, e,g,', 'echo e,g,'), standalone
+            'e,g,', and ALL-CAPS untouched.
+        - 4-char lowercase OOV internal omission of a distance-2 repeated letter:
+          '\"limt' -> '\"limit', 'limt' -> 'limit', 'lmit' -> 'limit', 'phto' -> 'photo';
+          leaves Title/UPPER ('Limt', 'LIMT', 'Phto'), nearby real words ('lint', 'list',
+          'lift', 'lime', 'limb', 'limp', 'lim', 'lit'), and disemvoweled/DB shorthands
+          ('crwd', 'prnt', 'hlds', 'ownr', 'adlt', 'fixd', 'rbot', 'fevr') untouched."""
+        # Single-word trailing-dot comma-for-dot Latin abbreviations
+        for typed_la, exp_la in [
+            ("e,g.", "e.g."),
+            ("(e,g.", "(e.g."),
+            ("e,g.,", "e.g.,"),
+            ("E,g.", "E.g."),
+            ("i,e.", "i.e."),
+            ("(i,e.", "(i.e."),
+            ("i,e.,", "i.e.,"),
+            ("I,e.", "I.e."),
+        ]:
+            res_la = self.det.suggest_minor_typo(string_to_keystrokes(typed_la, "us"), "us")
+            self.assertIsNotNone(res_la, f"Expected Latin abbr fix for {typed_la!r}")
+            self.assertEqual(res_la.to_text, exp_la)
+        for safe_la in (
+            "e,g", "i,e", "e,g,", "i,e,", "e.g,", "i.e,",
+            "e.g.", "e.g.,", "i.e.", "i.e.,", "E,G.", "I,E.",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_la, "us"), "us"),
+                f"False positive standalone Latin abbr fix on {safe_la!r}",
+            )
+
+        # Prose lookbehind double-comma Latin abbreviations ('concisely, e,g,' -> 'e.g.')
+        for prev_la, cur_la, exp_la in [
+            ("concisely,", "e,g,", "e.g."),
+            ("projects,", "e,g,", "e.g."),
+            ("options:", "e,g,", "e.g."),
+            ("items;", "e,g,", "e.g."),
+            ("projects", "(e,g,", "(e.g."),
+            ("concisely,", "E,g,", "E.g."),
+            ("meaning,", "i,e,", "i.e."),
+            ("things", "(i,e,", "(i.e."),
+            ("meaning,", "I,e,", "I.e."),
+        ]:
+            res_ctx = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_la, "us"),
+                string_to_keystrokes(cur_la, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_ctx, f"Expected ctx Latin abbr fix for {prev_la!r} {cur_la!r}")
+            self.assertEqual(res_ctx[0].to_text, exp_la)
+            self.assertFalse(res_ctx[1])
+        for prev_safe, cur_safe in [
+            ("return", "e,g,"),
+            ("for", "e,g,"),
+            ("yield", "e,g,"),
+            ("echo", "e,g,"),
+            ("return", "(e,g,"),
+            ("d,", "e,g,"),
+            ("a,", "e,g,"),
+            ("x,", "i,e,"),
+            ("id,", "e,g,"),
+            ("foo(bar,", "e,g,"),
+            ("[bar,", "e,g,"),
+            ("foo_bar,", "e,g,"),
+            ("item1,", "e,g,"),
+            ("concisely", "e,g,"),
+            ("concisely,", "e,g"),
+            ("concisely,", "e.g,"),
+            ("concisely,", "e,g,,"),
+            ("concisely,", "E,G,"),
+            ("concisely,", "I,E,"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_safe, "us"),
+                    string_to_keystrokes(cur_safe, "us"),
+                    "us",
+                ),
+                f"False positive ctx Latin abbr fix on {prev_safe!r} {cur_safe!r}",
+            )
+
+        # 4-char lowercase OOV distance-2 repeated-letter omission ('"limt' -> '"limit')
+        for typed_o4, exp_o4 in [
+            ('"limt', '"limit'),
+            ("limt", "limit"),
+            ("(limt)", "(limit)"),
+            ("limt,", "limit,"),
+            ("lmit", "limit"),
+            ("phto", "photo"),
+        ]:
+            res_o4 = self.det.suggest_minor_typo(string_to_keystrokes(typed_o4, "us"), "us")
+            self.assertIsNotNone(res_o4, f"Expected 4-char dist-2 omit fix for {typed_o4!r}")
+            self.assertEqual(res_o4.kind, "omit")
+            self.assertEqual(res_o4.to_text, exp_o4)
+        for safe_o4 in (
+            "Limt", "LIMT", '"Limt', "Lmit", "LMIT", "Phto", "PHTO",
+            "lint", "list", "lift", "lime", "limb", "limp", "lim", "lit",
+            "crwd", "prnt", "hlds", "ownr", "adlt", "fixd", "equl", "rbot", "fevr",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_o4, "us"), "us"),
+                f"False positive 4-char omit fix on {safe_o4!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

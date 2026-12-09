@@ -4066,6 +4066,38 @@ class TestDaemonPassthrough(unittest.TestCase):
                 dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
             self.assertEqual(ds.text, " ".join(phrase) + " ", f"False positive replay on {phrase!r}")
 
+    def test_report4_concisely_eg_and_quoted_limt_passthrough_replay(self) -> None:
+        """Report #4 (Dec 9 16:29): 'concisely, e,g, \"limt users ' fixes 'e,g,' -> 'e.g.'
+        via prose lookbehind and '\"limt' -> '\"limit' via 4-char dist-2 repeated-letter omission,
+        while code tuples/lists ('return e,g,', 'a, b, d, e,g, f'), standalone 'e,g,',
+        and Title/UPPER 'Limt'/'LIMT' stay untouched."""
+        d1, dm1 = self._make_daemon("us")
+        for w in ("simply", "and", "concisely,", "e,g,", '"limt', "users"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, 'simply and concisely, e.g. "limit users ')
+
+        # Parenthesized '(e,g,' after prose word also fixes cleanly
+        d2, dm2 = self._make_daemon("us")
+        for w in ("other", "projects", "(e,g,", "demo)"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d2.text, "other projects (e.g. demo) ")
+
+        # Safety replays: code/list contexts, standalone 'e,g,', and Title/UPPER stay untouched
+        for phrase in [
+            ("e,g,", "test"),
+            ("return", "e,g,", "x"),
+            ("d,", "e,g,", "f"),
+            ("concisely,", "e.g,", "x"),
+            ("concisely,", "E,G,", "x"),
+            ("Limt", "users"),
+            ("LIMT", "users"),
+            ("prnt", "val"),
+        ]:
+            ds, dms = self._make_daemon("us")
+            for w in phrase:
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, " ".join(phrase) + " ", f"False positive replay on {phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

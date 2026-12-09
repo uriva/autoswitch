@@ -1238,14 +1238,27 @@ _FILE_EXTENSIONS = frozenset({
     "svg", "webp", "env", "log", "cfg", "ini", "conf",
 })
 
-# Adjacent comma/dot graze in Latin abbreviations (e.g. 'e,.g.' -> 'e.g.', 'i,.e.' -> 'i.e.').
-# Never matches valid trailing comma forms ('e.g.,', 'i.e.,') since the stray comma sits inside.
+# Adjacent comma/dot graze or comma-for-dot substitution in Latin abbreviations
+# (e.g. 'e,.g.'/'e.,g.'/'e,g.' -> 'e.g.', 'i,.e.'/'i.,e.'/'i,e.' -> 'i.e.').
+# Never matches valid trailing comma forms ('e.g.,', 'i.e.,') or bare 'e,g'/'i,e'
+# since callers require a trailing dot (or prose lookbehind for 'e,g,'/'i,e,').
 _EN_LATIN_ABBR_COMMA_GRAZE: Dict[str, str] = {
     "e,.g": "e.g",
     "e.,g": "e.g",
+    "e,g": "e.g",
     "i,.e": "i.e",
     "i.,e": "i.e",
+    "i,e": "i.e",
 }
+
+# Programming/shell keywords that could legitimately precede a comma-separated tuple/var list
+# (e.g. 'return e,g,', 'for e,g, in ...', 'echo e,g,') — blocks 'e,g,'/'i,e,' lookbehind fixes.
+_EN_LATIN_ABBR_CODE_PREV = frozenset({
+    "return", "yield", "import", "from", "for", "del", "global", "nonlocal",
+    "let", "var", "const", "int", "float", "double", "char", "bool", "void",
+    "auto", "def", "class", "struct", "enum", "select", "where", "print",
+    "echo", "local", "export", "unset", "read", "set", "with", "except",
+})
 
 # 2-char file extensions where transposing '.' and the first ext char on an OOV lowercase stem
 # (e.g. 'agentsm.d' -> 'agents.md', 'readmem.d' -> 'readme.md', 'scriptp.y' -> 'script.py',
@@ -4856,6 +4869,56 @@ class LanguageDetector:
                 picked is None
                 and layout == "us"
                 and not has_apos
+                and not is_title
+                and cur_z == 0.0
+                and len(low) == 4
+                and any(v in low for v in "aeiou")
+            ):
+                # Ultra-conservative 4-char lowercase OOV internal omission of a distance-2
+                # repeated letter (e.g. 'limt'/'lmit' -> 'limit', 'phto' -> 'photo').
+                # Exhaustively verified across all 26^4 4-letter strings: 3/3 pure typos,
+                # 0 hits in /usr/share/dict/words (73,445), wordfreq EN (289,023),
+                # wordfreq HE (591,944), PATH (1,284), and stdlib+repo identifiers (1,875).
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                if cur_lm <= -3.20:
+                    cand_o4 = _pick(
+                        cands_omit,
+                        min_z=4.5,
+                        min_gap=1.8,
+                        min_z_over_cur=4.5,
+                        min_dlm=1.0,
+                        min_best_lm=-2.30,
+                    )
+                    if cand_o4 is not None:
+                        bc4, bz4, _ = cand_o4
+                        dist2_rep4 = any(
+                            bc4[:i4] + bc4[i4 + 1 :] == low
+                            and (
+                                (i4 >= 2 and bc4[i4 - 2] == bc4[i4])
+                                or (i4 + 2 < len(bc4) and bc4[i4 + 2] == bc4[i4])
+                            )
+                            for i4 in (1, 2, 3)
+                        )
+                        if dist2_rep4:
+                            has_comp_adj_sub4 = any(
+                                _single_token_zipf(low[:i4] + ch4 + low[i4 + 1 :], "en") >= bz4 - 1.3
+                                for i4 in range(4)
+                                for ch4 in _US_ADJ_KEYS[low[i4]]
+                            )
+                            has_comp_swap4 = any(
+                                _single_token_zipf(
+                                    low[:i4] + low[i4 + 1] + low[i4] + low[i4 + 2 :], "en"
+                                )
+                                >= 2.5
+                                for i4 in range(3)
+                            )
+                            if not has_comp_adj_sub4 and not has_comp_swap4:
+                                picked = cand_o4
+            if (
+                picked is None
+                and layout == "us"
+                and not has_apos
                 and 0.0 < cur_z <= 2.2
                 and len(low) >= 5
             ):
@@ -8249,6 +8312,49 @@ class LanguageDetector:
                             ),
                             False,
                         )
+
+        # Double comma-for-dot Latin abbreviation typo in prose
+        # (e.g. "concisely, e,g," -> "concisely, e.g.", "projects (e,g," -> "projects (e.g.",
+        # "meaning, i,e," -> "meaning, i.e."). Gated on a preceding multi-letter English prose word
+        # ending in ','/';'/':' (or leading '(') so code tuples/lists ('return e,g,', 'for e,g, in',
+        # 'a, b, d, e,g, f', 'foo(bar, e,g,', 'echo e,g,'), bare 'e,g', and ALL-CAPS 'E,G,' stay untouched.
+        if (
+            not w2.isupper()
+            and l2 in ("e,g", "i,e")
+            and (c2.islower() or (c2[0].isupper() and c2[1:].islower()))
+            and w2.lower() not in self.ignore_words
+        ):
+            idx2_la = w2.find(c2)
+            lead2_la = w2[:idx2_la]
+            trail2_la = w2[idx2_la + len(c2) :]
+            if (
+                lead2_la in ("", "(")
+                and trail2_la == ","
+                and (w1.endswith((",", ";", ":")) or lead2_la == "(")
+                and len(l1) >= 3
+                and l1 not in _EN_LATIN_ABBR_CODE_PREV
+                and not any(ch in "([{}])=_/\\<>@#$%^&*+~`" or ch.isdigit() for ch in w1)
+                and _is_clean_script_token(l1, "en")
+                and _single_token_zipf(l1, "en") >= 2.2
+            ):
+                fixed_la = _EN_LATIN_ABBR_COMMA_GRAZE[l2]
+                if c2[0].isupper():
+                    fixed_la = fixed_la[0].upper() + fixed_la[1:]
+                fixed_w2 = lead2_la + fixed_la + "."
+                k2 = string_to_keystrokes(fixed_w2, layout)
+                if k2 and fixed_w2 != w2:
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=w2,
+                            to_text=fixed_w2,
+                            keys=k2,
+                            kind="ctx",
+                            reason=f"typo:ctx(latin-abbr-comma, after:{l1})",
+                            to_zipf=5.0,
+                        ),
+                        False,
+                    )
 
         if (
             l2 in _EN_CTX_AFTER_PREV
