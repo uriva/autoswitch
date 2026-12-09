@@ -2055,6 +2055,9 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("run a t test now", "run a t test now "),
             ("typed a T once", "typed a T once "),
             ("ok i hope things are imporinig", "ok i hope things are imporinig "),
+            ("reply to this i thiguoght:", "reply to this i thought: "),
+            ("we thiguoght: maybe", "we thiguoght: maybe "),
+            ("handle prompt2bnot", "handle prompt2bnot "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")

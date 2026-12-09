@@ -398,6 +398,17 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "reports",
         ),
     ),
+    # Lowercase 'thiguoght' after 'i' is a 3-edit typo for 'thought'
+    # (stray 'i'/'g' + u/o swap, e.g. "i thiguoght:" -> "i thought:"):
+    # 'thiguoght' is OOV everywhere (0 in wordfreq EN/HE, /usr/share/dict, PATH),
+    # and 'thought' (z=5.59) is the unique English match after 'i'.
+    # Other prev words and Title/UPPER forms stay untouched via the guard below.
+    "thiguoght": (
+        (
+            frozenset({"i"}),
+            "thought",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -7541,7 +7552,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:

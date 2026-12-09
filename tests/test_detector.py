@@ -2170,6 +2170,42 @@ class TestDetector(unittest.TestCase):
                 f"Standalone {amb_n9!r} must abstain in suggest_minor_typo (context decides)",
             )
 
+        # Report #4 (Dec 9): 'i thiguoght:' -> 'thought:' lookbehind (3-edit typo for
+        # 'thought', OOV everywhere; other prev words, Title/UPPER, and standalone stay
+        # untouched). Reports #5-#6: alphanumeric identifier 'prompt2bnot' stays untouched
+        # (protected by NON_PROSE_CHARS; 'bnot' is also ambiguous between 'not' and 'bot').
+        for w1_th, w2_th, exp_th in [
+            ("i", "thiguoght", "thought"),
+            ("i", "thiguoght:", "thought:"),
+            ("I", "thiguoght:", "thought:"),
+        ]:
+            res_th = self.det.suggest_context_typo(
+                string_to_keystrokes(w1_th, "us"), string_to_keystrokes(w2_th, "us"), "us"
+            )
+            self.assertIsNotNone(res_th, f"Expected context fix for {w1_th!r} {w2_th!r}")
+            self.assertEqual(res_th[0].to_text, exp_th)
+            self.assertEqual(res_th[1], False)
+        for w1_thn, w2_thn in [
+            ("we", "thiguoght"), ("they", "thiguoght:"),
+            ("i", "Thiguoght"), ("i", "THIGUOGHT"), ("i", "thought"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_thn, "us"), string_to_keystrokes(w2_thn, "us"), "us"
+                ),
+                f"False positive context fix on {w1_thn!r} {w2_thn!r}",
+            )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("thiguoght", "us"), "us"),
+            "Standalone 'thiguoght' must abstain in suggest_minor_typo (context decides)",
+        )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("prompt2bnot", "us"), "us", mash_pairs=((7, 8),)
+            ),
+            "Alphanumeric identifier 'prompt2bnot' must stay untouched",
+        )
+
         # Report #1 (Dec 9): physical simultaneous same-finger adjacent-key mash
         # ('secrtion' with r+t mashed -> 'section', '(secrtion)' -> '(section)',
         # 'Secrtion' -> 'Section', 'internmet' -> 'internet', 'sedction' -> 'section')
