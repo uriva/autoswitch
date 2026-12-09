@@ -4675,6 +4675,100 @@ class TestDetector(unittest.TestCase):
                 f"False positive 5-char severe mash swap on {typed_5n!r} (mash={pairs_5n})",
             )
 
+    def test_report3_hebrew_ma_tshgidu_context_swap_and_safety(self) -> None:
+        """Report #3 (Dec 9): OOV Hebrew leading swap 'תשגידו'/'תשגיד'/'תשגידי' after
+        unpunctuated clause-introducing words ('מה תשגידו' -> 'שתגידו', 'מה תשגיד' -> 'שתגיד',
+        'מה תשגידי' -> 'שתגידי'). Must abstain standalone, after punctuated prev words, after
+        non-clause prev words (including 'איך'/'כמו'/'רוצה' before 'תשגיד'/'תשגידי'), on real
+        nearby Hebrew words ('תגידו', 'תשמידו', 'תשגיחו', 'תשרצו', 'תשקפו', 'מצה'), and when
+        in ignore_words."""
+        for prev_he in (
+            "מה", "איך", "מתי", "איפה", "כמה", "כמו",
+            "לפני", "אחרי", "עד", "ברגע", "כדי", "רוצה",
+        ):
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_he, "il"),
+                string_to_keystrokes("תשגידו", "il"),
+                "il",
+            )
+            self.assertIsNotNone(res, f"Expected context fix for '{prev_he} תשגידו'")
+            typo, replaces_prev = res
+            self.assertFalse(replaces_prev)
+            self.assertEqual(typo.to_text, "שתגידו")
+
+        # Trailing punctuation preserved
+        for punct_w, exp_w in [("תשגידו.", "שתגידו."), ("תשגידו!", "שתגידו!")]:
+            res_p = self.det.suggest_context_typo(
+                string_to_keystrokes("מה", "il"),
+                string_to_keystrokes(punct_w, "il"),
+                "il",
+            )
+            self.assertIsNotNone(res_p, f"Expected punctuated context fix for 'מה {punct_w}'")
+            self.assertEqual(res_p[0].to_text, exp_w)
+
+        # Singular forms strictly gated on clause-only triggers
+        for prev_sg in ("מה", "כדי", "ברגע"):
+            for typed_sg, exp_sg in [("תשגיד", "שתגיד"), ("תשגידי", "שתגידי")]:
+                res_sg = self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_sg, "il"),
+                    string_to_keystrokes(typed_sg, "il"),
+                    "il",
+                )
+                self.assertIsNotNone(res_sg, f"Expected context fix for '{prev_sg} {typed_sg}'")
+                self.assertFalse(res_sg[1])
+                self.assertEqual(res_sg[0].to_text, exp_sg)
+
+        # Standalone forms stay untouched by suggest_minor_typo
+        for standalone in ("תשגידו", "תשגיד", "תשגידי", "תשרצו", "תשקפו", "מצה"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(standalone, "il"), "il"),
+                f"Unexpected standalone minor typo fix on {standalone!r}",
+            )
+
+        # Negative safety cases: punctuated prev, unrelated prev, real nearby Hebrew words
+        for w1_n, w2_n in [
+            ("מה,", "תשגידו"),
+            ("מה?", "תשגידו"),
+            ("מה.", "תשגידו"),
+            ("אתם", "תשגידו"),
+            ("לא", "תשגידו"),
+            ("של", "תשגידו"),
+            ("איך", "תשגיד"),
+            ("כמו", "תשגיד"),
+            ("רוצה", "תשגיד"),
+            ("איך", "תשגידי"),
+            ("מה", "תגידו"),
+            ("מה", "שתגידו"),
+            ("מה", "תשמידו"),
+            ("מה", "תשגיחו"),
+            ("מה", "תאגיד"),
+            ("מה", "תשרצו"),
+            ("מה", "תשקפו"),
+            ("אכלתי", "מצה"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_n, "il"),
+                    string_to_keystrokes(w2_n, "il"),
+                    "il",
+                ),
+                f"False positive context fix for '{w1_n} {w2_n}'",
+            )
+
+        # ignore_words respected
+        orig_ignore = self.det.ignore_words
+        try:
+            self.det.ignore_words = {"תשגידו"}
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes("מה", "il"),
+                    string_to_keystrokes("תשגידו", "il"),
+                    "il",
+                )
+            )
+        finally:
+            self.det.ignore_words = orig_ignore
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

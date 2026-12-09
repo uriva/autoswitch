@@ -4786,6 +4786,51 @@ class TestDaemonPassthrough(unittest.TestCase):
             dmp2.process_events(_build_pxiel_events(**kwargs_p, trailing_space=True))
             self.assertEqual(dp2.text, f"{exp_p} ", f"False positive space fix on {kwargs_p}")
 
+    def test_report3_hebrew_ma_tshgidu_idle_and_boundary_and_safety(self) -> None:
+        """Report #3 (Dec 9): Hebrew 'אני יכול\\nמה תשגידו' (after backspacing 'מצה ' to 'מה ')
+        fixes 'תשגידו' -> 'שתגידו' on both idle pause and Space/Enter/punctuation boundaries,
+        while real Hebrew words ('מה תגידו', 'מה תשמידו', 'אל תשרצו', 'אכלתי מצה') and
+        punctuated prev ('מה, תשגידו') stay untouched."""
+        # 1) Exact Report #3 tail replay with backspace correction of 'מצה' -> 'מה' + idle pause
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("tbh", "us"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("יכול", "il"), trailing_space=False))
+        dm1.process_events([d1.physical_event(KEY_ENTER, 1), d1.physical_event(KEY_ENTER, 0)])
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("מצה", "il"), trailing_space=True))
+        for _ in range(3):
+            dm1.process_events([d1.physical_event(KEY_BACKSPACE, 1), d1.physical_event(KEY_BACKSPACE, 0)])
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("ה", "il"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("תשגידו", "il"), trailing_space=False))
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 0.45))
+        self.assertEqual(d1.text, "אני יכול\nמה שתגידו")
+        self.assertEqual(d1.layout, "il")
+
+        # 2) Space and Enter boundaries also fix 'מה תשגידו' -> 'מה שתגידו'
+        d2, dm2 = self._make_daemon("il")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("מה", "il"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("תשגידו", "il"), trailing_space=True))
+        self.assertEqual(d2.text, "מה שתגידו ")
+
+        d3, dm3 = self._make_daemon("il")
+        dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes("מה", "il"), trailing_space=True))
+        dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes("תשגידו", "il"), trailing_space=False))
+        dm3.process_events([d3.physical_event(KEY_ENTER, 1), d3.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d3.text, "מה שתגידו\n")
+
+        # 3) Safety: nearby real Hebrew phrases and punctuated prev stay untouched
+        for w1, w2 in [
+            ("מה", "תגידו"),
+            ("מה", "שתגידו"),
+            ("מה", "תשמידו"),
+            ("אל", "תשרצו"),
+            ("אכלתי", "מצה"),
+            ("מה,", "תשגידו"),
+        ]:
+            ds, dms = self._make_daemon("il")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w1, "il"), trailing_space=True))
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w2, "il"), trailing_space=True))
+            self.assertEqual(ds.text, f"{w1} {w2} ", f"False positive daemon fix on '{w1} {w2}'")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

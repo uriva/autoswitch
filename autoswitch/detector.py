@@ -777,6 +777,32 @@ _HE_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "תפקידו",
         ),
     ),
+    # OOV opposite-hand leading swap 'תשגידו'/'תשגיד'/'תשגידי' (z=0.0, 0 prefix matches across
+    # 591,944 Hebrew wordfreq words; no Hebrew root ש-ג-ד; 'ש' on left pinky KEY_A is non-adjacent
+    # to both 'ת' KEY_COMMA and 'ג' KEY_D) for relative-clause 'שתגידו'/'שתגיד'/'שתגידי' (e.g.
+    # 'מה שתגידו' = "whatever you say"). Strictly gated on unpunctuated clause-introducing words
+    # (and for 'תשגיד'/'תשגידי' excluding words that could precede bare 'תאגיד'/'תאגידי').
+    "תשגידו": (
+        (
+            frozenset({
+                "מה", "איך", "מתי", "איפה", "כמה", "כמו",
+                "לפני", "אחרי", "עד", "ברגע", "כדי", "רוצה",
+            }),
+            "שתגידו",
+        ),
+    ),
+    "תשגיד": (
+        (
+            frozenset({"מה", "כדי", "ברגע"}),
+            "שתגיד",
+        ),
+    ),
+    "תשגידי": (
+        (
+            frozenset({"מה", "כדי", "ברגע"}),
+            "שתגידי",
+        ),
+    ),
 }
 
 # Hebrew construct-state complements that validly follow 'במאת' ("in the hundred of ..."),
