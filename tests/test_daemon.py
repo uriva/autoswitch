@@ -4223,6 +4223,37 @@ class TestDaemonPassthrough(unittest.TestCase):
             dm_af.process_events(_tap_keystrokes(d_af, string_to_keystrokes(w, "us"), trailing_space=True))
         self.assertEqual(d_af.text, "number, despite afaik it ")
 
+    def test_reports3_and_4_prioroitized_textent_stravation_godo_passthrough_replays(self) -> None:
+        """End-to-end passthrough replays for Reports #3-#4 (Dec 9 17:28-17:29):
+        - #3a: 'should be prioroitized over ' -> 'should be prioritized over '
+        - #3b+#3c: 'but not to the textent of stravation' (idle) -> 'but not to the extent of starvation'
+        - #4: 'yes sounds godo' (idle) -> 'yes sounds good', while 'use godo' (idle) stays untouched."""
+        d3a, dm3a = self._make_daemon("us")
+        for w in ("should", "be", "prioroitized", "over"):
+            dm3a.process_events(_tap_keystrokes(d3a, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d3a.text, "should be prioritized over ")
+
+        d3b, dm3b = self._make_daemon("us")
+        for w in ("but", "not", "to", "the", "textent", "of"):
+            dm3b.process_events(_tap_keystrokes(d3b, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm3b.process_events(_tap_keystrokes(d3b, string_to_keystrokes("stravation", "us"), trailing_space=False))
+        self.assertTrue(dm3b._try_idle_correction(now=dm3b._last_key_time + 0.45))
+        self.assertEqual(d3b.text, "but not to the extent of starvation")
+
+        d4, dm4 = self._make_daemon("us")
+        for w in ("yes", "sounds"):
+            dm4.process_events(_tap_keystrokes(d4, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm4.process_events(_tap_keystrokes(d4, string_to_keystrokes("godo", "us"), trailing_space=False))
+        self.assertTrue(dm4._try_idle_correction(now=dm4._last_key_time + 0.45))
+        self.assertEqual(d4.text, "yes sounds good")
+
+        # Safety: 'use godo' pausing mid-word on 'godot' must NOT idle-rewrite
+        d4s, dm4s = self._make_daemon("us")
+        dm4s.process_events(_tap_keystrokes(d4s, string_to_keystrokes("use", "us"), trailing_space=True))
+        dm4s.process_events(_tap_keystrokes(d4s, string_to_keystrokes("godo", "us"), trailing_space=False))
+        self.assertFalse(dm4s._try_idle_correction(now=dm4s._last_key_time + 0.45))
+        self.assertEqual(d4s.text, "use godo")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

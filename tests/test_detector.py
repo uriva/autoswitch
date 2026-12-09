@@ -3783,6 +3783,72 @@ class TestDetector(unittest.TestCase):
                 f"False positive initialism/lead-double fix on {safe_ini!r}",
             )
 
+    def test_reports3_and_4_prioroitized_textent_stravation_godo_and_safety(self) -> None:
+        """Reports #3-#4 (Dec 9 17:28-17:29):
+        - #3a: 10+ char lowercase OOV adjacent-key insert ('prioroitized' -> 'prioritized')
+        - #3b: lookbehind '<det> textent' -> '<det> extent' ('to the textent of')
+        - #3c: 9+ char lowercase OOV swap with mild negative Δlm ('stravation' -> 'starvation')
+        - #4: 4-char lowercase attested swap ('godo' -> 'good') + lookbehind ('sounds godo' -> 'good')
+          while protecting 'evry', 'Godo', 'use godo' (prefix of 'godot'), and Title/UPPER."""
+        res_pr = self.det.suggest_minor_typo(string_to_keystrokes("prioroitized", "us"), "us")
+        self.assertIsNotNone(res_pr)
+        self.assertEqual(res_pr.kind, "insert")
+        self.assertEqual(res_pr.to_text, "prioritized")
+
+        res_st = self.det.suggest_minor_typo(string_to_keystrokes("stravation", "us"), "us")
+        self.assertIsNotNone(res_st)
+        self.assertEqual(res_st.kind, "swap")
+        self.assertEqual(res_st.to_text, "starvation")
+
+        res_gd = self.det.suggest_minor_typo(string_to_keystrokes("godo", "us"), "us")
+        self.assertIsNotNone(res_gd)
+        self.assertEqual(res_gd.kind, "swap")
+        self.assertEqual(res_gd.to_text, "good")
+
+        for safe_w in (
+            "Prioroitized", "PRIOROITIZED", "prioritized",
+            "Stravation", "STRAVATION", "starvation", "christina", "compliant",
+            "Godo", "GODO", "evry", "textent",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_w, "us"), "us"),
+                f"False positive minor typo on {safe_w!r}",
+            )
+
+        for p_tx, c_tx, exp_tx in [
+            ("the", "textent", "extent"),
+            ("some", "textent", "extent"),
+            ("what", "textent", "extent"),
+            ("sounds", "godo", "good"),
+            ("looks", "godo", "good"),
+            ("very", "godo", "good"),
+        ]:
+            rc = self.det.suggest_context_typo(
+                string_to_keystrokes(p_tx, "us"),
+                string_to_keystrokes(c_tx, "us"),
+                "us",
+            )
+            self.assertIsNotNone(rc, f"Expected ctx fix on {p_tx!r} {c_tx!r}")
+            self.assertEqual(rc[0].to_text, exp_tx)
+            self.assertFalse(rc[1])
+
+        for p_sf, c_sf in [
+            ("the", "Textent"),
+            ("my", "textent"),
+            ("in", "godo"),
+            ("use", "godo"),
+            ("sounds", "Godo"),
+            ("sounds", "GODO"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(p_sf, "us"),
+                    string_to_keystrokes(c_sf, "us"),
+                    "us",
+                ),
+                f"False positive ctx fix on {p_sf!r} {c_sf!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

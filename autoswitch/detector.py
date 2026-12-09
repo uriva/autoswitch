@@ -467,6 +467,31 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "are",
         ),
     ),
+    # Lowercase 'textent' after determiners/quantifiers is the echoed-'t' typo for 'extent'
+    # (e.g. "to the textent of" -> "to the extent of", "to some textent" -> "to some extent").
+    # 'textent' is OOV everywhere (0 in dict, wordfreq, stdlib, /usr/include, PATH).
+    "textent": (
+        (
+            frozenset({
+                "the", "some", "what", "such", "that", "certain",
+                "full", "large", "great", "same", "greater", "lesser", "any",
+            }),
+            "extent",
+        ),
+    ),
+    # Lowercase 'godo' after copulas/intensifiers is unambiguously the final-2-char swap 'good'
+    # (e.g. "sounds godo" -> "sounds good", "looks godo" -> "looks good"): allows idle-pause
+    # correction even though 'godo' is a rare non-common prefix of 'godot' (z=2.61), while
+    # 'in godo' / 'use godo' (pausing on 'godot') and Title/UPPER 'Godo'/'GODO' stay untouched.
+    "godo": (
+        (
+            frozenset({
+                "sounds", "looks", "feels", "seems", "very", "pretty",
+                "really", "so", "too", "all",
+            }),
+            "good",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -4442,6 +4467,34 @@ class LanguageDetector:
             if (
                 picked is None
                 and not is_title
+                and len(low) >= 9
+                and _compound_zipf(low, "en") < 3.0
+                and _target_compound_zipf(low, "en") < 3.0
+            ):
+                # 9+ char lowercase OOV English adjacent-swap whose swapped onset happens to score
+                # slightly smoother than the real word (e.g. 'stravation' -> 'starvation', z=3.52,
+                # cur_lm=-1.41, best_lm=-1.62, Δlm=-0.21). Exhaustively verified: 0 hits across
+                # /usr/share/dict/words (73,445), stdlib (17,337), PATH (1,284), and wordfreq EN
+                # (with cur_z==0.0); only 5 literal comment typos in /usr/include.
+                cand_sw9b = _pick(
+                    cands_swap,
+                    min_z=3.4,
+                    min_gap=1.5,
+                    min_z_over_cur=3.0,
+                    min_dlm=-0.35,
+                    min_best_lm=-1.80,
+                )
+                if cand_sw9b is not None:
+                    other_sw9b_z = max(
+                        (_single_token_zipf(c, "en") for c in cands_swap if c != cand_sw9b[0]),
+                        default=0.0,
+                    )
+                    if (cand_sw9b[1] - other_sw9b_z) >= 1.5:
+                        picked = cand_sw9b
+                        kind = "swap"
+            if (
+                picked is None
+                and not is_title
                 and len(low) == 8
                 and cands_rep
                 and cur_lm <= -2.70
@@ -4604,6 +4657,21 @@ class LanguageDetector:
                     min_z_over_cur=4.4,
                     min_dlm=0.45,
                     min_best_lm=-2.35,
+                )
+                if picked is not None:
+                    kind = "swap"
+            if picked is None and not is_title and cur_z <= 1.85 and cur_lm <= -2.60:
+                # Lowercase 4-char attested adjacent-swap typos into top-tier English words
+                # (e.g. 'godo' -> 'good', z:1.79->6.12, Δlm:+0.77; 'wiht' -> 'with'). Exhaustively
+                # verified across all 289,023 wordfreq EN words and 73,445 dict words: 25/25 pure
+                # typos, 0 dict/name/stdlib/PATH FPs (min_z=6.05 protects ambiguous 'evry').
+                picked = _pick(
+                    cands_swap,
+                    min_z=6.05,
+                    min_gap=1.5,
+                    min_z_over_cur=4.2,
+                    min_dlm=0.70,
+                    min_best_lm=-1.95,
                 )
                 if picked is not None:
                     kind = "swap"
@@ -5242,6 +5310,42 @@ class LanguageDetector:
                     min_dlm=min_dlm_ins,
                     allow_compound=False,
                 )
+                if (
+                    picked is None
+                    and layout == "us"
+                    and not has_apos
+                    and not is_title
+                    and len(low) >= 10
+                    and _compound_zipf(low, "en") < 3.0
+                    and _target_compound_zipf(low, "en") < 3.0
+                ):
+                    # 10+ char lowercase OOV English adjacent-key insertion into attested medium-freq
+                    # words (2.7 <= z < 2.9, e.g. 'prioroitized' -> 'prioritized', z=2.88, Δlm=+0.45).
+                    # Exhaustively verified: 0 hits across /usr/share/dict/words (73,445, even
+                    # ignoring cur_z), PATH (1,284), and wordfreq EN (cur_z==0.0).
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    if cur_lm <= -2.15:
+                        cand_i10 = _pick(
+                            cands_ins,
+                            min_z=2.7,
+                            min_gap=1.5,
+                            min_z_over_cur=3.0,
+                            min_dlm=0.35,
+                            allow_compound=False,
+                            min_best_lm=-2.00,
+                        )
+                        if cand_i10 is not None:
+                            other_i10_z = max(
+                                (
+                                    _single_token_zipf(low[:j] + low[j + 1 :], "en")
+                                    for j in range(len(low))
+                                    if (low[:j] + low[j + 1 :]) != cand_i10[0]
+                                ),
+                                default=0.0,
+                            )
+                            if (cand_i10[1] - other_i10_z) >= 1.5:
+                                picked = cand_i10
                 if picked is None and layout == "us" and not has_apos and len(low) >= 6:
                     # Doubly-adjacent internal graze (extra key adjacent to BOTH neighbors, e.g.
                     # 'swiope' -> 'swipe' where 'o' sits right between 'i' and 'p').
@@ -8684,7 +8788,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping", "nelines", "coed", "ware") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping", "nelines", "coed", "ware", "textent", "godo") or c2.islower())
             and (l2 != "ware" or not w1.endswith((".", "!", "?", ";", ":", ",")))
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):

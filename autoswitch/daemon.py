@@ -1089,18 +1089,25 @@ class AutoSwitchDaemon:
         ):
             prev_w = prior_chain[-1]
             if not any(ks.code == KEY_SPACE for ks in prev_w.keys):
-                if typo is None and not is_prefix and len(rendered) >= 4:
+                if typo is None and not is_common_prefix and len(rendered) >= 4:
                     ctx_res = self.detector.suggest_context_typo(
                         prev_w.keys, keys, current_layout
                     )
                     if ctx_res is not None:
                         ctx_typo, replaces_prev = ctx_res
-                        if (
-                            not replaces_prev
-                            and ctx_typo.to_text
-                            and ctx_typo.to_text[-1].lower() == rendered[-1].lower()
-                        ):
-                            typo = ctx_typo
+                        if not replaces_prev and ctx_typo.to_text:
+                            same_end_ctx = (
+                                not is_prefix
+                                and ctx_typo.to_text[-1].lower() == rendered[-1].lower()
+                            )
+                            end_swap_ctx = (
+                                len(rendered) == len(ctx_typo.to_text)
+                                and rendered[-2:].lower()
+                                == (ctx_typo.to_text[-1] + ctx_typo.to_text[-2]).lower()
+                                and ctx_typo.to_zipf >= 5.5
+                            )
+                            if same_end_ctx or end_swap_ctx:
+                                typo = ctx_typo
                 if (
                     typo is None
                     and not is_prefix
