@@ -3849,6 +3849,42 @@ class TestDetector(unittest.TestCase):
                 f"False positive ctx fix on {p_sf!r} {c_sf!r}",
             )
 
+    def test_report2_re_prefix_trailing_repeat_requeuee_and_safety(self) -> None:
+        """Report #2 (Dec 9 18:03): lowercase 8+ char OOV productive 're-' prefix words with a
+        single trailing double-letter typo ('requeuee' -> 'requeue', 'rerenderr' -> 'rerender',
+        'redeployy' -> 'redeploy', 'recheckk' -> 'recheck', 'retriggerr' -> 'retrigger',
+        'republishh' -> 'republish', 'reindexx' -> 'reindex', 'reuploadd' -> 'reupload');
+        protects Title/UPPER, triple-letter endings, '-ee' agent nouns ('retiree'/'retirees'/
+        'referee'/'refugee'/'reinvitee'/'reexaminee'/'relicensee'/'reemployee'/'retrainee'),
+        and prefix compounds ('reddwarf'/'reddevils'/'redditch'/'reposeed'/'respport')."""
+        for typed_re, exp_re in [
+            ("requeuee", "requeue"),
+            ("(requeuee)", "(requeue)"),
+            ("requeuee.", "requeue."),
+            ("rerenderr", "rerender"),
+            ("redeployy", "redeploy"),
+            ("recheckk", "recheck"),
+            ("retriggerr", "retrigger"),
+            ("republishh", "republish"),
+            ("reindexx", "reindex"),
+            ("reuploadd", "reupload"),
+        ]:
+            res_re = self.det.suggest_minor_typo(string_to_keystrokes(typed_re, "us"), "us")
+            self.assertIsNotNone(res_re, f"Expected re-prefix trailing repeat fix for {typed_re!r}")
+            self.assertEqual(res_re.kind, "repeat")
+            self.assertEqual(res_re.to_text, exp_re)
+
+        for safe_re in (
+            "requeue", "Requeuee", "REQUEUEE", "requeueee",
+            "retiree", "retirees", "referee", "refugee",
+            "reinvitee", "reexaminee", "relicensee", "reemployee", "retrainee", "reassignee",
+            "reddwarf", "reddevils", "redditch", "reposeed", "respport", "reserveer", "rebel",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_re, "us"), "us"),
+                f"False positive re-prefix trailing repeat fix on {safe_re!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

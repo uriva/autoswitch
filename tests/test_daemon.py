@@ -4254,6 +4254,35 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertFalse(dm4s._try_idle_correction(now=dm4s._last_key_time + 0.45))
         self.assertEqual(d4s.text, "use godo")
 
+    def test_report2_requeuee_passthrough_replay_and_safety(self) -> None:
+        """End-to-end passthrough replay for Report #2 (Dec 9 18:03):
+        - 'i fixed the bug in prompt2bot and will requeuee ' -> '... will requeue ' on Space
+        - Idle pause before Space leaves trailing double-letter 'requeuee' untouched
+        - Safety: Title/UPPER, '-ee' nouns ('reinvitee', 'retirees'), 'reddwarf', and
+          standalone 'jjjj' (Vim/less scroll navigation, Report #1) stay untouched."""
+        d2, dm2 = self._make_daemon("us")
+        for w in ("i", "fixed", "the", "bug", "in", "prompt2bot", "and", "will", "requeuee"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d2.text, "i fixed the bug in prompt2bot and will requeue ")
+
+        # Idle pause without Space must NOT rewrite trailing double-letter 'requeuee'
+        d2i, dm2i = self._make_daemon("us")
+        dm2i.process_events(_tap_keystrokes(d2i, string_to_keystrokes("requeuee", "us"), trailing_space=False))
+        self.assertFalse(dm2i._try_idle_correction(now=dm2i._last_key_time + 1.10))
+        self.assertEqual(d2i.text, "requeuee")
+
+        for safe_w in ("Requeuee", "REQUEUEE", "reinvitee", "retirees", "reddwarf"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
+        # Report #1 safety: standalone 'jjjj' (indistinguishable from Vim/less scrolling) stays 'jjjj'
+        d1s, dm1s = self._make_daemon("us")
+        dm1s.process_events(_tap_keystrokes(d1s, string_to_keystrokes("jjjj", "us"), trailing_space=False))
+        self.assertFalse(dm1s._try_idle_correction(now=dm1s._last_key_time + 1.50))
+        self.assertEqual(d1s.text, "jjjj")
+        self.assertEqual(d1s.layout, "us")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
