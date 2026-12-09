@@ -4290,13 +4290,13 @@ class LanguageDetector:
                 layout == "us"
                 and len(low) == 4
                 and cur_z == 0.0
-                and not is_title
                 and not has_apos
                 and picked[0] in cands_swap
             ):
                 # Ambiguous 4-char rollover abstention (see the len==4 branch below):
-                # a Kendall-tau distance-2 candidate as plausible as the single-swap
-                # winner (e.g. 'fomr' -> 'form' vs 'from') must defer to prev-word context.
+                # a Kendall-tau distance-2 candidate as plausible as (or more frequent than)
+                # the single-swap winner (e.g. 'fomr' -> 'form' vs 'from', 'dmoe' -> 'dome'
+                # vs 'mode'/'demo') must defer to context or stay untouched rather than guess wrong.
                 tau2_best_z = 0.0
                 for ia in range(len(low) - 1):
                     if low[ia] == low[ia + 1]:
@@ -4311,7 +4311,7 @@ class LanguageDetector:
                         z2 = _single_token_zipf(cand2, lang)
                         if z2 > tau2_best_z:
                             tau2_best_z = z2
-                if tau2_best_z >= 5.0 and tau2_best_z >= (picked[1] - 1.0):
+                if (tau2_best_z >= 5.0 and tau2_best_z >= (picked[1] - 1.0)) or tau2_best_z >= picked[1]:
                     return None
         elif (
             layout == "us"
@@ -4563,12 +4563,12 @@ class LanguageDetector:
                     kind = "swap"
             if picked is not None:
                 # Ambiguous 4-char rollover: a double adjacent-swap (Kendall-tau distance 2)
-                # candidate is just as plausible as the single-swap winner (e.g. 'fomr' ->
-                # 'form' z=5.31 vs 'from' z=6.63; also 'eflt' felt/left, 'rcae' race/care).
-                # Abstain (return None) so prev-word context in suggest_context_typo() can
-                # decide (e.g. 'club fomr' -> 'from'); standalone, leave the word for the
-                # user rather than guess wrong. Verified: only 6 such ambiguous strings
-                # among all dict-derived 4-char swap neighbors, all pure typos.
+                # candidate is at least as frequent as (or >=5.0 and within 1.0 Zipf of) the
+                # single-swap winner (e.g. 'fomr' -> 'form' z=5.31 vs 'from' z=6.63; 'dmoe' ->
+                # 'dome' z=3.90 vs 'mode' z=4.63 / 'demo' z=4.06; also 'aanl' anal/alan,
+                # 'ubys' buys/busy, 'olsd' olds/sold, 'eflt' felt/left, 'rcae' race/care).
+                # Abstain (return None) so context can decide when unambiguous; standalone,
+                # leave the word for the user rather than rewrite to the wrong real word.
                 tau2_best_z = 0.0
                 for ia in range(len(low) - 1):
                     if low[ia] == low[ia + 1]:
@@ -4583,7 +4583,7 @@ class LanguageDetector:
                         z2 = _single_token_zipf(cand2, lang)
                         if z2 > tau2_best_z:
                             tau2_best_z = z2
-                if tau2_best_z >= 5.0 and tau2_best_z >= (picked[1] - 1.0):
+                if (tau2_best_z >= 5.0 and tau2_best_z >= (picked[1] - 1.0)) or tau2_best_z >= picked[1]:
                     return None
         elif us_attested_short and cands_rep:
             # High-confidence English double-tap typos like 'hellp' -> 'help' (z:1.5->5.8,

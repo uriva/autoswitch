@@ -4029,6 +4029,50 @@ class TestDetector(unittest.TestCase):
             )
         )
 
+    def test_report6_ambiguous_4char_tau2_rollover_abstention_dmoe_and_safety(self) -> None:
+        """Report #6 (Dec 9 18:41): 4-char OOV adjacent-swap must abstain whenever a
+        Kendall-tau distance-2 rollover candidate is at least as frequent as the single-swap
+        target — prevents rewriting 'dmoe' (intended 'demo' z=4.06 / rival 'mode' z=4.63)
+        into the less frequent single-swap 'dome' (z=3.90), and likewise protects 'Dmoe',
+        'Fomr', 'aanl'/'Aanl' (alan vs anal), 'ubys' (busy vs buys), 'olsd' (sold vs olds),
+        'lmae' (male vs lame), 'mtea' (meat/mate vs meta), 'gdos' (dogs vs gods), etc.,
+        while preserving unambiguous 4-char swaps ('htru'->'thru', 'ncie'->'nice', 'hepl'->'help')."""
+        # Ambiguous 4-char OOV rollovers (lowercase and TitleCase) must abstain
+        for amb4 in (
+            "dmoe", "Dmoe", "DMOE",
+            "fomr", "Fomr",
+            "aanl", "Aanl",
+            "olsd", "lmae", "mtea", "ubys", "gdos", "ifst", "itde", "tdie",
+            "osre", "sroe", "oisl", "spna", "cpae", "lsip", "gayr", "toyr",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(amb4, "us"), "us"),
+                f"Ambiguous 4-char rollover {amb4!r} must abstain",
+            )
+
+        # Real nearby English words & Title/UPPER variants stay untouched
+        for real4 in ("dome", "demo", "mode", "Dome", "Demo", "Mode", "alan", "Alan", "sold", "busy"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(real4, "us"), "us"),
+                f"False positive on real word {real4!r}",
+            )
+
+        # Unambiguous 4-char OOV swaps (and Report #6's other real typos) still fix cleanly
+        for typed_ok, exp_ok in [
+            ("htru", "thru"),
+            ("ncie", "nice"),
+            ("hepl", "help"),
+            ("watn", "want"),
+            ("tehm", "them"),
+            ("opne", "open"),
+            ("ocde", "code"),
+            ("isntruct", "instruct"),
+            ("alternaticvely", "alternatively"),
+        ]:
+            res_ok = self.det.suggest_minor_typo(string_to_keystrokes(typed_ok, "us"), "us")
+            self.assertIsNotNone(res_ok, f"Expected typo fix for {typed_ok!r}")
+            self.assertEqual(res_ok.to_text, exp_ok)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

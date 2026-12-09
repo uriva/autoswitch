@@ -4390,6 +4390,23 @@ class TestDaemonPassthrough(unittest.TestCase):
         dm4.process_events([d4.physical_event(KEY_ENTER, 1), d4.physical_event(KEY_ENTER, 0)])
         self.assertEqual(d4.text, "can you link the instagram forme\n")
 
+    def test_report6_dmoe_no_false_dome_passthrough_replay(self) -> None:
+        """End-to-end passthrough replay for Report #6 (Dec 9 18:41):
+        'or alternaticvely use a dmoe number with the code.' must fix 'alternaticvely' ->
+        'alternatively' while abstaining on ambiguous 4-char rollover 'dmoe' (NOT rewriting
+        it into 'dome' when tau-2 rivals 'mode' z=4.63 and 'demo' z=4.06 outrank 'dome' z=3.90).
+        Also verifies TitleCase 'Dmoe ' and 'Aanl ' stay untouched."""
+        d6, dm6 = self._make_daemon("us")
+        for w in ("or", "alternaticvely", "use", "a", "dmoe", "number", "with", "the"):
+            dm6.process_events(_tap_keystrokes(d6, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm6.process_events(_tap_keystrokes(d6, string_to_keystrokes("code.", "us"), trailing_space=False))
+        self.assertEqual(d6.text, "or alternatively use a dmoe number with the code.")
+
+        for safe_tok in ("Dmoe", "Aanl", "Fomr"):
+            ds6, dms6 = self._make_daemon("us")
+            dms6.process_events(_tap_keystrokes(ds6, string_to_keystrokes(safe_tok, "us"), trailing_space=True))
+            self.assertEqual(ds6.text, f"{safe_tok} ", f"False positive replay on {safe_tok!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
