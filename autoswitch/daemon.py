@@ -2171,7 +2171,9 @@ class AutoSwitchDaemon:
                                 )
                                 if tri_res is not None:
                                     tri_typo, tri_prev_cnt = tri_res
-                                    if tri_prev_cnt == 1:
+                                    if tri_prev_cnt == 0:
+                                        typo = tri_typo
+                                    elif tri_prev_cnt == 1:
                                         typo = tri_typo
                                         delete_typo_count = len(prev_w.keys) + 1 + len(keys)
                                         replaced_prev_word = True

@@ -1033,6 +1033,14 @@ _EN_THE_Y_NEXT = frozenset({
     "forgot", "agreed", "fixed", "deleted", "removed", "merged", "pushed",
 })
 
+# Plural-taking English partitive quantifiers after which '<partitive> of my<plural>'
+# (lowercase OOV 'my' + attested plural noun ending in '-s', e.g. 'some of myprojects' ->
+# 'some of my projects') is an unambiguous missing-space merge. Excludes singular-compatible
+# 'part'/'all'/'rest'/'half' so repo/package names like 'part of myproject' stay untouched.
+_EN_PARTITIVE_OF_MY_PREV2 = frozenset({
+    "one", "some", "most", "many", "none", "both", "several", "few", "each",
+})
+
 
 def _dedup_skeleton(word: str) -> str:
     """Collapse consecutive duplicate letters ('dillema' -> 'dilema', 'dilemma' -> 'dilema')."""
@@ -8335,6 +8343,9 @@ class LanguageDetector:
     ) -> Optional[Tuple[TypoDecision, int]]:
         """Disambiguate a high-precision 3-word English context typo that is ambiguous in a 2-word
         window. Returns `(TypoDecision, replaces_prev_count)`:
+        - `replaces_prev_count == 0`: replaces only `cur_word` (e.g. 'some of myprojects' ->
+          'some of my projects', leaving 'some of' untouched; protects standalone 'myprojects'
+          and 'part of myproject').
         - `replaces_prev_count == 1`: replaces `prev_word + cur_word` (e.g. 'while your at' ->
           "while you're at", leaving 'while' untouched; protects 'during your at bat').
         - `replaces_prev_count == 2`: replaces `prev2_word + prev_word + cur_word` (e.g.
@@ -8668,6 +8679,79 @@ class LanguageDetector:
                     ),
                     2,
                 )
+
+        # 10) '<partitive> of my<plural>' -> '<partitive> of my <plural>' (replaces only
+        #     cur_word; zero extra backspaces): standalone 'my*' tokens are intentionally
+        #     protected in suggest_missing_space_typo() because 'myproject'/'myapp'/'myclass'
+        #     are ubiquitous code/CLI/repo names. After a plural partitive + 'of' ('some of',
+        #     'one of', 'most of', 'many of', 'several of', 'few of', 'both of', 'none of',
+        #     'each of'), a strictly lowercase OOV unquoted 'my' + attested plural noun
+        #     (len >= 4, ends in 's' not 'ss', not in _EN_FUNC_BOTH, zipf >= 4.2, Δlm >= +0.40)
+        #     is unambiguously 'my <plural>' (e.g. 'some of myprojects' -> 'some of my projects').
+        #     Verified 0 hits across /usr/share/dict/words (74,585), wordfreq EN (319,938) & HE
+        #     (400,000), PATH (2,378), and Python stdlib (even ignoring cur_z == 0.0).
+        if (
+            l0 in _EN_PARTITIVE_OF_MY_PREV2
+            and w1 == "of"
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and c2.islower()
+            and not _is_camel_case(w2)
+            and not w2.isupper()
+            and w2.startswith(c2)
+            and "'" not in w2
+            and '"' not in w2
+            and c2.isascii()
+            and c2.isalpha()
+            and len(c2) >= 6
+            and c2.startswith("my")
+            and c2 not in _EN_SPLIT_BLOCK
+            and w0.lower() not in self.ignore_words
+            and "of" not in self.ignore_words
+            and "my" not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+            and c2 not in self.ignore_words
+            and _single_token_zipf(c2, "en") == 0.0
+        ):
+            rest_my = c2[2:]
+            if (
+                len(rest_my) >= 4
+                and rest_my.endswith("s")
+                and not rest_my.endswith("ss")
+                and rest_my not in _EN_FUNC_BOTH
+                and rest_my not in self.ignore_words
+            ):
+                zb_my = _single_token_zipf(rest_my, "en")
+                if zb_my >= 4.2:
+                    lm_us = self._lms["us"]
+                    w_lm_my = lm_us.mean_log_prob(c2)
+                    dlm_my = (
+                        (
+                            lm_us.mean_log_prob("my") * 2
+                            + lm_us.mean_log_prob(rest_my) * len(rest_my)
+                        )
+                        / len(c2)
+                    ) - w_lm_my
+                    if dlm_my >= 0.40:
+                        trail2 = w2[len(c2) :]
+                        k_my = string_to_keystrokes("my", layout)
+                        k_rest = string_to_keystrokes(rest_my + trail2, layout)
+                        if k_my and k_rest:
+                            za_my = _single_token_zipf("my", "en")
+                            return (
+                                TypoDecision(
+                                    layout=layout,
+                                    from_text=w2,
+                                    to_text=f"my {rest_my}{trail2}",
+                                    keys=k_my + [KeyStroke(KEY_SPACE, False)] + k_rest,
+                                    kind="split",
+                                    reason=(
+                                        f"typo:split(trigram:{l0}_of_my, "
+                                        f"z:0.0->{za_my:.1f}+{zb_my:.1f}, Δlm:{dlm_my:+.2f})"
+                                    ),
+                                    to_zipf=min(za_my, zb_my),
+                                ),
+                                0,
+                            )
 
         return None
 

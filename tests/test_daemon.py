@@ -4034,6 +4034,38 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=True))
             self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
 
+    def test_report1_some_of_myprojects_passthrough_replay_and_safety(self) -> None:
+        """Report #1 (Dec 9 16:24): 'but in general some of myprojects ' splits 'myprojects' ->
+        'my projects' on Space (leaving 'some of' untouched via replaces_prev_count=0), while
+        idle pause before Space (protects 'myprojects.com'/'myprojects/'), standalone 'myprojects',
+        'part of myproject', 'contents of myprojects', Title/UPPER, and quoted forms stay untouched."""
+        d1, dm1 = self._make_daemon("us")
+        for w in ("but", "in", "general", "some", "of", "myprojects"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "but in general some of my projects ")
+
+        # Idle pause without Space must NOT split (protects typing 'myprojects.com' / 'myprojects/')
+        d2, dm2 = self._make_daemon("us")
+        for w in ("some", "of"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("myprojects", "us"), trailing_space=False))
+        self.assertFalse(dm2._try_idle_correction(now=dm2._last_key_time + 0.50))
+        self.assertEqual(d2.text, "some of myprojects")
+
+        # Safety replays: standalone, non-partitive, singular, Title/UPPER, and quoted stay untouched
+        for phrase in [
+            ("cd", "myprojects"),
+            ("part", "of", "myproject"),
+            ("contents", "of", "myprojects"),
+            ("some", "of", "MyProjects"),
+            ("some", "of", "MYPROJECTS"),
+            ("some", "of", '"myprojects"'),
+        ]:
+            ds, dms = self._make_daemon("us")
+            for w in phrase:
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, " ".join(phrase) + " ", f"False positive replay on {phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

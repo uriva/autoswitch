@@ -3289,6 +3289,86 @@ class TestDetector(unittest.TestCase):
                 f"False positive same-finger rollover graze fix on {safe_sfr!r}",
             )
 
+    def test_report1_partitive_of_my_plural_trigram_and_safety(self) -> None:
+        """Report #1 (Dec 9 16:24): trigram '<partitive> of my<plural>' -> 'my <plural>'
+        (replaces_prev_count=0, e.g. 'some of myprojects' -> 'my projects', 'one of myideas' ->
+        'my ideas'). Protects standalone 'myprojects', non-partitive 'contents of myprojects',
+        singular 'part of myproject'/'all of myproject', Title/UPPER/camelCase, quoted/dotted/
+        slashed code tokens, and attested 'my*' words/brands ('myspace', 'myfriends')."""
+        for w0, w1, w2, exp in [
+            ("some", "of", "myprojects", "my projects"),
+            ("Some", "of", "myprojects", "my projects"),
+            ("some", "of", "myprojects,", "my projects,"),
+            ("some", "of", "myprojects.", "my projects."),
+            ("one", "of", "myprojects", "my projects"),
+            ("most", "of", "myideas", "my ideas"),
+            ("many", "of", "mytests", "my tests"),
+            ("several", "of", "myusers", "my users"),
+            ("few", "of", "mytools", "my tools"),
+            ("both", "of", "myaccounts", "my accounts"),
+            ("none", "of", "myissues", "my issues"),
+            ("each", "of", "mydevices", "my devices"),
+        ]:
+            res = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0, "us"),
+                string_to_keystrokes(w1, "us"),
+                string_to_keystrokes(w2, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res, f"Expected trigram split for {w0!r} {w1!r} {w2!r}")
+            self.assertEqual(res[0].kind, "split")
+            self.assertEqual(res[0].to_text, exp)
+            self.assertEqual(res[1], 0)
+
+        # Standalone 'myprojects' and 'myproject' must remain untouched (code/CLI/repo names)
+        for standalone in ("myprojects", "myproject", "myapp", "myclass", "myserver"):
+            self.assertIsNone(
+                self.det.suggest_missing_space_typo(string_to_keystrokes(standalone, "us"), "us"),
+                f"Standalone {standalone!r} must not split",
+            )
+
+        # Safety: non-partitives, singulars, casing, quotes, code/paths, attested 'my*' words
+        for w0_n, w1_n, w2_n in [
+            ("part", "of", "myproject"),
+            ("part", "of", "myprojects"),
+            ("all", "of", "myproject"),
+            ("rest", "of", "myproject"),
+            ("contents", "of", "myprojects"),
+            ("clone", "of", "myprojects"),
+            ("list", "of", "myprojects"),
+            ("some", "of", "myproject"),
+            ("some", "of", "MyProjects"),
+            ("some", "of", "Myprojects"),
+            ("some", "of", "MYPROJECTS"),
+            ("some", "of", "myProjects"),
+            ("some", "of", '"myprojects"'),
+            ("some", "of", "'myprojects'"),
+            ("some", "of", "(myprojects)"),
+            ("some", "of", "myprojects'"),
+            ("some", "of", "myprojects.py"),
+            ("some", "of", "myprojects/a"),
+            ("some", "of", "myprojects_1"),
+            ("some", "of", "my-projects"),
+            ("some", "of", "myspace"),
+            ("some", "of", "myfriends"),
+            ("some", "of", "myself"),
+            ("some", "of", "myclass"),
+            ("some", "of", "mythis"),
+            ("some,", "of", "myprojects"),
+            ("some.", "of", "myprojects"),
+            ("some", "Of", "myprojects"),
+            ("some", "in", "myprojects"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0_n, "us"),
+                    string_to_keystrokes(w1_n, "us"),
+                    string_to_keystrokes(w2_n, "us"),
+                    "us",
+                ),
+                f"False positive partitive-of-my trigram fix on {w0_n!r} {w1_n!r} {w2_n!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
