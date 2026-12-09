@@ -2948,6 +2948,56 @@ class TestDetector(unittest.TestCase):
                 f"False positive 4-char trailing mash fix on {typed_4n!r} (mash={pairs_4n})",
             )
 
+    def test_report6_5char_cross_hand_mash_swap_and_safety(self) -> None:
+        """Report #6 (Dec 9): 5-char lowercase OOV hardware-proven cross-hand rollover swap
+        (e.g. 'alcie' with 8ms overlapping c+i -> 'alice'). Must abstain without matching
+        mash_pairs, on same-hand pairs, Title/UPPER/camelCase/code, DL=1 rivals, or real
+        words/names ('ginat', 'valev', 'miens', 'blats', 'elads')."""
+        for typed_5, pairs_5, exp_5 in [
+            ("alcie", ((2, 3),), "alice"),
+            ("alcie,", ((2, 3),), "alice,"),
+            ("(alcie)", ((3, 4),), "(alice)"),
+            ("balst", ((1, 2),), "blast"),
+            ("fraem", ((3, 4),), "frame"),
+            ("calbe", ((2, 3),), "cable"),
+            ("biref", ((1, 2),), "brief"),
+        ]:
+            res_5 = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_5, "us"), "us", mash_pairs=pairs_5
+            )
+            self.assertIsNotNone(res_5, f"Expected 5-char cross-hand mash swap for {typed_5!r}")
+            self.assertEqual(res_5.kind, "swap")
+            self.assertEqual(res_5.to_text, exp_5)
+
+        for typed_5n, pairs_5n in [
+            ("alcie", None),
+            ("alcie", ((0, 1),)),
+            ("alcie", ((1, 2),)),
+            ("alcie", ((3, 4),)),
+            ("Alcie", ((2, 3),)),
+            ("ALCIE", ((2, 3),)),
+            ("alCie", ((2, 3),)),
+            ("alcie_1", ((2, 3),)),
+            ("alcieandbot.com", ((2, 3),)),
+            ("ginat", ((2, 3),)),
+            ("valev", ((3, 4),)),
+            ("miens", ((2, 3),)),
+            ("blats", ((3, 4),)),
+            ("setas", ((2, 3),)),
+            ("flals", ((1, 2),)),
+            ("novle", ((3, 4),)),
+            ("otwer", ((0, 1),)),
+            ("thmee", ((2, 3),)),
+            ("firsm", ((3, 4),)),
+            ("alice", ((2, 3),)),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(typed_5n, "us"), "us", mash_pairs=pairs_5n
+                ),
+                f"False positive 5-char cross-hand mash swap on {typed_5n!r} (mash={pairs_5n})",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

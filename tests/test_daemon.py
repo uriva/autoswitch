@@ -3676,6 +3676,81 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertFalse(dmw._try_idle_correction(now=dmw._last_key_time + 0.40))
         self.assertEqual(dw.text, "watchgn")
 
+    def test_report6_alcie_cross_hand_rollover_idle_and_safety(self) -> None:
+        """Report #6 (Dec 9): typing 'alcie' with 8ms overlapping cross-hand c+i rollover
+        and pausing 569ms before continuing 'andbot.com' must idle-fix 'alcie' -> 'alice',
+        producing 'you might like aliceandbot.com'. Without <=30ms overlap, on TitleCase
+        'Alcie', or on 'ginat' with overlap, idle and boundary checks must strictly abstain."""
+        def _build_alcie_events(
+            ci_gap_s: float = 0.008,
+            overlap: bool = True,
+            capitalized: bool = False,
+            trailing_space: bool = False,
+        ) -> List[RawKeyEvent]:
+            a_c = string_to_keystrokes("a", "us")[0].code
+            l_c = string_to_keystrokes("l", "us")[0].code
+            c_c = string_to_keystrokes("c", "us")[0].code
+            i_c = string_to_keystrokes("i", "us")[0].code
+            e_c = string_to_keystrokes("e", "us")[0].code
+            evs: List[RawKeyEvent] = []
+            ts = 400.0
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=1, timestamp=ts - 0.005, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=a_c, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=ts + 0.060, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=l_c, value=1, timestamp=ts + 0.144, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=a_c, value=0, timestamp=ts + 0.157, is_pointer=False, device_name="sim"))
+            if overlap:
+                evs.append(RawKeyEvent(code=c_c, value=1, timestamp=ts + 0.233, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_c, value=1, timestamp=ts + 0.233 + ci_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=e_c, value=1, timestamp=ts + 0.327, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=l_c, value=0, timestamp=ts + 0.337, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_c, value=0, timestamp=ts + 0.384, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=c_c, value=0, timestamp=ts + 0.426, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=e_c, value=0, timestamp=ts + 0.450, is_pointer=False, device_name="sim"))
+            else:
+                evs.append(RawKeyEvent(code=l_c, value=0, timestamp=ts + 0.200, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=c_c, value=1, timestamp=ts + 0.240, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=c_c, value=0, timestamp=ts + 0.280, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_c, value=1, timestamp=ts + 0.320, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_c, value=0, timestamp=ts + 0.360, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=e_c, value=1, timestamp=ts + 0.400, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=e_c, value=0, timestamp=ts + 0.440, is_pointer=False, device_name="sim"))
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts + 0.500, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.550, is_pointer=False, device_name="sim"))
+            return evs
+
+        # 1) Exact Report #6 sequence: 'you mgiht like ' + 'alcie' [idle] + 'andbot.com'
+        d1, dm1 = self._make_daemon("us")
+        for w in ("you", "mgiht", "like"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm1.process_events(_build_alcie_events(ci_gap_s=0.008, overlap=True, trailing_space=False))
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 0.569))
+        self.assertEqual(d1.text, "you might like alice")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("andbot.com", "us"), trailing_space=False))
+        self.assertEqual(d1.text, "you might like aliceandbot.com")
+
+        # 2) Space boundary with 8ms overlap also fixes 'alcie ' -> 'alice '
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_build_alcie_events(ci_gap_s=0.008, overlap=True, trailing_space=True))
+        self.assertEqual(d2.text, "alice ")
+
+        # 3) Safety: no overlap, slow (>30ms) overlap, or TitleCase 'Alcie' stay untouched
+        for kwargs_a, exp_a in [
+            ({"overlap": False}, "alcie"),
+            ({"ci_gap_s": 0.045, "overlap": True}, "alcie"),
+            ({"ci_gap_s": 0.008, "overlap": True, "capitalized": True}, "Alcie"),
+        ]:
+            da, dma = self._make_daemon("us")
+            dma.process_events(_build_alcie_events(**kwargs_a, trailing_space=False))
+            self.assertFalse(dma._try_idle_correction(now=dma._last_key_time + 0.569))
+            self.assertEqual(da.text, exp_a, f"False positive idle fix on {kwargs_a}")
+            da2, dma2 = self._make_daemon("us")
+            dma2.process_events(_build_alcie_events(**kwargs_a, trailing_space=True))
+            self.assertEqual(da2.text, f"{exp_a} ", f"False positive space fix on {kwargs_a}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
