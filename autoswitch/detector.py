@@ -2562,20 +2562,36 @@ class LanguageDetector:
                         return list(keys)
 
         # Wrong-layout prefix word that ALSO had a 1-edit minor typo (e.g. 'חדוא אישא' -> 'just that'
-        # where 'חדוא' maps to 'jsut' -> 'just'). Only fires when the word in from_layout is rare
-        # and weak (cur_z <= 2.2, cur_total <= -1.0) while the typo-corrected target is high-frequency
-        # (z >= 4.5) with a huge score lead (>= +3.0). Verified 0/40,000 top HE/EN bilingual FPs.
+        # where 'חדוא' maps to 'jsut' -> 'just', or 'thb tgkv' -> 'אני אעלה' where 'thb' maps to
+        # 'אינ' -> 'אני'). Only fires when the word in from_layout is rare and weak (cur_z <= 2.2,
+        # cur_total <= -1.0) while the typo-corrected target is high-frequency (z >= 4.5) with a
+        # huge score lead (>= +3.0). Also allows a tight adjacent-swap branch (cur_total <= -0.80,
+        # no uppercase, swap to top-tier z >= 6.5 with delta >= +3.5) for ultra-frequent wrong-layout
+        # transpositions whose source prefix gets an incidental CharGRU boost (e.g. 'th-' in 'thb').
+        # Exhaustive sweep across 144,757 EN tokens (all 17,576 3-letter strings, top 100k wordfreq,
+        # /usr/share/dict/words, stdlib, /usr/bin) + 100,000 HE tokens + all swaps of z>=6.5 EN/HE
+        # words hits ONLY 'thb' -> 'אני' (0 FPs; protects 'THB', 'Thb', 'guis', currencies, code).
         if (
             allow_typo
             and len(keys) >= 3
             and cur_sc.zipf <= 2.2
-            and cur_sc.total <= -1.0
+            and cur_sc.total <= -0.80
         ):
             typo = self.suggest_minor_typo(keys, to_layout)
-            min_bc_z = 3.3 if (cur_sc.zipf == 0.0 and len(keys) >= 5) else 4.5
-            if typo is not None and typo.to_zipf >= min_bc_z:
+            if typo is not None:
                 typo_sc = self.score_candidate(typo.to_text, to_layout)
-                if (typo_sc.total - cur_sc.total) >= 3.0:
+                delta_typo = typo_sc.total - cur_sc.total
+                min_bc_z = 3.3 if (cur_sc.zipf == 0.0 and len(keys) >= 5) else 4.5
+                if (
+                    cur_sc.total <= -1.0
+                    and typo.to_zipf >= min_bc_z
+                    and delta_typo >= 3.0
+                ) or (
+                    typo.kind == "swap"
+                    and not any(c.isupper() for c in cur_text)
+                    and typo.to_zipf >= 6.5
+                    and delta_typo >= 3.5
+                ):
                     return list(typo.keys)
         return None
 

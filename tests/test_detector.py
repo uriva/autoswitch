@@ -2641,6 +2641,40 @@ class TestDetector(unittest.TestCase):
             "Ambiguous 3-edit 'imporinig' (importing/imposing/improving) must abstain",
         )
 
+    def test_thb_wrong_layout_swap_back_correction_and_safety(self) -> None:
+        """Report #1 (Dec 9): wrong-layout transposed 'thb' ('אינ' -> 'אני') before a Hebrew
+        switch must back-correct to 'אני', while standalone 'thb', uppercase/Title 'THB'/'Thb',
+        'guis', currency codes, acronyms, and Hebrew 'שנבל'/'נשלב' stay untouched."""
+        ks_thb = string_to_keystrokes("thb", "us")
+        bc = self.det.back_correct_keys(ks_thb, "us", "il")
+        self.assertIsNotNone(bc)
+        self.assertEqual(render_keystrokes(bc, "il"), "אני")
+        self.assertTrue(self.det.should_back_correct(ks_thb, "us", "il"))
+        self.assertIsNone(
+            self.det.back_correct_keys(ks_thb, "us", "il", allow_typo=False),
+            "allow_typo=False must suppress wrong-layout swap back-correction",
+        )
+        # Standalone 'thb' in English must never switch or typo-fix on its own
+        self.assertIsNone(self.det.detect(ks_thb, "us", ["us", "il"], context_words=0))
+        self.assertIsNone(self.det.suggest_minor_typo(ks_thb, "us"))
+
+        # Safety: uppercase/Title variants, real words ('guis'), currencies, and acronyms
+        for safe_us in (
+            "THB", "Thb", "tHb", "thB", "guis",
+            "usd", "ils", "gbp", "jpy", "cad", "aud", "chf", "krw", "sgd",
+            "kot", "glo", "gol", "tio", "ttl", "bsd", "svg", "pkg", "xrp", "alk", "pog", "zin",
+        ):
+            self.assertIsNone(
+                self.det.back_correct_keys(string_to_keystrokes(safe_us, "us"), "us", "il"),
+                f"False positive US->IL back-correction on {safe_us!r}",
+            )
+        # Safety: Hebrew words whose US swap maps to 'back' (z=6.04) must stay Hebrew
+        for safe_il in ("שנבל", "נשלב"):
+            self.assertIsNone(
+                self.det.back_correct_keys(string_to_keystrokes(safe_il, "il"), "il", "us"),
+                f"False positive IL->US back-correction on {safe_il!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

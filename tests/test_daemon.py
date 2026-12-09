@@ -3328,6 +3328,68 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=True))
             self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
 
+    def test_thb_mid_word_back_correct_replay(self) -> None:
+        """Report #1 (Dec 9): typing 'thb tgkv ' (intended 'אני אעלה ' with 'h'+'b' rollover
+        while in US layout) must mid-word switch 'tgkv' -> 'אעלה' and back-correct 'thb' -> 'אני',
+        while preserving English 'thb', uppercase/Title 'THB'/'Thb', 'guis', and 'usd'."""
+        # 1) Exact timing sequence from report #1 ('t', 'h'+'b' 1ms overlap, Space, 't','g','k','v', Space)
+        d, dm = self._make_daemon("us")
+        t0 = 100.0
+        evs = [
+            RawKeyEvent(code=20, value=1, timestamp=t0 + 0.000, is_pointer=False, device_name="test"),  # t
+            RawKeyEvent(code=35, value=1, timestamp=t0 + 0.071, is_pointer=False, device_name="test"),  # h
+            RawKeyEvent(code=48, value=1, timestamp=t0 + 0.072, is_pointer=False, device_name="test"),  # b
+            RawKeyEvent(code=20, value=0, timestamp=t0 + 0.161, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=48, value=0, timestamp=t0 + 0.166, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=KEY_SPACE, value=1, timestamp=t0 + 0.192, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=35, value=0, timestamp=t0 + 0.240, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=KEY_SPACE, value=0, timestamp=t0 + 0.288, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=20, value=1, timestamp=t0 + 1.119, is_pointer=False, device_name="test"),  # t
+            RawKeyEvent(code=20, value=0, timestamp=t0 + 1.208, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=34, value=1, timestamp=t0 + 1.299, is_pointer=False, device_name="test"),  # g
+            RawKeyEvent(code=34, value=0, timestamp=t0 + 1.412, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=37, value=1, timestamp=t0 + 1.442, is_pointer=False, device_name="test"),  # k
+            RawKeyEvent(code=47, value=1, timestamp=t0 + 1.595, is_pointer=False, device_name="test"),  # v
+            RawKeyEvent(code=37, value=0, timestamp=t0 + 1.727, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=47, value=0, timestamp=t0 + 1.727, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=KEY_SPACE, value=1, timestamp=t0 + 1.728, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=KEY_SPACE, value=0, timestamp=t0 + 1.852, is_pointer=False, device_name="test"),
+        ]
+        dm.process_events(evs)
+        self.assertEqual(d.text, "אני אעלה ")
+        self.assertEqual(d.layout, "il")
+
+        # 2) Boundary switch sequence: 'thb kt ' -> 'אני לא '
+        d2, dm2 = self._make_daemon("us")
+        evs2: List[RawKeyEvent] = []
+        for w in ("thb", "kt"):
+            evs2.extend(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm2.process_events(evs2)
+        self.assertEqual(d2.text, "אני לא ")
+        self.assertEqual(d2.layout, "il")
+
+        # 3) Safety: English prose with 'thb' stays untouched
+        d3, dm3 = self._make_daemon("us")
+        evs3: List[RawKeyEvent] = []
+        for w in ("100", "thb", "to", "usd"):
+            evs3.extend(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm3.process_events(evs3)
+        self.assertEqual(d3.text, "100 thb to usd ")
+        self.assertEqual(d3.layout, "us")
+
+        # 4) Safety: uppercase/Title 'THB'/'Thb' and real words/currencies stay untouched before Hebrew
+        for safe_prefix in ("THB", "Thb", "guis", "usd"):
+            ds, dms = self._make_daemon("us")
+            evss: List[RawKeyEvent] = []
+            for w in (safe_prefix, "tgkv"):
+                evss.extend(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            dms.process_events(evss)
+            self.assertEqual(
+                ds.text,
+                f"{safe_prefix} אעלה ",
+                f"False positive back-correction on {safe_prefix!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
