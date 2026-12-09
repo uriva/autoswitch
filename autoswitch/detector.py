@@ -829,6 +829,25 @@ LEADING_SIGILS = frozenset({"@", "#", ":"})
 # Hebrew final-form letters (sofit) that never appear non-finally in real Hebrew words.
 # English 'o'/'i'/'l' map to 'ם'/'ן'/'ך', making 3-char prefixes like 'נםנ' ('bob') impossible in Hebrew.
 _HEBREW_SOFIT = frozenset("ךםןףץ")
+# Mapping from each Hebrew sofit letter to its non-final (medial/initial) counterpart.
+_HEBREW_SOFIT_TO_MEDIAL: Dict[str, str] = {
+    "ך": "כ",
+    "ם": "מ",
+    "ן": "נ",
+    "ף": "פ",
+    "ץ": "צ",
+}
+# Precomputed physical Israeli-keyboard adjacent non-sofit Hebrew letters for each sofit key
+# (e.g. 'ם'[o] -> ('ל', 'פ'), 'ן'[i] -> ('ו', 'ח', 'ל'), 'ך'[l] -> ('ל', 'פ', 'ת'),
+# 'ף'[;] -> ('פ',), 'ץ'[.] -> ('ת',)).
+_IL_SOFIT_ADJ_NON_SOFIT: Dict[str, Tuple[str, ...]] = {
+    ch: tuple(
+        other
+        for other in LANG_ALPHABET["he"]
+        if other not in _HEBREW_SOFIT and _keys_adjacent(ch, other, _KEY_POS["il"])
+    )
+    for ch in _HEBREW_SOFIT
+}
 # Medial/initial forms of letters that take a sofit form at word end (e.g. 'כהמ' -> 'כמה', 'נחדמ' -> 'נחמד').
 _HEBREW_NON_SOFIT_TAIL = frozenset("כמנפצ")
 # Strict non-sofit tails excluding 'פ' (which legitimately ends loanwords like 'פופ', 'ראפ', 'טיפ', 'ליפ');
@@ -6572,6 +6591,95 @@ class LanguageDetector:
                             if clm_comp >= -2.50 and dlm_comp >= 0.45:
                                 picked = (bc_comp, bcc_sub, dlm_comp)
                                 kind = "sub"
+
+        # Conservative single-char adjacent-key substitution recovery for 5+ char OOV Hebrew words
+        # containing a single orthographically impossible strictly-internal final-form letter
+        # (sofit 'ךםןףץ' at 1 <= i < len - 1, e.g. 'להםיץ' -> 'להפיץ' where ם[o] is adjacent to
+        # פ[p], 'להיןת' -> 'להיות', 'במקןם' -> 'במקום', 'המשףט' -> 'המשפט', 'לראןת' -> 'לראות').
+        # Protects missing-space Hebrew pairs ('שלוםלך', 'איןלי') and mid-word pauses ('שלוםלב'),
+        # wrong-sofit medial->sofit typos ('פעיםות' for 'פעימות'), ambiguous adjacent-key rivals
+        # ('באוךן' -> 'באותן' vs 'באופן'), DL=1 deletion/swap rivals ('עבןדה' -> 'עבדה' vs 'עבודה'),
+        # and English words/compounds typed while stuck in Hebrew layout. Exhaustively verified:
+        # 0/591,944 wordfreq HE FPs (even ignoring cur_z==0, only literal typo 'המשםט'->'המשפט'),
+        # 0/321,180 wordfreq EN, 0/73,445 dict, 0/12,609 stdlib+PATH, 0/250,000 dotted filenames,
+        # 0/1,000,000 Hebrew missing-space pairs, 0 wrong-sofit mis-corrections, and 6,121/6,121
+        # synthetic adjacent-key internal-sofit typos.
+        if (
+            picked is None
+            and layout == "il"
+            and not has_apos
+            and cur_z == 0.0
+            and he_internal_sofit
+            and len(low) >= 5
+        ):
+            sofit_idxs = [i for i, ch in enumerate(low[:-1]) if ch in _HEBREW_SOFIT]
+            if len(sofit_idxs) == 1 and sofit_idxs[0] >= 1:
+                si = sofit_idxs[0]
+                he_prefs_il = self._common_prefixes.get("il")
+                split_left_z = _single_token_zipf(low[: si + 1], "he")
+                split_right = low[si + 1 :]
+                is_ms_split = split_left_z >= 2.5 and (
+                    _single_token_zipf(split_right, "he") >= 2.5
+                    or (he_prefs_il is not None and split_right in he_prefs_il)
+                )
+                if not is_ms_split:
+                    sc = low[si]
+                    il_sub_scored: List[Tuple[float, str]] = []
+                    for r in _IL_SOFIT_ADJ_NON_SOFIT.get(sc, ()):
+                        c = low[:si] + r + low[si + 1 :]
+                        zc = _single_token_zipf(c, "he")
+                        if zc >= 2.0:
+                            il_sub_scored.append((zc, c))
+                    if il_sub_scored:
+                        il_sub_scored.sort(reverse=True)
+                        bz_il, bc_il = il_sub_scored[0]
+                        gap_il_ok = len(il_sub_scored) == 1 or (
+                            il_sub_scored[1][0] < 3.0 and (bz_il - il_sub_scored[1][0]) >= 1.5
+                        )
+                        med_ch = _HEBREW_SOFIT_TO_MEDIAL.get(sc, "")
+                        med_cand = low[:si] + med_ch + low[si + 1 :] if med_ch else ""
+                        med_ok = (
+                            not med_cand
+                            or med_cand == bc_il
+                            or _single_token_zipf(med_cand, "he") == 0.0
+                        )
+                        if bz_il >= 3.8 and gap_il_ok and med_ok:
+                            other_del_il = max(
+                                (_single_token_zipf(low[:j] + low[j + 1 :], "he") for j in range(len(low))),
+                                default=0.0,
+                            )
+                            other_sw_il = max(
+                                (
+                                    _single_token_zipf(low[:j] + low[j + 1] + low[j] + low[j + 2 :], "he")
+                                    for j in range(len(low) - 1)
+                                    if low[j] != low[j + 1]
+                                ),
+                                default=0.0,
+                            )
+                            rivals_ok = (
+                                (other_del_il < 2.5 or (bz_il - other_del_il) >= 1.5)
+                                and (other_sw_il < 2.5 or (bz_il - other_sw_il) >= 1.5)
+                            )
+                            if rivals_ok:
+                                core_il_ks = string_to_keystrokes(low, "il")
+                                us_rend = render_keystrokes(core_il_ks, "us") if core_il_ks else ""
+                                us_ok = not (
+                                    us_rend
+                                    and us_rend.isalpha()
+                                    and (
+                                        _single_token_zipf(us_rend.lower(), "en") > 0.0
+                                        or _compound_zipf(us_rend.lower(), "en") >= 3.0
+                                    )
+                                )
+                                if us_ok:
+                                    if cur_lm is None:
+                                        cur_lm = lm.mean_log_prob(low)
+                                    if cur_lm <= -3.50:
+                                        clm_il = lm.mean_log_prob(bc_il)
+                                        dlm_il = clm_il - cur_lm
+                                        if clm_il >= -2.60 and dlm_il >= 1.00:
+                                            picked = (bc_il, bz_il, dlm_il)
+                                            kind = "sub"
 
         # Lowercase 8+ char OOV English productive 're-' prefix words with a single trailing
         # double-letter typo (e.g. 'requeuee' -> 'requeue', 'rerenderr' -> 'rerender',

@@ -4140,6 +4140,57 @@ class TestDetector(unittest.TestCase):
                 f"False positive Hebrew typo fix on {safe_he!r}",
             )
 
+    def test_report2_hebrew_internal_sofit_adj_sub_and_safety(self) -> None:
+        """Report #2 (Dec 9 19:34): 5+ char OOV Hebrew single strictly-internal impossible sofit
+        adjacent-key substitution ('להםיץ' -> 'להפיץ', 'להיןת' -> 'להיות', 'במקןם' -> 'במקום',
+        'המשףט' -> 'המשפט', 'לראןת' -> 'לראות'), while protecting wrong-sofit medial->sofit
+        typos ('פעיםות', 'טלםון', 'לכיןון'), ambiguous adjacent-key/DL=1 rivals ('באוךן',
+        'עבןדה'), missing-space pairs & mid-word pauses ('שלוםלך', 'איןלי', 'שלוםלב', 'סוףסוף'),
+        English words mapped to IL ('נשןחו', 'אוךכם', 'שמעךם'), and leading-sofit tokens."""
+        for typed_he, exp_he in [
+            ("להםיץ", "להפיץ"),
+            ("להיןת", "להיות"),
+            ("במקןם", "במקום"),
+            ("המשףט", "המשפט"),
+            ("לראןת", "לראות"),
+            ("(להםיץ)", "(להפיץ)"),
+            ("להםיץ.", "להפיץ."),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed_he, "il"), "il")
+            self.assertIsNotNone(res, f"Expected Hebrew internal-sofit sub fix for {typed_he!r}")
+            self.assertEqual(res.kind, "sub")
+            self.assertEqual(res.to_text, exp_he)
+
+        for safe_he in (
+            "פעיםות",
+            "טלםון",
+            "לכיןון",
+            "באוךן",
+            "עבןדה",
+            "שלוםלך",
+            "איןלי",
+            "שלוםלב",
+            "סוףסוף",
+            "נשןחו",
+            "אוךכם",
+            "שמעךם",
+            "ןיא",
+            "ךיא",
+            "םתוא",
+            "ןיידע",
+            "להפיץ",
+            "להריץ",
+            "להציץ",
+            "להאיץ",
+            "נראה",
+            "סבבה",
+            "אפשר",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_he, "il"), "il"),
+                f"False positive Hebrew internal-sofit sub on {safe_he!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

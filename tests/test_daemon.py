@@ -4442,6 +4442,72 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms9.process_events(_tap_keystrokes(ds9, string_to_keystrokes(safe_he, "il"), trailing_space=True))
             self.assertEqual(ds9.text, f"{safe_he} ", f"False positive Hebrew replay on {safe_he!r}")
 
+    def test_report2_hebrew_internal_sofit_idle_and_boundary_passthrough_replay(self) -> None:
+        """End-to-end passthrough replay for Report #2 (Dec 9 19:34):
+        - Idle pause: 'brtv' (mid-word switch -> 'נראה') + ' סבבה אפשר להםיץ' + 350ms idle ->
+          'נראה סבבה אפשר להפיץ'
+        - Word boundary: 'אפשר להםיץ ' -> 'אפשר להפיץ '
+        - Safety: 'שלוםלך', 'שלוםלב', 'פעיםות', 'באוךן', 'עבןדה' stay untouched on both idle & Space."""
+        desk = SimulatedPassthroughDesktop("us")
+        cfg = Config(
+            key_delay_ms=0.0,
+            pre_delete_settle_ms=0.0,
+            switch_settle_ms=0.0,
+            switch_timeout_ms=50.0,
+        )
+        dm = AutoSwitchDaemon(
+            cfg,
+            layout_mgr=desk,
+            detector=self.shared_detector,
+            monitor=desk,
+            vkbd=desk,
+        )
+        # Type 'brtv ' (mid-word switches us->il to 'נראה ') then 'סבבה אפשר להםיץ' without trailing space
+        dm.process_events(_tap_keystrokes(desk, string_to_keystrokes("brtv", "us"), trailing_space=True))
+        for w in ("סבבה", "אפשר"):
+            dm.process_events(_tap_keystrokes(desk, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm.process_events(_tap_keystrokes(desk, string_to_keystrokes("להםיץ", "il"), trailing_space=False))
+        self.assertEqual(desk.layout, "il")
+        self.assertEqual(desk.text, "נראה סבבה אפשר להםיץ")
+        fired = dm._try_idle_correction(now=time.monotonic() + 1.0)
+        self.assertTrue(fired)
+        self.assertEqual(desk.text, "נראה סבבה אפשר להפיץ")
+
+        # Word-boundary replay with trailing Space
+        d2, dm2 = self._make_daemon("il")
+        for w in ("אפשר", "להםיץ"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d2.text, "אפשר להפיץ ")
+
+        # Missing-space Hebrew sofit pair splits cleanly on Space (never corrupted by sofit sub)
+        ds_ms, dms_ms = self._make_daemon("il")
+        dms_ms.process_events(
+            _tap_keystrokes(ds_ms, string_to_keystrokes("שלוםלך", "il"), trailing_space=True)
+        )
+        self.assertEqual(ds_ms.text, "שלום לך ")
+
+        # Safety: mid-word pause / wrong-sofit / ambiguous tokens stay untouched on idle and Space
+        for safe_he in ("שלוםלד", "פעיםות", "באוךן", "עבןדה"):
+            ds_idle = SimulatedPassthroughDesktop("il")
+            dms_idle = AutoSwitchDaemon(
+                cfg,
+                layout_mgr=ds_idle,
+                detector=self.shared_detector,
+                monitor=ds_idle,
+                vkbd=ds_idle,
+            )
+            dms_idle.process_events(
+                _tap_keystrokes(ds_idle, string_to_keystrokes(safe_he, "il"), trailing_space=False)
+            )
+            dms_idle._try_idle_correction(now=time.monotonic() + 1.0)
+            self.assertEqual(ds_idle.text, safe_he, f"False positive idle replay on {safe_he!r}")
+
+            ds_sp, dms_sp = self._make_daemon("il")
+            dms_sp.process_events(
+                _tap_keystrokes(ds_sp, string_to_keystrokes(safe_he, "il"), trailing_space=True)
+            )
+            self.assertEqual(ds_sp.text, f"{safe_he} ", f"False positive boundary replay on {safe_he!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
