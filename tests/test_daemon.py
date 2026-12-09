@@ -3411,6 +3411,102 @@ class TestDaemonPassthrough(unittest.TestCase):
                 f"False positive back-correction on {safe_prefix!r}",
             )
 
+    def test_report1_movei_t_pre_swap_space_shift_replay_and_safety(self) -> None:
+        """Report #1 (Dec 9): rolling 'i' of 'it' 22ms before Space turns 'move it' into
+        'movei' + Space + 't' + Space; 'movei' initially swaps to 'movie', then 't' recovers
+        both words to 'move it'. Legitimate 'movei -> movie', directly typed 'movie t',
+        attested following words, Title/UPPER/code tokens, and idle-paused swaps stay safe."""
+        # 1) Exact Report #1 timing replay (passthrough): 'let me movei t there)' -> 'let me move it there)'
+        d, dm = self._make_daemon("us")
+        t0 = 100.0
+        evs: List[RawKeyEvent] = []
+        for w in ("let", "me"):
+            evs.extend(_tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True))
+        # Exact captured sequence for 'movei' + Space (22ms after 'i' down while 'i' held) + 't' + Space
+        evs.extend([
+            RawKeyEvent(code=50, value=1, timestamp=t0 + 0.000, is_pointer=False, device_name="test"),  # m
+            RawKeyEvent(code=24, value=1, timestamp=t0 + 0.070, is_pointer=False, device_name="test"),  # o
+            RawKeyEvent(code=50, value=0, timestamp=t0 + 0.114, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=47, value=1, timestamp=t0 + 0.160, is_pointer=False, device_name="test"),  # v
+            RawKeyEvent(code=24, value=0, timestamp=t0 + 0.167, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=18, value=1, timestamp=t0 + 0.252, is_pointer=False, device_name="test"),  # e
+            RawKeyEvent(code=47, value=0, timestamp=t0 + 0.301, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=18, value=0, timestamp=t0 + 0.346, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=23, value=1, timestamp=t0 + 0.359, is_pointer=False, device_name="test"),  # i
+            RawKeyEvent(code=KEY_SPACE, value=1, timestamp=t0 + 0.381, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=KEY_SPACE, value=0, timestamp=t0 + 0.470, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=23, value=0, timestamp=t0 + 0.470, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=20, value=1, timestamp=t0 + 0.523, is_pointer=False, device_name="test"),  # t
+            RawKeyEvent(code=KEY_SPACE, value=1, timestamp=t0 + 0.594, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=20, value=0, timestamp=t0 + 0.617, is_pointer=False, device_name="test"),
+            RawKeyEvent(code=KEY_SPACE, value=0, timestamp=t0 + 0.713, is_pointer=False, device_name="test"),
+        ])
+        evs.extend(_tap_keystrokes(d, string_to_keystrokes("there)", "us"), trailing_space=False))
+        dm.process_events(evs)
+        self.assertEqual(d.text, "let me move it there)")
+
+        # 2) Additional positive pairs in passthrough mode (TitleCase, outer punct, OOV w2, other swaps)
+        for words, expected in [
+            (("Movei", "t"), "Move it "),
+            (("(movei", "t)"), "(move it) "),
+            (("planst", "o"), "plans to "),
+            (("movei", "ncluding"), "move including "),
+        ]:
+            dp, dmp = self._make_daemon("us")
+            evp: List[RawKeyEvent] = []
+            for w in words:
+                evp.extend(_tap_keystrokes(dp, string_to_keystrokes(w, "us"), trailing_space=True))
+            dmp.process_events(evp)
+            self.assertEqual(dp.text, expected, f"Failed pre-swap space-shift for {words!r}")
+
+        # 3) Passive mode (macOS/Windows) delete count verification
+        dpas = SimulatedDesktop("us")
+        cfg_pas = Config(
+            enabled=True,
+            layouts=["us", "il"],
+            min_word_length=2,
+            minor_typo_correction=True,
+            pre_delete_settle_ms=0,
+            key_delay_ms=0,
+            switch_timeout_ms=50,
+            switch_settle_ms=0,
+        )
+        dmpas = AutoSwitchDaemon(cfg_pas, layout_mgr=dpas, detector=LanguageDetector(), monitor=dpas, vkbd=dpas)
+        for w in ("let", "me", "movei", "t"):
+            dmpas.process_events(_tap_keystrokes(dpas, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(dpas.text, "let me move it ")
+
+        # 4) Safety: legitimate 'movei -> movie' followed by normal prose stays 'movie ...'
+        for words, expected in [
+            (("watch", "a", "movei", "tonight"), "watch a movie tonight "),
+            (("movie", "t"), "movie t "),        # directly typed 'movie' has no pre_typo_keys
+            (("movei", "T"), "movie T "),        # uppercase 'T'
+            (("movei", "to"), "movie to "),      # attested word 'to'
+            (("movei", "a"), "movie a "),        # standalone 'a'
+            (("movei", "i"), "movie i "),        # standalone 'i'
+            (("niceh", "is"), "niche is "),      # attested 'is' after swap
+            (("letf", "or"), "left or "),        # attested 'or' after swap
+            (("planst", "he"), "plants he "),    # attested 'he' after swap
+        ]:
+            ds, dms = self._make_daemon("us")
+            evs_s: List[RawKeyEvent] = []
+            for w in words:
+                evs_s.extend(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            dms.process_events(evs_s)
+            self.assertEqual(ds.text, expected, f"Safety failure on {words!r}")
+
+        # 5) Safety: idle-pause swap ('movei' -> idle -> 'movie', then Space + 't' + Space) stays 'movie t '
+        di, dmi = self._make_daemon("us")
+        dmi.process_events(_tap_keystrokes(di, string_to_keystrokes("movei", "us"), trailing_space=False))
+        self.assertTrue(dmi._try_idle_correction(now=dmi._last_key_time + 0.40))
+        self.assertEqual(di.text, "movie")
+        dmi.process_events([
+            di.physical_event(KEY_SPACE, 1),
+            di.physical_event(KEY_SPACE, 0),
+        ])
+        dmi.process_events(_tap_keystrokes(di, string_to_keystrokes("t", "us"), trailing_space=True))
+        self.assertEqual(di.text, "movie t ")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

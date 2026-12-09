@@ -2733,6 +2733,85 @@ class TestDetector(unittest.TestCase):
                 f"False positive IL->US back-correction on {safe_il!r}",
             )
 
+    def test_pre_typo_space_shift_recovery_and_safety(self) -> None:
+        """Report #1 (Dec 9): when word 1 was prematurely fixed by a final-2-char swap
+        ('movei' -> 'movie' from rolling 'i' of 'it' before Space) and word 2 is strictly
+        broken ('t', 'n', 's', 'f', or OOV), recover via space-shift ('movie t' -> 'move it'),
+        while attested words, 'a'/'i', low-freq 2-letter abbreviations, Title/UPPER/code tokens,
+        and non-final swaps stay untouched."""
+        for raw1, fixed1, w2, expected in [
+            ("movei", "movie", "t", "move it"),
+            ("movei", "movie", "n", "move in"),
+            ("movei", "movie", "s", "move is"),
+            ("movei", "movie", "f", "move if"),
+            ("Movei", "Movie", "t", "Move it"),
+            ("(movei", "(movie", "t)", "(move it)"),
+            ("movei", "movie", "t,", "move it,"),
+            ("movei", "movie", "ncluding", "move including"),
+            ("planst", "plants", "o", "plans to"),
+            ("stateu", "statue", "p", "state up"),
+            ("replya", "replay", "t", "reply at"),
+            ("swapm", "swamp", "y", "swap my"),
+        ]:
+            res = self.det.suggest_pre_typo_space_shift_typo(
+                string_to_keystrokes(raw1, "us"),
+                string_to_keystrokes(fixed1, "us"),
+                string_to_keystrokes(w2, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res, f"Expected pre-swap space-shift fix for ({raw1!r}->{fixed1!r}, {w2!r})")
+            self.assertEqual(res.from_text, f"{fixed1} {w2}")
+            self.assertEqual(res.to_text, expected)
+            self.assertEqual(res.kind, "space")
+
+        # Safety: attested w2 words, 'a'/'i', non-final swaps, low-freq 2-letter targets,
+        # Title/UPPER/code/punctuated tokens must never fire.
+        for raw1, fixed1, w2 in [
+            ("movie", "movie", "t"),       # not a swap
+            ("orw", "row", "e"),           # initial swap, not final-2-char swap
+            ("niceh", "niche", "is"),      # attested w2
+            ("letf", "left", "or"),        # attested w2
+            ("planst", "plants", "he"),    # attested w2
+            ("canont", "cannot", "he"),    # attested w2
+            ("fatc", "fact", "are"),       # attested w2
+            ("movei", "movie", "to"),      # attested w2
+            ("movei", "movie", "the"),     # attested w2
+            ("movei", "movie", "there"),   # attested w2
+            ("movei", "movie", "a"),       # standalone 'a'
+            ("movei", "movie", "i"),       # standalone 'i'
+            ("statr", "start", "e"),       # 're' (zb < 5.75)
+            ("barnd", "brand", "r"),       # 'dr' (zb < 5.75)
+            ("mathc", "match", "o"),       # 'co' (zb < 5.75)
+            ("beatss", "beasts", "t"),     # 'st' (zb < 5.75)
+            ("movei", "movie", "T"),       # uppercase w2
+            ("MOVEI", "MOVIE", "T"),       # ALL CAPS
+            ("movei", "movie", "(t"),      # leading punct on w2
+            ("movei", "movie", "t-shirt"), # hyphenated token
+            ("movei", "movie", "t2"),      # alphanumeric token
+            ("movei", "movie", "t_1"),     # code identifier
+        ]:
+            self.assertIsNone(
+                self.det.suggest_pre_typo_space_shift_typo(
+                    string_to_keystrokes(raw1, "us"),
+                    string_to_keystrokes(fixed1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                ),
+                f"False positive pre-swap space-shift fix on ({raw1!r}->{fixed1!r}, {w2!r})",
+            )
+
+        # Ignore words must block recovery
+        det_ign = LanguageDetector()
+        det_ign.ignore_words = {"movie"}
+        self.assertIsNone(
+            det_ign.suggest_pre_typo_space_shift_typo(
+                string_to_keystrokes("movei", "us"),
+                string_to_keystrokes("movie", "us"),
+                string_to_keystrokes("t", "us"),
+                "us",
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -156,6 +156,7 @@ class CompletedWord:
     back_correctable: bool = True
     extra_triggers: List[KeyStroke] = field(default_factory=list)
     omit_appended_char: str = ""
+    pre_typo_keys: Optional[List[KeyStroke]] = None
 
     def all_triggers(self) -> List[KeyStroke]:
         if self.trigger is None:
@@ -2066,6 +2067,15 @@ class AutoSwitchDaemon:
                         if last_sp < 0
                         else None
                     )
+                    if (
+                        space_typo is None
+                        and (typo is None or typo.kind == "omit")
+                        and last_sp < 0
+                        and prev_w.pre_typo_keys is not None
+                    ):
+                        space_typo = self.detector.suggest_pre_typo_space_shift_typo(
+                            prev_w.pre_typo_keys, prev_w.keys, keys, current_layout
+                        )
                     if space_typo is not None and (
                         typo is None or typo.kind in space_typo.override_kinds
                     ):
@@ -2220,6 +2230,18 @@ class AutoSwitchDaemon:
                             ch_om = render_keystrokes([typo.keys[-1]], current_layout)
                             if ch_om and len(ch_om) == 1 and ch_om.isalpha():
                                 omit_appended_ch = ch_om.lower() if current_layout == "us" else ch_om
+                        pre_typo_keys: Optional[List[KeyStroke]] = None
+                        if (
+                            trigger.code == KEY_SPACE
+                            and typo.kind == "swap"
+                            and not replaced_prev_word
+                            and len(keys) == len(typo.keys) >= 4
+                            and keys[:-2] == typo.keys[:-2]
+                            and keys[-2] == typo.keys[-1]
+                            and keys[-1] == typo.keys[-2]
+                            and keys[-1] != keys[-2]
+                        ):
+                            pre_typo_keys = list(keys)
                         fixed_completed = CompletedWord(
                             keys=typo.keys,
                             trigger=trigger,
@@ -2228,6 +2250,7 @@ class AutoSwitchDaemon:
                             timestamp=now,
                             back_correctable=False,
                             omit_appended_char=omit_appended_ch,
+                            pre_typo_keys=pre_typo_keys,
                         )
                         self._last_completed = fixed_completed
                         if trigger.code == KEY_SPACE:

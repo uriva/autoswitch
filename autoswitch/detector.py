@@ -7208,6 +7208,109 @@ class LanguageDetector:
             override_kinds=override_kinds,
         )
 
+    def suggest_pre_typo_space_shift_typo(
+        self,
+        pre_typo_keys: List[KeyStroke],
+        fixed_prev_keys: List[KeyStroke],
+        cur_keys: List[KeyStroke],
+        layout: str,
+    ) -> Optional[TypoDecision]:
+        """Recover when word 1 was prematurely rewritten by a final-2-char swap on Space
+        (e.g. 'movei' -> 'movie' when rolling the 'i' of 'it' before Space) and the immediately
+        following word 2 is strictly broken ('t', 'n', 's', 'f', or strictly OOV) such that
+        moving `pre_typo_keys[-1]` onto `cur_keys` resolves both words via space-shift
+        (e.g. 'movie t' -> 'move it', 'plants o' -> 'plans to').
+
+        Strict zero-FP gates: English ('us') only, exact final-2-char swap on word 1, strictly
+        broken lowercase word 2 (lone non-'a'/'i' letter forming a top-frequency 2-letter English
+        word with zipf >= 5.75, or strictly OOV non-compound token with zipf == 0.0)."""
+        if layout != "us" or layout not in self._lms:
+            return None
+        if (
+            not (4 <= len(pre_typo_keys) <= 24)
+            or len(pre_typo_keys) != len(fixed_prev_keys)
+            or not (1 <= len(cur_keys) <= 24)
+        ):
+            return None
+        if (
+            pre_typo_keys[:-2] != fixed_prev_keys[:-2]
+            or pre_typo_keys[-2] != fixed_prev_keys[-1]
+            or pre_typo_keys[-1] != fixed_prev_keys[-2]
+            or pre_typo_keys[-1] == pre_typo_keys[-2]
+        ):
+            return None
+
+        raw_w1 = render_keystrokes(pre_typo_keys, layout)
+        fixed_w1 = render_keystrokes(fixed_prev_keys, layout)
+        w2 = render_keystrokes(cur_keys, layout)
+        if not raw_w1 or not fixed_w1 or not w2:
+            return None
+        if (
+            any(c in NON_PROSE_CHARS for c in raw_w1)
+            or any(c in NON_PROSE_CHARS for c in fixed_w1)
+            or any(c in NON_PROSE_CHARS for c in w2)
+        ):
+            return None
+
+        p1_start = 0
+        while p1_start < len(raw_w1) and raw_w1[p1_start] in _OUTER_LEAD_US:
+            p1_start += 1
+        raw_c1 = raw_w1[p1_start:]
+
+        p2_end = len(w2)
+        while p2_end > 0 and w2[p2_end - 1] in _OUTER_TRAIL_US:
+            p2_end -= 1
+        c2 = w2[:p2_end]
+        if not raw_c1 or not c2 or not c2.islower() or not _is_clean_script_token(c2, "en"):
+            return None
+        if any(ch in "'\"-" for ch in c2):
+            return None
+        if (
+            fixed_w1.lower() in self.ignore_words
+            or raw_w1.lower() in self.ignore_words
+            or raw_c1.lower() in self.ignore_words
+            or w2.lower() in self.ignore_words
+            or c2 in self.ignore_words
+        ):
+            return None
+
+        # w2 must be strictly broken on its own (never override an attested 2+ letter word or 'a'/'i')
+        if len(c2) == 1:
+            if c2 in ("a", "i"):
+                return None
+        else:
+            if _single_token_zipf(c2, "en") > 0.0 or _compound_zipf(c2, "en") >= 3.5:
+                return None
+
+        sp = self.suggest_space_shift_typo(pre_typo_keys, cur_keys, layout)
+        if sp is None:
+            return None
+        parts = sp.to_text.split(" ")
+        if len(parts) != 2:
+            return None
+        a_tok, b_tok = parts
+        trail_len = len(w2) - p2_end
+        a_core = a_tok[p1_start:].lower() if len(a_tok) > p1_start else ""
+        b_core = b_tok[: len(b_tok) - trail_len].lower() if len(b_tok) > trail_len else ""
+        raw_l1 = raw_c1.lower()
+        if a_core != raw_l1[:-1] or b_core != raw_l1[-1] + c2:
+            return None
+        if a_core in self.ignore_words or b_core in self.ignore_words:
+            return None
+        if len(c2) == 1 and _single_token_zipf(b_core, "en") < 5.75:
+            return None
+
+        return TypoDecision(
+            layout=layout,
+            from_text=f"{fixed_w1} {w2}",
+            to_text=sp.to_text,
+            keys=sp.keys,
+            kind="space",
+            reason=f"typo:pre-swap-space({raw_w1}->{fixed_w1}, {sp.reason})",
+            to_zipf=sp.to_zipf,
+            override_kinds=sp.override_kinds,
+        )
+
     def suggest_missing_space_typo(
         self,
         keys: List[KeyStroke],
