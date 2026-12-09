@@ -2417,6 +2417,45 @@ class TestDetector(unittest.TestCase):
                 f"False positive anchored edit2 fix on {safe_do4!r}",
             )
 
+        # Report #1 (Dec 9): 10+ char lowercase OOV English words combining 1 adjacent-key
+        # fat-finger insertion + 1 adjacent swap whose phonetic surface keeps cur_lm above -2.22
+        # ('defiferent' -> 'different', 'smorething' -> 'something', 'inchulding' -> 'including',
+        # 'expleirence' -> 'experience', 'infolmration' -> 'information'). Protects Title/UPPER/
+        # camelCase/code tokens, nearby real words, compounds, and words with 1-edit rivals.
+        for typed_2ehi, exp_2ehi in [
+            ("defiferent", "different"),
+            ("defiferent.", "different."),
+            ("smorething", "something"),
+            ("inchulding", "including"),
+            ("expleirence", "experience"),
+            ("infolmration", "information"),
+        ]:
+            res_2ehi = self.det.suggest_minor_typo(string_to_keystrokes(typed_2ehi, "us"), "us")
+            self.assertIsNotNone(res_2ehi, f"Expected edit2 fix for {typed_2ehi!r} -> {exp_2ehi!r}")
+            self.assertEqual(res_2ehi.kind, "edit2")
+            self.assertEqual(res_2ehi.to_text, exp_2ehi)
+        for safe_2ehi in (
+            "Defiferent",
+            "DEFIFERENT",
+            "deFiferent",
+            "defiferent_1",
+            "deferent",
+            "defilement",
+            "efferent",
+            "different",
+            "deference",
+            "indifferent",
+            "prodecution",
+            "satrating",
+            "perassure",
+            "strayting",
+            "stratfing",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_2ehi, "us"), "us"),
+                f"False positive 10+ char adj-ins+swap edit2 fix on {safe_2ehi!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

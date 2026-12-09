@@ -3289,6 +3289,28 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=True))
             self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
 
+    def test_defiferent_passthrough_replay(self) -> None:
+        """Report #1 (Dec 9): passthrough replay for 'if he can try on a defiferent device?'
+        must fix 'defiferent' -> 'different' on Space while keeping Title/UPPER/real words untouched."""
+        d, dm = self._make_daemon("us")
+        evs: List[RawKeyEvent] = []
+        for w in ("if", "he", "can", "try", "on", "a", "defiferent"):
+            evs.extend(_tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True))
+        evs.extend(_tap_keystrokes(d, string_to_keystrokes("device", "us"), trailing_space=False))
+        evs.extend([
+            d.physical_event(KEY_RIGHTSHIFT, 1),
+            d.physical_event(KEY_SLASH, 1),
+            d.physical_event(KEY_SLASH, 0),
+            d.physical_event(KEY_RIGHTSHIFT, 0),
+        ])
+        dm.process_events(evs)
+        self.assertEqual(d.text, "if he can try on a different device?")
+
+        for safe_w in ("Defiferent", "DEFIFERENT", "deferent", "defilement", "prodecution"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
