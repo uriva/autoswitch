@@ -3511,8 +3511,9 @@ class LanguageDetector:
             return None
         # Stray adjacent-key '[' or ';' accidentally typed inside an English word
         # (e.g. 'p[olymarket' -> 'polymarket', 'p[roblem' -> 'problem', 'p[lease' -> 'please',
-        # 'l;ike' -> 'like', 'reall;y' -> 'really'), while protecting code ('arr[i]', 'map[key',
-        # 'p[x', 'dp[idx', 'foo;bar', 'out;put').
+        # 'l;ike' -> 'like', 'reall;y' -> 'really', "let;'s" -> "let's", "can'[t" -> "can't"),
+        # while protecting code ('arr[i]', 'p[i]', 'map[key', 'p[x', 'dp[idx', 'foo;bar',
+        # 'out;put', "can['t", "it['s", "'can'[t]", "can'[t]").
         if (
             layout == "us"
             and "]" not in core
@@ -3522,18 +3523,34 @@ class LanguageDetector:
         ):
             pchar = "[" if "[" in core else ";"
             pidx = core.index(pchar)
-            if 0 < pidx < len(core) - 1:
+            if 0 < pidx < len(core) - 1 and not (pchar == "[" and "]" in word):
                 left_p, right_p = core[:pidx], core[pidx + 1 :]
                 clean_raw = left_p + right_p
                 has_apos = "'" in clean_raw
-                clean_letters = clean_raw.replace("'", "") if (has_apos and pchar == ";") else clean_raw
+                # Right-pinky '[' grazed right after "'" in a contraction/possessive
+                # (e.g. "can'[t" -> "can't", "don'[t" -> "don't", "it'[s" -> "it's", "I'[m" -> "I'm").
+                # Strictly requires "'" immediately before "[" (protects dict indexing like "it['s",
+                # "i['m", "can['t"), no closing "]", no open single-quote context, and only one "'".
+                apos_bracket_graze = (
+                    pchar == "["
+                    and has_apos
+                    and not open_single_quote
+                    and word.count("'") == 1
+                    and left_p[-1] == "'"
+                )
+                clean_letters = (
+                    clean_raw.replace("'", "")
+                    if (has_apos and (pchar == ";" or apos_bracket_graze))
+                    else clean_raw
+                )
                 if (
                     left_p.isascii()
                     and right_p.isascii()
                     and clean_letters.isalpha()
                     and (not has_apos or (clean_raw.count("'") == 1 and not clean_raw.startswith("'") and not clean_raw.endswith("'")))
                     and (
-                        left_p[-1].lower() in _US_INTERNAL_PUNCT_ADJ[pchar]
+                        apos_bracket_graze
+                        or left_p[-1].lower() in _US_INTERNAL_PUNCT_ADJ[pchar]
                         or right_p[0].lower() in _US_INTERNAL_PUNCT_ADJ[pchar]
                     )
                 ):

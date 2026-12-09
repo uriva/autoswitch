@@ -4508,6 +4508,42 @@ class TestDaemonPassthrough(unittest.TestCase):
             )
             self.assertEqual(ds_sp.text, f"{safe_he} ", f"False positive boundary replay on {safe_he!r}")
 
+    def test_report3_contraction_apostrophe_bracket_passthrough_replay(self) -> None:
+        """End-to-end passthrough replay for Report #3 (Dec 9 19:44):
+        - Word boundary: "can'[t click on buttons whatsapp " -> "can't click on buttons whatsapp "
+        - Idle pause: "can'[t" + 350ms idle -> "can't"
+        - Safety: dict indexing ("it['s ok'] ", idle "it['s"), quoted string indexing
+          ("'can'[t] ", "'hello can'[t] "), and bracketed array access ("p[i] ") stay untouched."""
+        # 1) Full sentence replay from Report #3
+        d3, dm3 = self._make_daemon("us")
+        for w in ("can'[t", "click", "on", "buttons", "whatsapp"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d3.text, "can't click on buttons whatsapp ")
+
+        # 2) Idle-pause fix on "can'[t" without Space
+        d_idle, dm_idle = self._make_daemon("us")
+        dm_idle.process_events(
+            _tap_keystrokes(d_idle, string_to_keystrokes("can'[t", "us"), trailing_space=False)
+        )
+        self.assertEqual(d_idle.text, "can'[t")
+        self.assertTrue(dm_idle._try_idle_correction(now=dm_idle._last_key_time + 0.40))
+        self.assertEqual(d_idle.text, "can't")
+
+        # 3) Safety: dict indexing, quoted string indexing, and array access stay untouched
+        for phrase in ("it['s ok']", "'can'[t]", "'hello can'[t]", "p[i]"):
+            ds, dms = self._make_daemon("us")
+            for w in phrase.split(" "):
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{phrase} ", f"False positive replay on {phrase!r}")
+
+        # 4) Safety: idle pause while typing dict key "it['s" must NOT rewrite to "it's"
+        ds_dict, dms_dict = self._make_daemon("us")
+        dms_dict.process_events(
+            _tap_keystrokes(ds_dict, string_to_keystrokes("it['s", "us"), trailing_space=False)
+        )
+        self.assertFalse(dms_dict._try_idle_correction(now=dms_dict._last_key_time + 0.40))
+        self.assertEqual(ds_dict.text, "it['s")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

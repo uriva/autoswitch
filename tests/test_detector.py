@@ -4191,6 +4191,81 @@ class TestDetector(unittest.TestCase):
                 f"False positive Hebrew internal-sofit sub on {safe_he!r}",
             )
 
+    def test_report3_contraction_apostrophe_bracket_graze_and_safety(self) -> None:
+        """Report #3 (Dec 9 19:44): right-pinky '[' grazed immediately after "'" in an English
+        contraction/possessive ("can'[t" -> "can't", "don'[t" -> "don't", "it'[s" -> "it's",
+        "I'[m" -> "I'm", "Can'[t" -> "Can't"). Protects Python/JS dict indexing ("can['t",
+        "it['s", "i['m", "user['s", "p['s"), closed brackets ("can'[t]", "p[i]"), quoted
+        strings ("'can'[t]", "'can'[t", open_single_quote=True), ALL-CAPS/mixed-case
+        ("CAN'[T", "Can'[T", "I'[M"), and low-freq/code tokens ("a'[s", "foo'[bar")."""
+        for typed_cb, exp_cb in [
+            ("can'[t", "can't"),
+            ("Can'[t", "Can't"),
+            ("can'[t,", "can't,"),
+            ("can'[t.", "can't."),
+            ("(can'[t", "(can't"),
+            ("don'[t", "don't"),
+            ("Don'[t", "Don't"),
+            ("won'[t", "won't"),
+            ("didn'[t", "didn't"),
+            ("doesn'[t", "doesn't"),
+            ("isn'[t", "isn't"),
+            ("let'[s", "let's"),
+            ("it'[s", "it's"),
+            ("It'[s", "It's"),
+            ("that'[s", "that's"),
+            ("I'[m", "I'm"),
+            ("you'[re", "you're"),
+            ("we'[ve", "we've"),
+            ("i'[ll", "i'll"),
+        ]:
+            res_cb = self.det.suggest_minor_typo(string_to_keystrokes(typed_cb, "us"), "us")
+            self.assertIsNotNone(res_cb, f"Expected contraction '[' graze fix for {typed_cb!r}")
+            self.assertEqual(res_cb.kind, "insert")
+            self.assertEqual(res_cb.to_text, exp_cb)
+
+        for safe_cb, osq in [
+            ("can['t", False),
+            ("it['s", False),
+            ("i['m", False),
+            ("don['t", False),
+            ("user['s", False),
+            ("let['s", False),
+            ("we['re", False),
+            ("p['s", False),
+            ("p[i]", False),
+            ("p[a]", False),
+            ("arr[i]", False),
+            ("can'[t]", False),
+            ("'can'[t]", False),
+            ("'can'[t", False),
+            ("'it'[s]", False),
+            ("can'[t'", False),
+            ("'can'[t'", False),
+            ("can'[t", True),
+            ("it'[s", True),
+            ("don'[t", True),
+            ("CAN'[T", False),
+            ("Can'[T", False),
+            ("I'[M", False),
+            ("DON'[T", False),
+            ("a'[s", False),
+            ("x'[y", False),
+            ("foo'[bar", False),
+            ("d'[t", False),
+            ("can't", False),
+            ("don't", False),
+            ("it's", False),
+            ("I'm", False),
+            ("let's", False),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(safe_cb, "us"), "us", open_single_quote=osq
+                ),
+                f"False positive contraction '[' graze fix on {safe_cb!r} (open_single_quote={osq})",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
