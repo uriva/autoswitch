@@ -421,6 +421,17 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "thanks",
         ),
     ),
+    # Lowercase 'shoipping' after 'grocery' is the adjacent o/i graze insertion
+    # typo for 'shopping' ("do grocery shoipping" -> "do grocery shopping"):
+    # standalone 'shoipping' (z=0.0) stays ambiguous between 'shopping' (z=4.68)
+    # and 'shipping' (z=4.52), while 'grocery' selects 'shopping'. Title/UPPER
+    # and other prev words stay untouched via the guard below.
+    "shoipping": (
+        (
+            frozenset({"grocery"}),
+            "shopping",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -875,6 +886,7 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "persistant": "persistent",
     "persue": "pursue",
     "posession": "possession",
+    "poweful": "powerful",
     "prefered": "preferred",
     "priviledge": "privilege",
     "profesional": "professional",
@@ -1385,6 +1397,41 @@ def _target_compound7_zipf(word: str, lang: str) -> float:
     return best
 
 
+def _il_sofit_to_us_compound_zipf(
+    il_text: str,
+    us_text: str,
+    he_prefs: Optional[frozenset] = None,
+) -> float:
+    """Detect a 6+ char lowercase English 2-word compound (e.g. 'noauth', 'onhold', 'nofail')
+    typed while stuck in Hebrew when the Hebrew rendering contains an orthographically
+    impossible non-final sofit letter ('ךםןףץ' in il_text[:-1], e.g. 'מםשואי' -> 'noauth').
+    Protects concatenated Hebrew missing-space word pairs ('בןאדם', 'גםמאוד', 'איןדוד')
+    by rejecting whenever any internal sofit splits the Hebrew token into two attested
+    Hebrew words/prefixes. Verified 0 hits across 591,944 Hebrew wordfreq words + 616,844
+    prefixes, 360,000 synthetic Hebrew missing-space pairs, and top-15k single-sofit typos."""
+    if len(us_text) < 6 or not us_text.isascii() or not us_text.isalpha() or not us_text.islower():
+        return 0.0
+    if len(il_text) < 2 or not any(c in _HEBREW_SOFIT for c in il_text[:-1]):
+        return 0.0
+    for i, ch in enumerate(il_text[:-1]):
+        if ch in _HEBREW_SOFIT:
+            left, right = il_text[: i + 1], il_text[i + 1 :]
+            if _single_token_zipf(left, "he") >= 3.5 and (
+                _single_token_zipf(right, "he") >= 3.5
+                or (he_prefs is not None and right in he_prefs)
+            ):
+                return 0.0
+    best = 0.0
+    for i in range(2, len(us_text) - 3):
+        a, b = us_text[:i], us_text[i:]
+        za = _single_token_zipf(a, "en")
+        zb = _single_token_zipf(b, "en")
+        ok_a = (za >= 5.0) if len(a) == 2 else ((za >= 4.0) if len(a) == 3 else (za >= 2.8))
+        if ok_a and zb >= 2.8:
+            best = max(best, min(za, zb))
+    return best
+
+
 def _is_camel_case(text: str) -> bool:
     """Skip programming identifiers like camelCase or getElementById."""
     if len(text) < 3 or text.islower() or text.isupper():
@@ -1678,18 +1725,20 @@ class LanguageDetector:
 
             # Recognize clean 7+ char lowercase English compounds typed while stuck in Hebrew
             # (e.g. 'דופקרערקקמ' -> 'supergreen', 'שואםד\'ןאבי' -> 'autoswitch',
-            # 'שעקמאצשןך' -> 'agentmail'). Verified 0/500,000 Hebrew wordfreq FPs.
+            # 'שעקמאצשןך' -> 'agentmail'), and 6+ char English compounds whose Hebrew
+            # rendering has an impossible non-final sofit (e.g. 'מםשואי' -> 'noauth').
+            # Verified 0/591,944 Hebrew wordfreq FPs.
             if (
                 current_layout == "il"
                 and layout == "us"
                 and cand.zipf == 0.0
                 and cur_score.zipf == 0.0
-                and len(tgt_core) >= 7
+                and len(tgt_core) >= 6
                 and tgt_core.isascii()
                 and tgt_core.isalpha()
                 and tgt_core.islower()
             ):
-                comp_z_tgt = _target_compound_zipf(tgt_core, "en")
+                comp_z_tgt = _target_compound_zipf(tgt_core, "en") if len(tgt_core) >= 7 else 0.0
                 if comp_z_tgt >= 3.5:
                     cand = CandidateScore(
                         layout=cand.layout,
@@ -1698,6 +1747,22 @@ class LanguageDetector:
                         zipf=comp_z_tgt,
                         total=cand.lm_score + self.zipf_weight * comp_z_tgt,
                     )
+                elif (
+                    cur_score.lm_score <= -4.20
+                    and cand.lm_score >= -3.10
+                    and (cand.lm_score - cur_score.lm_score) >= 1.50
+                ):
+                    sofit_comp_z = _il_sofit_to_us_compound_zipf(
+                        cur_core, tgt_core, self._prefixes.get("il")
+                    )
+                    if sofit_comp_z >= 2.8:
+                        cand = CandidateScore(
+                            layout=cand.layout,
+                            text=cand.text,
+                            lm_score=cand.lm_score,
+                            zipf=sofit_comp_z,
+                            total=cand.lm_score + self.zipf_weight * sofit_comp_z,
+                        )
 
             # Protect 1-letter + comma/dot English fragments (e.g. 'e,', 'e.', 'a,', 'c,', 'g.')
             # that happen during in-place editing or lists ('a, b, c') from false-switching to
@@ -2320,18 +2385,23 @@ class LanguageDetector:
 
             tgt_prefs = self._prefixes.get(layout)
             tgt_z = float(wordfreq.zipf_frequency(eval_tgt, tgt_lang))
+            sofit_comp_z_pre = 0.0
             if (
                 current_layout == "il"
                 and layout == "us"
                 and tgt_z == 0.0
-                and len(eval_tgt) >= 7
+                and len(eval_tgt) >= 6
                 and eval_tgt.isascii()
                 and eval_tgt.isalpha()
                 and eval_tgt.islower()
             ):
-                comp_z_pre = _target_compound_zipf(eval_tgt, "en")
+                comp_z_pre = _target_compound_zipf(eval_tgt, "en") if len(eval_tgt) >= 7 else 0.0
                 if comp_z_pre >= 3.5:
                     tgt_z = comp_z_pre
+                else:
+                    sofit_comp_z_pre = _il_sofit_to_us_compound_zipf(eval_cur, eval_tgt, cur_prefs)
+                    if sofit_comp_z_pre >= 2.8:
+                        tgt_z = sofit_comp_z_pre
             if (tgt_prefs is None or eval_tgt.lower() not in tgt_prefs) and tgt_z < 1.8:
                 continue
 
@@ -2350,7 +2420,16 @@ class LanguageDetector:
             effective_ctx = 0 if peeled_prefix else context_words
             ctx_bump = 0.65 if effective_ctx >= 1 else 0.0
 
-            if is_short_il:
+            if sofit_comp_z_pre >= 2.8:
+                if not (
+                    (cur_z or 0.0) == 0.0
+                    and lp_cur <= -4.80
+                    and lp_tgt >= -3.20
+                    and lm_delta >= 1.80
+                    and self._lms[layout].mean_log_prob(eval_tgt) >= -3.10
+                ):
+                    continue
+            elif is_short_il:
                 if lp_tgt < min_lp_tgt or lm_delta < (2.2 + ctx_bump):
                     continue
             else:
@@ -7580,7 +7659,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:

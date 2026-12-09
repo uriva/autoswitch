@@ -2065,6 +2065,9 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("check this iss claim", "check this iss claim "),
             ("costs 10 per mo much cheaper", "costs 10 per mo much cheaper "),
             ("ISS mo much", "ISS mo much "),
+            ("it's very poweful", "it's very powerful "),
+            ("do grocery shoipping", "do grocery shopping "),
+            ("free shoipping today", "free shoipping today "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
@@ -2179,6 +2182,24 @@ class TestDaemonPassthrough(unittest.TestCase):
         dm_sg.process_events(evs_sg)
         self.assertEqual(d_sg.layout, "us")
         self.assertEqual(d_sg.text, "ברור - supergreen.cc")
+
+        # Report #2 (Dec 9 03:18): 'noauth' typed while stuck in Hebrew ('מםשואי') switches
+        # immediately mid-word on 'h' (non-final sofit + English compound), before '.uriv.me'.
+        d_na, dm_na = self._make_daemon("il")
+        dm_na.process_events(_tap_keystrokes(d_na, string_to_keystrokes("noauth", "us"), trailing_space=False))
+        self.assertEqual(d_na.layout, "us")
+        self.assertEqual(d_na.text, "noauth")
+        dm_na.process_events(_tap_keystrokes(d_na, string_to_keystrokes(".uriv.me", "us"), trailing_space=False))
+        self.assertEqual(d_na.text, "noauth.uriv.me")
+
+        # Report #4 (Dec 9 03:28): idle pause on 'do grocery shoipping' (no trailing Space)
+        # fixes to 'do grocery shopping' via context lookbehind.
+        d_gs, dm_gs = self._make_daemon("us")
+        for w_gs in ("do", "grocery"):
+            dm_gs.process_events(_tap_keystrokes(d_gs, string_to_keystrokes(w_gs, "us"), trailing_space=True))
+        dm_gs.process_events(_tap_keystrokes(d_gs, string_to_keystrokes("shoipping", "us"), trailing_space=False))
+        self.assertTrue(dm_gs._try_idle_correction(now=dm_gs._last_key_time + 1.0))
+        self.assertEqual(d_gs.text, "do grocery shopping")
 
         d_dom, dm_dom = self._make_daemon("il")
         evs_dom = _tap_keystrokes(d_dom, string_to_keystrokes("כנס", "il"), trailing_space=True)

@@ -2239,6 +2239,64 @@ class TestDetector(unittest.TestCase):
             "Standalone 'thianks' must abstain in suggest_minor_typo (thanks/thinks ambiguity)",
         )
 
+        # Reports #2-#4 (Dec 9 03:18-03:28):
+        # - #2: 6+ char lowercase English 2-word compound typed while stuck in Hebrew
+        #   whose Hebrew rendering has an impossible non-final sofit ('מםשואי' -> 'noauth',
+        #   'םמיםךג' -> 'onhold', 'מםכשןך' -> 'nofail') switches live mid-word in
+        #   detect_prefix() (both ctx=0 and mid-sentence) and in detect(), while protecting
+        #   concatenated Hebrew missing-space pairs ('בןאדם', 'גםמאוד', 'איןדוד', 'עםשאין',
+        #   'ביןאדם', 'שלוםלכם') and single-sofit-typo Hebrew words ('פרםיקט', 'רןבלין').
+        for us_sc in ("noauth", "onhold", "nofail"):
+            ks_sc = string_to_keystrokes(us_sc, "us")
+            for ctx_sc in (0, 3):
+                dec_pre = self.det.detect_prefix(ks_sc, "il", ["us", "il"], context_words=ctx_sc)
+                self.assertIsNotNone(dec_pre, f"Expected mid-word IL->US switch for {us_sc!r} (ctx={ctx_sc})")
+                self.assertEqual(dec_pre.to_layout, "us")
+                self.assertEqual(dec_pre.to_text, us_sc)
+            dec_full = self.det.detect(ks_sc, "il", ["us", "il"], context_words=0)
+            self.assertIsNotNone(dec_full, f"Expected full IL->US switch for {us_sc!r}")
+            self.assertEqual(dec_full.to_layout, "us")
+            self.assertEqual(dec_full.to_text, us_sc)
+        for safe_he_sc in ("בןאדם", "גםמאוד", "איןדוד", "ביןאדם", "עםשאין", "שלוםלכם", "פרםיקט", "רןבלין", "רםבלין", "םמעשמ"):
+            self.assertIsNone(
+                self.det.detect_prefix(string_to_keystrokes(safe_he_sc, "il"), "il", ["us", "il"], context_words=0),
+                f"False positive mid-word IL->US switch on Hebrew {safe_he_sc!r}",
+            )
+
+        # - #3: classic unambiguous English misspelling 'poweful' -> 'powerful'
+        #   (web-noise z=1.25, 0 in /usr/share/dict, unique edit-1 neighbor 'powerful' z=4.85).
+        for typed_pf, exp_pf in [("poweful", "powerful"), ("Poweful", "Powerful"), ("poweful.", "powerful.")]:
+            res_pf = self.det.suggest_minor_typo(string_to_keystrokes(typed_pf, "us"), "us")
+            self.assertIsNotNone(res_pf, f"Expected misspelling fix for {typed_pf!r}")
+            self.assertEqual(res_pf.to_text, exp_pf)
+        for safe_pf in ("POWEFUL", "powerful"):
+            self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes(safe_pf, "us"), "us"))
+
+        # - #4: lookbehind 'grocery shoipping' -> 'shopping' (standalone 'shoipping' stays
+        #   ambiguous between 'shopping' z=4.68 and 'shipping' z=4.52; other prev words and
+        #   Title/UPPER stay untouched).
+        res_sh = self.det.suggest_context_typo(
+            string_to_keystrokes("grocery", "us"), string_to_keystrokes("shoipping", "us"), "us"
+        )
+        self.assertIsNotNone(res_sh)
+        self.assertEqual(res_sh[0].to_text, "shopping")
+        self.assertEqual(res_sh[1], False)
+        for w1_shn, w2_shn in [
+            ("free", "shoipping"), ("online", "shoipping"),
+            ("grocery", "Shoipping"), ("grocery", "SHOIPPING"),
+            ("grocery", "shopping"), ("grocery", "shipping"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_shn, "us"), string_to_keystrokes(w2_shn, "us"), "us"
+                ),
+                f"False positive context fix on {w1_shn!r} {w2_shn!r}",
+            )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("shoipping", "us"), "us"),
+            "Standalone 'shoipping' must abstain in suggest_minor_typo (shopping/shipping ambiguity)",
+        )
+
         # Report #2 (Dec 9 03:00): 'iss mo much' -> 'is so much' trigram (attested 'iss'
         # z=3.45 + attested 'mo' z=4.38 stay protected in isolation and 2-word contexts like
         # 'this iss claim' / 'per mo much', while exact lowercase 'iss mo much' fixes).
