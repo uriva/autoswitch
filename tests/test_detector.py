@@ -2105,6 +2105,71 @@ class TestDetector(unittest.TestCase):
                 f"False positive trigram fix on {w0_rn!r} {w1_rn!r} {w2_rn!r}",
             )
 
+        # Reports batch (Dec 9 early morning, captured #7/#8/#11):
+        # - Lookbehind: 'new repots' -> 'reports' ('repots' is OOV everywhere; the
+        #   competing insert-1 reading 'reposts' z=2.26 loses to 'reports' z=4.90
+        #   after 'new'). 'incoing' already fixes standalone to 'incoming' (omit).
+        # - Lookahead: 'muc better' -> 'much better' ('muc' is an attested token
+        #   z=2.23 so minor typo abstains, but it cannot precede 'better').
+        # - Trigram: 'v id lenght' -> 'video length' (space rollover after 'v',
+        #   missing 'eo', and the g/h swap in 'lenght'; exact lowercase triple only).
+        # Other prev/next words, Title/UPPER forms, and correct spellings stay untouched.
+        res_rep = self.det.suggest_context_typo(
+            string_to_keystrokes("new", "us"), string_to_keystrokes("repots", "us"), "us"
+        )
+        self.assertIsNotNone(res_rep)
+        self.assertEqual(res_rep[0].to_text, "reports")
+        self.assertEqual(res_rep[1], False)
+        res_inc = self.det.suggest_minor_typo(string_to_keystrokes("incoing", "us"), "us")
+        self.assertIsNotNone(res_inc)
+        self.assertEqual(res_inc.to_text, "incoming")
+        for w2_muc, exp_muc in [("better", "much better"), ("better.", "much better.")]:
+            res_muc = self.det.suggest_context_typo(
+                string_to_keystrokes("muc", "us"), string_to_keystrokes(w2_muc, "us"), "us"
+            )
+            self.assertIsNotNone(res_muc, f"Expected lookahead fix for 'muc {w2_muc}'")
+            self.assertEqual(res_muc[0].to_text, exp_muc)
+            self.assertEqual(res_muc[1], True)
+        res_vid = self.det.suggest_trigram_context_typo(
+            string_to_keystrokes("v", "us"),
+            string_to_keystrokes("id", "us"),
+            string_to_keystrokes("lenght", "us"),
+            "us",
+        )
+        self.assertIsNotNone(res_vid)
+        self.assertEqual(res_vid[0].to_text, "video length")
+        self.assertEqual(res_vid[1], 2)
+        for w1_n9, w2_n9 in [
+            ("the", "repots"), ("new", "reposts"), ("new", "reports"),
+            ("new", "Repots"), ("new", "REPOTS"),
+            ("muc", "best"), ("Muc", "better"), ("MUC", "better"), ("much", "better"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_n9, "us"), string_to_keystrokes(w2_n9, "us"), "us"
+                ),
+                f"False positive context fix on {w1_n9!r} {w2_n9!r}",
+            )
+        for w0_n9, w1_n9t, w2_n9t in [
+            ("v", "id", "length"), ("V", "id", "lenght"), ("v", "ID", "lenght"),
+            ("v", "id", "Lenght"), ("a", "id", "lenght"), ("v", "is", "lenght"),
+            ("v", "id", "lenght."), ("v", "id", "lengths"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0_n9, "us"),
+                    string_to_keystrokes(w1_n9t, "us"),
+                    string_to_keystrokes(w2_n9t, "us"),
+                    "us",
+                ),
+                f"False positive trigram fix on {w0_n9!r} {w1_n9t!r} {w2_n9t!r}",
+            )
+        for amb_n9 in ("repots", "muc", "lenght", "thim"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(amb_n9, "us"), "us"),
+                f"Standalone {amb_n9!r} must abstain in suggest_minor_typo (context decides)",
+            )
+
         # Report #1 (Dec 9): physical simultaneous same-finger adjacent-key mash
         # ('secrtion' with r+t mashed -> 'section', '(secrtion)' -> '(section)',
         # 'Secrtion' -> 'Section', 'internmet' -> 'internet', 'sedction' -> 'section')

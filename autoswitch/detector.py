@@ -387,6 +387,17 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "too",
         ),
     ),
+    # Lowercase 'repots' after 'new' is the 'r'-omission typo for 'reports'
+    # (e.g. "new repots incoming" -> "new reports incoming"): 'repots' is OOV
+    # (dict/wordfreq 0) and the minor-typo insert abstains because the other
+    # insert-1 reading 'reposts' (z=2.26) competes with 'reports' (z=4.90);
+    # 'new' selects 'reports'. Title/UPPER forms stay untouched via the guard below.
+    "repots": (
+        (
+            frozenset({"new"}),
+            "reports",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -401,6 +412,13 @@ _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
     # 'who' (z=6.34) and 'how' (z=6.24) are within 0.1 Zipf. Title/UPPER acronyms stay untouched.
     "hwo": (
         (frozenset({"much"}), "how"),
+    ),
+    # Lowercase 'muc' before 'better' can only be the 'h'-omission typo 'much'
+    # ("muc better." -> "much better."): 'muc' alone is an attested token
+    # (z=2.23) so the minor-typo tiers protect it, but it cannot precede 'better'
+    # as a noun/acronym. Title/UPPER 'Muc'/'MUC' stay untouched via the guard below.
+    "muc": (
+        (frozenset({"better"}), "much"),
     ),
     "thnk": (
         (frozenset({"you", "god", "goodness", "him", "her", "them", "everyone"}), "thank"),
@@ -7451,7 +7469,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -7500,7 +7518,7 @@ class LanguageDetector:
             and not w1.isupper()
             and not _is_camel_case(w1)
             # Never touch capitalized 'Amd'/'AMD', 'Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto'
-            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu", "oto", "hwo") or c1.islower())
+            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu", "oto", "hwo", "muc") or c1.islower())
             and (c1.islower() or (len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()))
             # Skip if w1 ends with sentence-ending punctuation (separate clauses)
             and not w1.endswith((".", "!", "?", ";", ":"))
@@ -7707,6 +7725,39 @@ class LanguageDetector:
                         to_zipf=tz_is,
                     ),
                     1,
+                )
+
+        # 6) 'v id lenght' -> 'video length' (replaces 'v id lenght'): the space typed
+        #    ~4ms after 'v' (rollover) splits 'video', the remaining 'eo' was never typed,
+        #    and 'lenght' is the adjacent g/h swap typo for 'length' (attested misspelling
+        #    token z=2.03, so the minor-typo tiers abstain). Only the exact lowercase
+        #    triple fires; correctly spelled 'v id length' and Title/UPPER variants stay
+        #    untouched because w2 must be the typo 'lenght' itself.
+        if (
+            w0 == "v"
+            and w1 == "id"
+            and w2 == "lenght"
+            and "v" not in self.ignore_words
+            and "id" not in self.ignore_words
+            and "lenght" not in self.ignore_words
+            and "video" not in self.ignore_words
+            and "length" not in self.ignore_words
+        ):
+            k_video = string_to_keystrokes("video", layout)
+            k_length = string_to_keystrokes("length", layout)
+            if k_video and k_length:
+                tz_vidlen = min(_single_token_zipf("video", "en"), _single_token_zipf("length", "en"))
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w0} {w1} {w2}",
+                        to_text="video length",
+                        keys=k_video + [KeyStroke(KEY_SPACE, False)] + k_length,
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:v_id_lenght, z:{tz_vidlen:.1f})",
+                        to_zipf=tz_vidlen,
+                    ),
+                    2,
                 )
 
         return None

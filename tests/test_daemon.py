@@ -2041,6 +2041,13 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("a comcics file", "a comcics file "),
             ("it was fromally signed", "it was fromally signed "),
             ("this i see", "this i see "),
+            ("new repots incoming", "new reports incoming "),
+            ("muc better.", "much better. "),
+            ("speech and v id lenght", "speech and video length "),
+            ("the repots incoming", "the repots incoming "),
+            ("muc best", "muc best "),
+            ("v id length", "v id length "),
+            ("how did we convert thim", "how did we convert thim "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")
