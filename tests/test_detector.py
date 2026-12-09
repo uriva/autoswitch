@@ -2456,6 +2456,81 @@ class TestDetector(unittest.TestCase):
                 f"False positive 10+ char adj-ins+swap edit2 fix on {safe_2ehi!r}",
             )
 
+        # Report #3 (Dec 9): Trigram 'a t <once|least|most>' -> 'at <once|least|most>'
+        # (premature Space rollover splitting 'at' into two single-letter tokens).
+        # Protects uppercase 'T', quoted/punctuated 't'/'a', capitalized/prefixed w2,
+        # and all 'a t <noun>' / 'a t <determiner>' phrases ('a t shirt', 'a t test',
+        # 'a t cell', 'a t rex', 'a t value', 'a t the', 'a t that').
+        # Also verify Report #2's ambiguous 3-edit 'imporinig' stays untouched.
+        for w0_at, w1_at, w2_at, exp_at in [
+            ("a", "t", "once", "at once"),
+            ("A", "t", "once", "At once"),
+            ("(a", "t", "once)", "(at once)"),
+            ("a", "t", "once.", "at once."),
+            ("a", "t", "once,", "at once,"),
+            ("a", "t", "least", "at least"),
+            ("A", "t", "least", "At least"),
+            ("a", "t", "most", "at most"),
+            ("a", "t", "most.", "at most."),
+        ]:
+            res_at = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(w0_at, "us"),
+                string_to_keystrokes(w1_at, "us"),
+                string_to_keystrokes(w2_at, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_at, f"Expected trigram fix for {w0_at!r} {w1_at!r} {w2_at!r}")
+            self.assertEqual(res_at[0].to_text, exp_at)
+            self.assertEqual(res_at[1], 2)
+        for w0_atn, w1_atn, w2_atn in [
+            ("a", "T", "once"),
+            ("A", "T", "once"),
+            ("a", "'t'", "once"),
+            ("a", "t,", "once"),
+            ("a", "t.", "once"),
+            ("a,", "t", "once"),
+            ("a.", "t", "once"),
+            ("'a'", "t", "once"),
+            ("a", "t", "Once"),
+            ("a", "t", "ONCE"),
+            ("a", "t", "(once)"),
+            ("a", "t", "shirt"),
+            ("a", "t", "test"),
+            ("a", "t", "cell"),
+            ("a", "t", "rex"),
+            ("a", "t", "bone"),
+            ("a", "t", "bar"),
+            ("a", "t", "value"),
+            ("a", "t", "score"),
+            ("a", "t", "bill"),
+            ("a", "t", "junction"),
+            ("a", "t", "the"),
+            ("a", "t", "that"),
+            ("a", "t", "this"),
+            ("a", "t", "all"),
+            ("an", "t", "once"),
+            ("at", "t", "once"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0_atn, "us"),
+                    string_to_keystrokes(w1_atn, "us"),
+                    string_to_keystrokes(w2_atn, "us"),
+                    "us",
+                ),
+                f"False positive a-t trigram fix on {w0_atn!r} {w1_atn!r} {w2_atn!r}",
+            )
+        self.assertIsNone(
+            self.det.suggest_space_shift_typo(
+                string_to_keystrokes("a", "us"), string_to_keystrokes("t", "us"), "us"
+            ),
+            "Standalone 'a t' must not merge without idiom complement",
+        )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("imporinig", "us"), "us"),
+            "Ambiguous 3-edit 'imporinig' (importing/imposing/improving) must abstain",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

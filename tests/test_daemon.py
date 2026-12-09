@@ -2048,6 +2048,13 @@ class TestDaemonPassthrough(unittest.TestCase):
             ("muc best", "muc best "),
             ("v id length", "v id length "),
             ("how did we convert thim", "how did we convert thim "),
+            ("have to buy them all a t once", "have to buy them all at once "),
+            ("we need a t least three", "we need at least three "),
+            ("it takes a t most five", "it takes at most five "),
+            ("wear a t shirt today", "wear a t shirt today "),
+            ("run a t test now", "run a t test now "),
+            ("typed a T once", "typed a T once "),
+            ("ok i hope things are imporinig", "ok i hope things are imporinig "),
         ]:
             d_r, dm_r = self._make_daemon("us")
             words = phrase.split(" ")

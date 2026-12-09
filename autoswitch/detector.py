@@ -7832,6 +7832,48 @@ class LanguageDetector:
                     2,
                 )
 
+        # 7) 'a t <once|least|most>' -> 'at <once|least|most>' (replaces 'a t <next>'):
+        #    a premature Space rollover between 'a' and 't' splits 'at' into two single-letter
+        #    tokens that the space-merge tiers intentionally protect ('a t shirt', 'a t test',
+        #    'a t cell', 'a t rex', 'a t value'). Before the fixed 'at'-idiom complements
+        #    ('once', 'least', 'most'), lowercase unpunctuated 'a t' can only be 'at';
+        #    uppercase 'T', quoted/punctuated 't', and capitalized 'Once'/'Least'/'Most'
+        #    stay untouched.
+        if (
+            c0 in ("a", "A")
+            and w1 == "t"
+            and c2.islower()
+            and w2.startswith(c2)
+            and l2 in ("once", "least", "most")
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and "a" not in self.ignore_words
+            and "t" not in self.ignore_words
+            and "at" not in self.ignore_words
+            and w0.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+        ):
+            idx0 = w0.find(c0)
+            lead0 = w0[:idx0]
+            trail0 = w0[idx0 + len(c0) :]
+            if not trail0:
+                fixed_at = lead0 + ("At" if c0[0].isupper() else "at")
+                k_at = string_to_keystrokes(fixed_at, layout)
+                if k_at:
+                    tz_at = _single_token_zipf("at", "en")
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=f"{w0} {w1} {w2}",
+                            to_text=f"{fixed_at} {w2}",
+                            keys=k_at + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                            kind="space",
+                            reason=f"typo:space(trigram:a_t_{l2}, z:{tz_at:.1f})",
+                            to_zipf=tz_at,
+                        ),
+                        2,
+                    )
+
         return None
 
     def suggest_leaked_omit_prefix_typo(
