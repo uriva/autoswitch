@@ -3079,6 +3079,78 @@ class TestDaemonPassthrough(unittest.TestCase):
         dm7.process_events(_tap_keystrokes(d7, string_to_keystrokes("eheader", "us"), trailing_space=True))
         self.assertEqual(d7.text, "the eheader ")
 
+    def test_report6_quotqa_mash_and_happaend_replay_and_safety(self) -> None:
+        """Report #6 replay: 'reduce his quotqa, email him explaining what happaend<Enter>'
+        with 2ms overlapping q+a pinky mash fixes both 'quotqa,' -> 'quota,' and
+        'happaend' -> 'happened', while deliberate non-overlapping 'quotqa,', TitleCase,
+        and real words stay untouched."""
+        def _build_quotqa_events(
+            q_a_gap_s: float,
+            overlap: bool,
+            capitalized: bool = False,
+            trailing_comma: bool = True,
+            trailing_space: bool = True,
+        ) -> List[RawKeyEvent]:
+            evs: List[RawKeyEvent] = []
+            ts = 100.0
+            prefix = "Quot" if capitalized else "quot"
+            for ks in string_to_keystrokes(prefix, "us"):
+                if ks.shift:
+                    evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=1, timestamp=ts - 0.005, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=0, timestamp=ts + 0.07, is_pointer=False, device_name="sim"))
+                if ks.shift:
+                    evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=ts + 0.075, is_pointer=False, device_name="sim"))
+                ts += 0.09
+            q_code = string_to_keystrokes("q", "us")[0].code
+            a_code = string_to_keystrokes("a", "us")[0].code
+            if overlap:
+                evs.append(RawKeyEvent(code=q_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=a_code, value=1, timestamp=ts + q_a_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=q_code, value=0, timestamp=ts + 0.068, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=a_code, value=0, timestamp=ts + 0.094, is_pointer=False, device_name="sim"))
+                ts += 0.112
+            else:
+                evs.append(RawKeyEvent(code=q_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=q_code, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+                ts += max(0.06, q_a_gap_s)
+                evs.append(RawKeyEvent(code=a_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=a_code, value=0, timestamp=ts + 0.06, is_pointer=False, device_name="sim"))
+                ts += 0.09
+            if trailing_comma:
+                c_code = string_to_keystrokes(",", "us")[0].code
+                evs.append(RawKeyEvent(code=c_code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=c_code, value=0, timestamp=ts + 0.06, is_pointer=False, device_name="sim"))
+                ts += 0.10
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+            return evs
+
+        # 1) Full sentence replay: 'reduce his quotqa, email him explaining what happaend\n'
+        d1, dm1 = self._make_daemon("us")
+        for w in ("reduce", "his"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm1.process_events(_build_quotqa_events(q_a_gap_s=0.002, overlap=True))
+        for w in ("email", "him", "expalining", "what"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("happaend", "us"), trailing_space=False))
+        dm1.process_events([
+            RawKeyEvent(code=KEY_ENTER, value=1, timestamp=105.0, is_pointer=False, device_name="sim"),
+            RawKeyEvent(code=KEY_ENTER, value=0, timestamp=105.05, is_pointer=False, device_name="sim"),
+        ])
+        self.assertEqual(d1.text, "reduce his quota, email him explaining what happened\n")
+
+        # 2) Safety: non-overlapping or slow (>30ms) q->a and TitleCase 'Quotqa,' stay untouched
+        for gap_s, ov, cap, exp in [
+            (0.080, False, False, "quotqa, "),
+            (0.050, True, False, "quotqa, "),
+            (0.002, True, True, "Quotqa, "),
+        ]:
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_build_quotqa_events(q_a_gap_s=gap_s, overlap=ov, capitalized=cap))
+            self.assertEqual(ds.text, exp)
+
     def test_linux_notifications_are_transient_and_replace_in_place(self) -> None:
         """Linux enable/disable notifications must pass transient=True and reuse replaces_id
         so GNOME Shell never accumulates stale notifications in the notification tray."""

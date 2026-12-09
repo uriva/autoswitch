@@ -2273,6 +2273,85 @@ class TestDetector(unittest.TestCase):
                 f"False positive minor typo fix on {safe_r9!r}",
             )
 
+        # Report #6 (Dec 9):
+        # 1) 6-char lowercase OOV severely un-English same-finger adjacent-key hardware mash
+        #    ('quotqa,' with q+a mashed -> 'quota,', 'quotqa' -> 'quota', 'staqll' -> 'stall',
+        #    'notgch' -> 'notch', 'qaueue' -> 'queue'). Abstains without hardware mash_pairs,
+        #    on Title-Case/UPPER/camelCase/code tokens, and on real/attested words ('kleijn', 'livecd').
+        for typed_m6, pairs_m6, exp_m6 in [
+            ("quotqa,", ((4, 5),), "quota,"),
+            ("quotqa", ((4, 5),), "quota"),
+            ("staqll", ((2, 3),), "stall"),
+            ("notgch", ((2, 3),), "notch"),
+            ("qaueue", ((0, 1),), "queue"),
+        ]:
+            res_m6 = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_m6, "us"), "us", mash_pairs=pairs_m6
+            )
+            self.assertIsNotNone(res_m6, f"Expected mash6 insert fix for {typed_m6!r} -> {exp_m6!r}")
+            self.assertEqual(res_m6.kind, "insert")
+            self.assertEqual(res_m6.to_text, exp_m6)
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("quotqa,", "us"), "us"),
+            "Without hardware mash_pairs, 'quotqa,' must abstain",
+        )
+        for safe_m6 in (
+            "Quotqa",
+            "Quotqa,",
+            "QUOTQA",
+            "quOtqa",
+            "quotqa_1",
+            "quota",
+            "quotas",
+            "kleijn",
+            "colijn",
+            "lucija",
+            "livecd",
+            "wavecd",
+            "strtok",
+            "strcpy",
+        ):
+            ks_sm6 = string_to_keystrokes(safe_m6, "us")
+            all_p6 = tuple((i, i + 1) for i in range(len(ks_sm6) - 1))
+            self.assertIsNone(
+                self.det.suggest_minor_typo(ks_sm6, "us", mash_pairs=all_p6),
+                f"False positive mash6 fix on {safe_m6!r}",
+            )
+
+        # 2) 8+ char lowercase OOV same-length 1-omit + 1-internal-echo-delete anchored on
+        #    matching 4-char prefix AND final char into high-frequency clean targets
+        #    ('happaend' -> 'happened', 'diffrtent' -> 'different', 'somehihng' -> 'something',
+        #    'actultly' -> 'actually'). Protects Title/UPPER/camelCase/code/real words.
+        for typed_do4, exp_do4 in [
+            ("happaend", "happened"),
+            ("happaend.", "happened."),
+            ("diffrtent", "different"),
+            ("somehihng", "something"),
+            ("actultly", "actually"),
+        ]:
+            res_do4 = self.det.suggest_minor_typo(string_to_keystrokes(typed_do4, "us"), "us")
+            self.assertIsNotNone(res_do4, f"Expected edit2 fix for {typed_do4!r} -> {exp_do4!r}")
+            self.assertEqual(res_do4.kind, "edit2")
+            self.assertEqual(res_do4.to_text, exp_do4)
+        for safe_do4 in (
+            "Happaend",
+            "HAPPAEND",
+            "hapPaend",
+            "happaend_1",
+            "happened",
+            "happend",
+            "happiest",
+            "appendix",
+            "different",
+            "something",
+            "actually",
+            "subcommand",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_do4, "us"), "us"),
+                f"False positive anchored edit2 fix on {safe_do4!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
