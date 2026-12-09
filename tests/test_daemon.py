@@ -4098,6 +4098,69 @@ class TestDaemonPassthrough(unittest.TestCase):
                 dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
             self.assertEqual(ds.text, " ".join(phrase) + " ", f"False positive replay on {phrase!r}")
 
+    def test_reports5_to_15_passthrough_replays_and_safety(self) -> None:
+        """End-to-end passthrough replays for Reports #5, #6, #7, #10, #13, #15 (Dec 9 16:36-16:55):
+        - #5: 'we are bootstrapepd so ' -> 'we are bootstrapped so '
+        - #6 & #7: 'it makes more sense ot test on our oiwn ' -> 'it makes more sense to test on our own '
+        - #10: idle pause after 'consider it quivalent' -> 'consider it equivalent' (safe on rare prefixes)
+        - #13: 'produce thel ink?' -> 'produce the link?'
+        - #15: 'maybe some coed or ideas ' -> 'maybe some code or ideas '."""
+        # #5: bootstrapepd -> bootstrapped
+        d5, dm5 = self._make_daemon("us")
+        for w in ("we", "are", "bootstrapepd", "so"):
+            dm5.process_events(_tap_keystrokes(d5, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d5.text, "we are bootstrapped so ")
+
+        # #6 & #7: sense ot test + oiwn
+        d67, dm67 = self._make_daemon("us")
+        for w in ("it", "makes", "more", "sense", "ot", "test", "on", "our", "oiwn"):
+            dm67.process_events(_tap_keystrokes(d67, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d67.text, "it makes more sense to test on our own ")
+
+        # #10: idle pause on 8+ char leading-char omission ('quivalent' -> 'equivalent')
+        d10, dm10 = self._make_daemon("us")
+        for w in ("or", "we", "can", "consider", "it"):
+            dm10.process_events(_tap_keystrokes(d10, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm10.process_events(_tap_keystrokes(d10, string_to_keystrokes("quivalent", "us"), trailing_space=False))
+        self.assertTrue(dm10._try_idle_correction(now=dm10._last_key_time + 0.45))
+        self.assertEqual(d10.text, "or we can consider it equivalent")
+
+        # Idle-omit safety: trailing omissions, shorter leading omits, and rare prefixes stay untouched
+        for safe_idle in ("committe", "differen", "ressure", "ettling", "superor", "zaland"):
+            dsi, dmsi = self._make_daemon("us")
+            dmsi.process_events(_tap_keystrokes(dsi, string_to_keystrokes(safe_idle, "us"), trailing_space=False))
+            self.assertFalse(
+                dmsi._try_idle_correction(now=dmsi._last_key_time + 0.45),
+                f"False positive idle omit on {safe_idle!r} -> {dsi.text!r}",
+            )
+
+        # #13: 'produce thel ink?' -> 'produce the link?'
+        d13, dm13 = self._make_daemon("us")
+        for w in ("produce", "thel"):
+            dm13.process_events(_tap_keystrokes(d13, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm13.process_events(_tap_keystrokes(d13, string_to_keystrokes("ink?", "us"), trailing_space=False))
+        self.assertEqual(d13.text, "produce the link?")
+
+        # #15: 'maybe some coed or ideas ' -> 'maybe some code or ideas '
+        d15, dm15 = self._make_daemon("us")
+        for w in ("maybe", "some", "coed", "or", "ideas"):
+            dm15.process_events(_tap_keystrokes(d15, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d15.text, "maybe some code or ideas ")
+
+        # Safety replays: ambiguous/real phrases stay untouched
+        for safe_phrase in [
+            ("need", "ot", "pay"),
+            ("sense", "OT", "test"),
+            ("some", "coed", "dorms"),
+            ("Coed", "or", "ideas"),
+            ("Thel", "ink"),
+            ("opwn", "file"),
+        ]:
+            ds, dms = self._make_daemon("us")
+            for w in safe_phrase:
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, " ".join(safe_phrase) + " ", f"False positive replay on {safe_phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

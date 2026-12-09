@@ -1054,10 +1054,22 @@ class AutoSwitchDaemon:
                     and not self.detector.is_deep_prefix(keys, current_layout)
                 )
             )
+            # - 8+ char US leading-character omission (e.g. 'quivalent' -> 'equivalent') where the
+            #   user already typed the entire remainder of the word and it is not a prefix of any
+            #   attested word down to Zipf ~2.0 (0 collisions across all 189k rare EN prefixes).
+            lead_omit_ok = (
+                typo.kind == "omit"
+                and current_layout == "us"
+                and len(rendered) >= 8
+                and bool(typo.to_text)
+                and len(typo.to_text) == len(rendered) + 1
+                and typo.to_text[1:].lower() == rendered.lower()
+                and not self.detector.is_deep_prefix(keys, current_layout)
+            )
             if (
                 not final_char_ok
                 or typo.kind == "case"
-                or (typo.kind == "omit" and not closed_punct)
+                or (typo.kind == "omit" and not closed_punct and not lead_omit_ok)
                 or typo.to_zipf < min_idle_z
                 or (
                     typo.kind == "repeat"

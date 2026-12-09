@@ -3480,6 +3480,182 @@ class TestDetector(unittest.TestCase):
                 f"False positive 4-char omit fix on {safe_o4!r}",
             )
 
+    def test_reports5_to_15_swap9_ins4_ot_thex_coed_and_safety(self) -> None:
+        """Reports #5, #6, #7, #13, #15 (Dec 9 16:36-16:55):
+        - #5: 9+ char lowercase OOV swap into attested lower-freq word ('bootstrapepd' -> 'bootstrapped')
+        - #6: trigram '<infinitive_trigger> ot <bare_verb>' -> '<trigger> to <verb>' ('sense ot test')
+        - #7: 4-char lowercase OOV internal adjacent-key insert with zero DL=1 rivals ('oiwn' -> 'own')
+        - #13: 'the<x> <word>' space shift into 'the <x><word>' ('thel ink' -> 'the link')
+        - #15: 'coed' -> 'code' in software/prose coordination ('coed or ideas') and code-domain bigrams."""
+        # #5: bootstrapepd -> bootstrapped
+        res_b = self.det.suggest_minor_typo(string_to_keystrokes("bootstrapepd", "us"), "us")
+        self.assertIsNotNone(res_b)
+        self.assertEqual(res_b.kind, "swap")
+        self.assertEqual(res_b.to_text, "bootstrapped")
+        for safe_b in ("Bootstrapepd", "BOOTSTRAPEPD", "bootstrapped", "tailscale", "autoswitch"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_b, "us"), "us"),
+                f"False positive long swap on {safe_b!r}",
+            )
+
+        # #6: trigram '<trigger> ot <bare_verb>' -> 'to <verb>'
+        for p0, p1, p2, exp_ot in [
+            ("sense", "ot", "test", "to test"),
+            ("able", "ot", "fix", "to fix"),
+            ("want", "ot", "build", "to build"),
+            ("going", "ot", "be", "to be"),
+            ("trying", "ot", "explain", "to explain"),
+        ]:
+            res_ot = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(p0, "us"),
+                string_to_keystrokes(p1, "us"),
+                string_to_keystrokes(p2, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_ot, f"Expected ot->to trigram fix on {(p0, p1, p2)!r}")
+            self.assertEqual(res_ot[0].to_text, exp_ot)
+            self.assertEqual(res_ot[1], 1)
+        for p0, p1, p2 in [
+            ("in", "ot", "test"),
+            ("sense,", "ot", "test"),
+            ("sense", "OT", "test"),
+            ("sense", "Ot", "test"),
+            ("sense", "ot", "Test"),
+            ("need", "ot", "pay"),
+            ("have", "ot", "work"),
+            ("want", "ot", "hours"),
+            ("sense", "ot", "humor"),
+            ("sense", "ot", "focus"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(p0, "us"),
+                    string_to_keystrokes(p1, "us"),
+                    string_to_keystrokes(p2, "us"),
+                    "us",
+                ),
+                f"False positive ot->to trigram on {(p0, p1, p2)!r}",
+            )
+
+        # #7: 4-char OOV internal adjacent-key insert ('oiwn' -> 'own')
+        for typed_i4, exp_i4 in [
+            ("oiwn", "own"),
+            ("okld", "old"),
+            ("ujse", "use"),
+            ("pjut", "put"),
+            ("wbhy", "why"),
+            ("gfot", "got"),
+        ]:
+            res_i4 = self.det.suggest_minor_typo(string_to_keystrokes(typed_i4, "us"), "us")
+            self.assertIsNotNone(res_i4, f"Expected 4-char adj insert fix for {typed_i4!r}")
+            self.assertEqual(res_i4.kind, "insert")
+            self.assertEqual(res_i4.to_text, exp_i4)
+        for safe_i4 in (
+            "Oiwn", "OIWN", "own",
+            "opwn", "majn", "sxay", "leyt", "lokt", "dikd",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_i4, "us"), "us"),
+                f"False positive 4-char adj insert on {safe_i4!r}",
+            )
+
+        # #13: 'the<x> <word>' -> 'the <x><word>' ('thel ink' -> 'the link')
+        for a_tx, b_tx, exp_tx in [
+            ("thel", "ink", "the link"),
+            ("thel", "ink?", "the link?"),
+            ("thep", "art", "the part"),
+            ("theb", "est", "the best"),
+            ("thec", "ore", "the core"),
+            ("thec", "heck", "the check"),
+        ]:
+            res_tx = self.det.suggest_space_shift_typo(
+                string_to_keystrokes(a_tx, "us"),
+                string_to_keystrokes(b_tx, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_tx, f"Expected the<x> space-shift fix for {a_tx!r} {b_tx!r}")
+            self.assertEqual(res_tx.to_text, exp_tx)
+        for a_sf, b_sf in [
+            ("Thel", "ink"),
+            ("them", "ink"),
+            ("then", "ink"),
+            ("theo", "ink"),
+            ("thew", "ink"),
+            ("thea", "ink"),
+            ("thel", "in"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_space_shift_typo(
+                    string_to_keystrokes(a_sf, "us"),
+                    string_to_keystrokes(b_sf, "us"),
+                    "us",
+                ),
+                f"False positive the<x> space-shift on {a_sf!r} {b_sf!r}",
+            )
+
+        # #15: 'coed' -> 'code' in software/prose coordination & code-domain bigrams
+        for p0, p1, p2, exp_c in [
+            ("coed", "or", "ideas", "code or ideas"),
+            ("coed", "and", "tests", "code and tests"),
+            ("coed", "or", "docs", "code or docs"),
+        ]:
+            res_c3 = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(p0, "us"),
+                string_to_keystrokes(p1, "us"),
+                string_to_keystrokes(p2, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_c3, f"Expected coed->code trigram on {(p0, p1, p2)!r}")
+            self.assertEqual(res_c3[0].to_text, exp_c)
+            self.assertEqual(res_c3[1], 2)
+        for p0, p1, p2 in [
+            ("Coed", "or", "ideas"),
+            ("COED", "or", "ideas"),
+            ("coed", "or", "dorms"),
+            ("coed", "and", "schools"),
+            ("coed", "or", "Ideas"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(p0, "us"),
+                    string_to_keystrokes(p1, "us"),
+                    string_to_keystrokes(p2, "us"),
+                    "us",
+                ),
+                f"False positive coed trigram on {(p0, p1, p2)!r}",
+            )
+        for a_c, b_c, exp_c2, exp_prev in [
+            ("source", "coed", "code", False),
+            ("error", "coed", "code", False),
+            ("coed", "review", "code review", True),
+            ("coed", "snippet", "code snippet", True),
+        ]:
+            res_c2 = self.det.suggest_context_typo(
+                string_to_keystrokes(a_c, "us"),
+                string_to_keystrokes(b_c, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res_c2, f"Expected coed bigram on {a_c!r} {b_c!r}")
+            self.assertEqual(res_c2[0].to_text, exp_c2)
+            self.assertEqual(res_c2[1], exp_prev)
+        for a_cs, b_cs in [
+            ("some", "coed"),
+            ("coed", "dorm"),
+            ("coed", "school"),
+            ("coed", "team"),
+            ("coed", "sports"),
+            ("source", "Coed"),
+            ("Coed", "review"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(a_cs, "us"),
+                    string_to_keystrokes(b_cs, "us"),
+                    "us",
+                ),
+                f"False positive coed bigram on {a_cs!r} {b_cs!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

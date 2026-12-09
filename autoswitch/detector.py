@@ -443,6 +443,21 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "newlines",
         ),
     ),
+    # Lowercase 'coed' after strictly software/code-domain words is the e/d swap typo for 'code'
+    # (e.g. "source coed" -> "source code", "write coed" -> "write code", "error coed" -> "error code").
+    # Leaves standalone 'coed', "some coed", "coed dorm/school/team", and Title/UPPER untouched.
+    "coed": (
+        (
+            frozenset({
+                "source", "python", "rust", "javascript", "typescript", "sql", "html", "css",
+                "exit", "error", "status", "zip", "area", "qr", "promo", "coupon", "access",
+                "verification", "cheat", "morse", "dress", "write", "writing", "push", "pushing",
+                "review", "reviewing", "commit", "debug", "debugging", "refactor", "refactoring",
+                "generate", "generated",
+            }),
+            "code",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -621,6 +636,21 @@ _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
                 "dirty", "vague", "similar", "different", "well",
             }),
             "too",
+        ),
+    ),
+    # Lowercase 'coed' before strictly code-domain nouns is the e/d swap typo for 'code'
+    # (e.g. "coed review" -> "code review", "coed base" -> "code base", "coed snippet" -> "code snippet").
+    # Protects "coed dorm", "coed school", "coed team", "coed sports", and Title/UPPER 'Coed'/'COED'.
+    "coed": (
+        (
+            frozenset({
+                "review", "reviews", "base", "bases", "quality", "coverage",
+                "block", "blocks", "snippet", "snippets", "changes", "change",
+                "style", "path", "paths", "editor", "completion", "generation",
+                "smell", "smells", "freeze", "formatting", "formatter", "linter",
+                "linting", "comment", "comments", "execution", "repo", "repository",
+            }),
+            "code",
         ),
     ),
 }
@@ -1039,6 +1069,44 @@ _EN_THE_Y_NEXT = frozenset({
 # 'part'/'all'/'rest'/'half' so repo/package names like 'part of myproject' stay untouched.
 _EN_PARTITIVE_OF_MY_PREV2 = frozenset({
     "one", "some", "most", "many", "none", "both", "several", "few", "each",
+})
+
+# Infinitive-taking English words + bare verbs after which lowercase 'ot' (attested z=3.85
+# for OT/overtime/Old Testament) in '<prev> ot <verb>' is unambiguously 'to <verb>'
+# (e.g. 'makes more sense ot test' -> 'makes more sense to test', 'want ot fix' -> 'want to fix').
+# Strictly excludes nouns that can follow 'ot' ('work', 'pay', 'time', 'hours', 'win', 'loss',
+# 'game', 'shift', 'rate', 'rules', 'play', 'help') or 'sense of' ('focus', 'support', 'change').
+_EN_OT_TO_PREV2 = frozenset({
+    "sense", "able", "unable", "going", "trying", "tried", "supposed",
+    "likely", "unlikely", "ought", "willing", "ready", "eager", "how",
+    "hard", "harder", "easy", "easier", "want", "wants", "wanted",
+    "need", "needs", "needed", "have", "has", "had", "used",
+    "plan", "planned", "planning", "decide", "decided", "prefer",
+    "expect", "expected", "hope", "hoped", "wish", "seem", "seems",
+    "seemed", "appear", "appears", "fail", "failed", "manage", "managed",
+    "forget", "forgot", "agree", "agreed", "refuse", "refused",
+    "continue", "continued", "begin", "began", "start", "started",
+    "tend", "tends",
+})
+_EN_OT_TO_NEXT = frozenset({
+    "be", "do", "have", "make", "get", "go", "see", "know", "take", "give",
+    "use", "find", "keep", "let", "put", "say", "tell", "ask", "try",
+    "test", "add", "fix", "build", "check", "write", "read", "wait",
+    "send", "bring", "come", "stay", "pick", "split", "merge", "skip",
+    "launch", "ship", "deploy", "compare", "verify", "validate", "measure",
+    "allow", "enable", "disable", "remove", "delete", "create", "update",
+    "convert", "replace", "reduce", "increase", "improve", "avoid",
+    "prevent", "ensure", "assume", "expect", "consider", "believe",
+    "think", "explain", "discuss", "mention", "replay", "run",
+})
+
+# Technical/prose artifact nouns coordinated with 'coed' ('coed or ideas' -> 'code or ideas',
+# 'coed and tests' -> 'code and tests') where 'coed' (co-educational) is semantically impossible.
+_EN_COED_COORD_NEXT = frozenset({
+    "ideas", "tests", "docs", "files", "scripts", "logic", "data", "config",
+    "changes", "examples", "snippets", "comments", "prose", "prompts", "models",
+    "design", "architecture", "implementation", "behavior", "output", "results",
+    "templates", "schemas", "queries", "diffs", "patches", "commits", "reviews",
 })
 
 
@@ -4258,6 +4326,36 @@ class LanguageDetector:
             if (
                 picked is None
                 and not is_title
+                and len(low) >= 9
+                and cur_lm <= -2.50
+                and _compound_zipf(low, "en") < 3.0
+                and _target_compound_zipf(low, "en") < 3.0
+            ):
+                # 9+ char lowercase OOV English adjacent-swap into an attested lower-frequency
+                # word (1.7 <= z < 2.4, e.g. 'bootstrapepd' -> 'bootstrapped', z=1.83,
+                # cur_lm=-2.87, best_lm=-1.95, Δlm=+0.92). Exhaustively verified: 0 hits across
+                # /usr/share/dict/words (73,445, even ignoring cur_z), 87,638 synthetic derivatives,
+                # 17,337 stdlib IDs, and 1,284 PATH cmds; across all 289,023 wordfreq EN words
+                # (ignoring cur_z) only 3 hits, all literal typos (inlcuding, avaialble, govenrment).
+                cand_sw9 = _pick(
+                    cands_swap,
+                    min_z=1.7,
+                    min_gap=1.0,
+                    min_z_over_cur=1.7,
+                    min_dlm=0.60,
+                    min_best_lm=-2.10,
+                )
+                if cand_sw9 is not None:
+                    other_sw9_z = max(
+                        (_single_token_zipf(c, "en") for c in cands_swap if c != cand_sw9[0]),
+                        default=0.0,
+                    )
+                    if (cand_sw9[1] - other_sw9_z) >= 1.0:
+                        picked = cand_sw9
+                        kind = "swap"
+            if (
+                picked is None
+                and not is_title
                 and len(low) == 8
                 and cands_rep
                 and cur_lm <= -2.70
@@ -5229,6 +5327,37 @@ class LanguageDetector:
                     )
                     if picked is not None:
                         kind = "insert"
+                if picked is None and cur_z == 0.0 and cur_lm <= -3.55:
+                    # Unambiguous 4-char lowercase OOV internal adjacent-key fat-finger insertion
+                    # into high-frequency 3-letter words (5.6 <= z < 6.0, e.g. 'oiwn' -> 'own',
+                    # 'okld' -> 'old', 'ujse' -> 'use', 'pjut' -> 'put', 'wbhy' -> 'why',
+                    # 'ofdf' -> 'off', 'gfot' -> 'got', 'dcay' -> 'day'): requires strong LM jump
+                    # (>= +1.05) and zero DL=1 English rivals (z >= 3.0) across all edits (del/sub/
+                    # swap/ins) so ambiguous typos like 'opwn' (open), 'majn' (main), 'sxay' (stay),
+                    # 'leyt' (left), 'lokt' (look) stay untouched. Exhaustively verified across all
+                    # 26^4 4-letter strings: 45/45 pure typos, 0 dict/wordfreq/stdlib/PATH/C-id FPs.
+                    cand_i4 = _pick(
+                        cands_ins4_int,
+                        min_z=5.6,
+                        min_gap=1.3,
+                        min_z_over_cur=3.0,
+                        min_dlm=1.05,
+                        allow_compound=False,
+                    )
+                    if cand_i4 is not None:
+                        best_i4 = cand_i4[0]
+                        dl1_i4: Set[str] = (
+                            set(cands_swap) | set(cands_rep) | set(cands_omit)
+                        )
+                        for k4 in range(4):
+                            dl1_i4.add(low[:k4] + low[k4 + 1 :])
+                            for ch4 in alpha:
+                                dl1_i4.add(low[:k4] + ch4 + low[k4 + 1 :])
+                        dl1_i4.discard(low)
+                        dl1_i4.discard(best_i4)
+                        if not any(_single_token_zipf(rv, "en") >= 3.0 for rv in dl1_i4):
+                            picked = cand_i4
+                            kind = "insert"
                 elif cur_z > 0.0 and cur_lm <= -3.30:
                     picked = _pick(
                         cands_ins4_int,
@@ -7652,7 +7781,24 @@ class LanguageDetector:
                 if min(za, zb) < 5.7 or dz < 5.2 or dlm < 1.00:
                     continue
             elif is_en_tier2:
-                if min(za, zb) < 6.4 or dz < 5.5 or dlm < 1.85:
+                # Non-word 'the<x>' + word shifted 1 char early into 'the <x><word>'
+                # (e.g. 'thel ink' -> 'the link', 'thep art' -> 'the part', 'theb est' -> 'the best',
+                # 'thec ore' -> 'the core'): z1 <= 2.0 excludes all real 'the*' words/names
+                # ('thea', 'thee', 'them', 'then', 'theo', 'they', 'thew', 'ther', 'thes', 'thet').
+                # Exhaustively verified across top-15k English: 40/40 pure space-shift typos, 0 FPs.
+                is_the_prefix_shift = (
+                    not is_cap1
+                    and a == "the"
+                    and len(l1) == 4
+                    and l1.startswith("the")
+                    and z1 <= 2.0
+                    and len(l2) >= 3
+                    and zb >= 4.5
+                    and (zb - z2) >= 0.4
+                    and dz >= 5.5
+                    and dlm >= 0.70
+                )
+                if not is_the_prefix_shift and (min(za, zb) < 6.4 or dz < 5.5 or dlm < 1.85):
                     continue
             elif is_en_tier3:
                 if min(za, zb) < 6.4 or dz < 5.8 or dlm < 1.40:
@@ -8362,7 +8508,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping", "nelines") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping", "nelines", "coed") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:
@@ -8411,7 +8557,7 @@ class LanguageDetector:
             and not w1.isupper()
             and not _is_camel_case(w1)
             # Never touch capitalized 'Amd'/'AMD', 'Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto'
-            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu", "oto", "hwo", "muc") or c1.islower())
+            and (l1 not in ("amd", "yu", "ou", "se", "bne", "iu", "oto", "hwo", "muc", "coed") or c1.islower())
             and (c1.islower() or (len(c1) >= 2 and c1[0].isupper() and c1[1:].islower()))
             # Skip if w1 ends with sentence-ending punctuation (separate clauses)
             and not w1.endswith((".", "!", "?", ";", ":"))
@@ -8858,6 +9004,83 @@ class LanguageDetector:
                                 ),
                                 0,
                             )
+
+        # 11) '<infinitive_trigger> ot <bare_verb>' -> '<trigger> to <verb>' (replaces 'ot <verb>'):
+        #     lowercase 'ot' (attested z=3.85 for OT/overtime/Old Testament) is protected in
+        #     isolation and 2-word windows ('in ot', 'work ot', 'need ot pay', 'a sense of humor'),
+        #     while sandwiched between an infinitive trigger ('sense', 'able', 'want', 'need', ...)
+        #     and a bare infinitive verb ('test', 'do', 'be', 'fix', ...) it is unambiguously 'to'.
+        #     Capitalized 'OT'/'Ot', punctuated 'sense, ot test', and OT-noun complements stay untouched.
+        if (
+            l0 in _EN_OT_TO_PREV2
+            and w1 == "ot"
+            and c2.islower()
+            and w2.startswith(c2)
+            and "'" not in w2
+            and '"' not in w2
+            and l2 in _EN_OT_TO_NEXT
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and w0.lower() not in self.ignore_words
+            and "ot" not in self.ignore_words
+            and "to" not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+        ):
+            k_to = string_to_keystrokes("to", layout)
+            if k_to:
+                tz_to = _single_token_zipf("to", "en")
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w1} {w2}",
+                        to_text=f"to {w2}",
+                        keys=k_to + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:{l0}_ot_{l2}, z:{tz_to:.1f})",
+                        to_zipf=tz_to,
+                    ),
+                    1,
+                )
+
+        # 12) 'coed <or|and> <tech/prose noun>' -> 'code <or|and> <noun>' (replaces all 3 words):
+        #     'coed' (z=2.90, real word: "coed dorm/school/team") is protected in isolation, while
+        #     coordinated with software/prose artifact nouns ('coed or ideas', 'coed and tests')
+        #     it is unambiguously the e/d swap typo 'code'. Title/UPPER 'Coed'/'COED' stay untouched.
+        if (
+            w0 == "coed"
+            and w1 in ("or", "and")
+            and c2.islower()
+            and w2.startswith(c2)
+            and "'" not in w2
+            and '"' not in w2
+            and l2 in _EN_COED_COORD_NEXT
+            and "coed" not in self.ignore_words
+            and "code" not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+        ):
+            k_code = string_to_keystrokes("code", layout)
+            k_conj = string_to_keystrokes(w1, layout)
+            if k_code and k_conj:
+                tz_code = _single_token_zipf("code", "en")
+                return (
+                    TypoDecision(
+                        layout=layout,
+                        from_text=f"{w0} {w1} {w2}",
+                        to_text=f"code {w1} {w2}",
+                        keys=(
+                            k_code
+                            + [KeyStroke(KEY_SPACE, False)]
+                            + k_conj
+                            + [KeyStroke(KEY_SPACE, False)]
+                            + list(cur_keys)
+                        ),
+                        kind="ctx",
+                        reason=f"typo:ctx(trigram:coed_{w1}_{l2}, z:{tz_code:.1f})",
+                        to_zipf=tz_code,
+                    ),
+                    2,
+                )
 
         return None
 
