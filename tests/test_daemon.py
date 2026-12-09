@@ -4699,6 +4699,93 @@ class TestDaemonPassthrough(unittest.TestCase):
         dme.process_events([de.physical_event(KEY_ENTER, 1), de.physical_event(KEY_ENTER, 0)])
         self.assertEqual(de.text, "קוראים לסיעה לש\n")
 
+    def test_report1_pxiel_cross_hand_rollover_and_safety(self) -> None:
+        """Report #1 (Dec 9): 'run on the pxiel ' with 10ms overlapping cross-hand x+i rollover
+        (and a 771ms pause after 'pxi' before typing 'el') must keep 'pxi' untouched on idle
+        and fix 'pxiel' -> 'pixel' on Space (and on idle pause after 'pxiel'). Without <=30ms
+        overlap, with slow (>30ms) overlap, or on TitleCase 'Pxiel', must strictly abstain."""
+        def _build_pxiel_events(
+            xi_gap_s: float = 0.010,
+            overlap: bool = True,
+            capitalized: bool = False,
+            trailing_space: bool = True,
+        ) -> List[RawKeyEvent]:
+            p_c = string_to_keystrokes("p", "us")[0].code
+            x_c = string_to_keystrokes("x", "us")[0].code
+            i_c = string_to_keystrokes("i", "us")[0].code
+            e_c = string_to_keystrokes("e", "us")[0].code
+            l_c = string_to_keystrokes("l", "us")[0].code
+
+            def _ev(code: int, val: int, t: float) -> RawKeyEvent:
+                return RawKeyEvent(
+                    code=code, value=val, timestamp=t, is_pointer=False, device_name="sim"
+                )
+
+            evs: List[RawKeyEvent] = []
+            ts = 500.0
+            if capitalized:
+                evs.append(_ev(KEY_LEFTSHIFT, 1, ts - 0.005))
+            evs.append(_ev(p_c, 1, ts))
+            if capitalized:
+                evs.append(_ev(KEY_LEFTSHIFT, 0, ts + 0.050))
+            if overlap:
+                evs.append(_ev(x_c, 1, ts + 0.124))
+                evs.append(_ev(i_c, 1, ts + 0.124 + xi_gap_s))
+                evs.append(_ev(p_c, 0, ts + 0.162))
+                evs.append(_ev(i_c, 0, ts + 0.272))
+                evs.append(_ev(x_c, 0, ts + 0.335))
+            else:
+                evs.append(_ev(p_c, 0, ts + 0.060))
+                evs.append(_ev(x_c, 1, ts + 0.124))
+                evs.append(_ev(x_c, 0, ts + 0.180))
+                evs.append(_ev(i_c, 1, ts + 0.240))
+                evs.append(_ev(i_c, 0, ts + 0.300))
+            evs.append(_ev(e_c, 1, ts + 0.905))
+            evs.append(_ev(l_c, 1, ts + 1.027))
+            evs.append(_ev(e_c, 0, ts + 1.064))
+            evs.append(_ev(l_c, 0, ts + 1.207))
+            if trailing_space:
+                evs.append(_ev(KEY_SPACE, 1, ts + 1.361))
+                evs.append(_ev(KEY_SPACE, 0, ts + 1.494))
+            return evs
+
+        # 1) Exact Report #1 sequence: 'run on the pxiel ' -> 'run on the pixel '
+        # Also verify the 771ms mid-word pause after 'pxi' does not falsely rewrite 'pxi'.
+        d1, dm1 = self._make_daemon("us")
+        for w in ("run", "on", "the"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        evs1 = _build_pxiel_events(xi_gap_s=0.010, overlap=True, trailing_space=True)
+        # Process up through 'x' release (first 6 events: p1, x1, i1, p0, i0, x0), check idle on 'pxi'
+        for ev in evs1[:6]:
+            dm1.process_events([ev])
+        self.assertFalse(dm1._try_idle_correction(now=dm1._last_key_time + 0.500))
+        self.assertEqual(d1.text, "run on the pxi")
+        # Finish typing 'el '
+        for ev in evs1[6:]:
+            dm1.process_events([ev])
+        self.assertEqual(d1.text, "run on the pixel ")
+
+        # 2) On idle pause without Space, 'pxiel' (z=3.72 < min_idle_z 3.8) stays untouched
+        # until Space completes the word.
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_build_pxiel_events(xi_gap_s=0.010, overlap=True, trailing_space=False))
+        self.assertFalse(dm2._try_idle_correction(now=dm2._last_key_time + 0.500))
+        self.assertEqual(d2.text, "pxiel")
+
+        # 3) Safety: no overlap, slow (>30ms) overlap, or TitleCase 'Pxiel' stay untouched
+        for kwargs_p, exp_p in [
+            ({"overlap": False}, "pxiel"),
+            ({"xi_gap_s": 0.045, "overlap": True}, "pxiel"),
+            ({"xi_gap_s": 0.010, "overlap": True, "capitalized": True}, "Pxiel"),
+        ]:
+            dp, dmp = self._make_daemon("us")
+            dmp.process_events(_build_pxiel_events(**kwargs_p, trailing_space=False))
+            self.assertFalse(dmp._try_idle_correction(now=dmp._last_key_time + 0.500))
+            self.assertEqual(dp.text, exp_p, f"False positive idle fix on {kwargs_p}")
+            dp2, dmp2 = self._make_daemon("us")
+            dmp2.process_events(_build_pxiel_events(**kwargs_p, trailing_space=True))
+            self.assertEqual(dp2.text, f"{exp_p} ", f"False positive space fix on {kwargs_p}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

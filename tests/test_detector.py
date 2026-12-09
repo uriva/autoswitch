@@ -4622,6 +4622,59 @@ class TestDetector(unittest.TestCase):
         finally:
             self.det.ignore_words = orig_ignore
 
+    def test_report1_pxiel_5char_severe_cross_hand_mash_swap_and_safety(self) -> None:
+        """Report #1 (Dec 9): severely un-English (cur_lm <= -3.50) 5-char lowercase OOV
+        hardware-proven cross-hand rollover swap into medium-frequency targets (z >= 3.6,
+        Δlm >= +0.70, best_lm >= -2.90, zero DL=1 rivals; e.g. 'pxiel' with 10ms x+i overlap
+        -> 'pixel'). Must abstain without matching mash_pairs, on same-hand pairs, on
+        Title/UPPER/camelCase/code tokens, on DL=1 rival cases, and on real words/names."""
+        for typed_5, pairs_5, exp_5 in [
+            ("pxiel", ((1, 2),), "pixel"),
+            ("pxiel,", ((1, 2),), "pixel,"),
+            ("(pxiel)", ((2, 3),), "(pixel)"),
+            ("cirsp", ((1, 2),), "crisp"),
+            ("ivrus", ((0, 1),), "virus"),
+            ("ruelr", ((2, 3),), "ruler"),
+            ("cbuic", ((1, 2),), "cubic"),
+        ]:
+            res_5 = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_5, "us"), "us", mash_pairs=pairs_5
+            )
+            self.assertIsNotNone(res_5, f"Expected 5-char severe cross-hand mash swap for {typed_5!r}")
+            self.assertEqual(res_5.kind, "swap")
+            self.assertEqual(res_5.to_text, exp_5)
+
+        for typed_5n, pairs_5n in [
+            ("pxiel", None),
+            ("pxiel", ((0, 1),)),
+            ("pxiel", ((2, 3),)),
+            ("pxiel", ((3, 4),)),
+            ("cirsp", None),
+            ("ivrus", None),
+            ("Pxiel", ((1, 2),)),
+            ("PXIEL", ((1, 2),)),
+            ("pxIel", ((1, 2),)),
+            ("pxiel_1", ((1, 2),)),
+            ("pxiel2", ((1, 2),)),
+            ("pxi", ((1, 2),)),
+            # Same-hand pairs must abstain even with matching mash_pairs
+            ("feilx", ((2, 3),)),
+            ("setpu", ((3, 4),)),
+            # DL=1 English rival within 1.0 Zipf must abstain
+            ("dxion", ((1, 2),)),
+            ("eprez", ((0, 1),)),
+            # Real words & transliterated names stay untouched
+            ("pixel", ((1, 2),)),
+            ("ginat", ((2, 3),)),
+            ("valev", ((3, 4),)),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(typed_5n, "us"), "us", mash_pairs=pairs_5n
+                ),
+                f"False positive 5-char severe mash swap on {typed_5n!r} (mash={pairs_5n})",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
