@@ -896,6 +896,33 @@ class AutoSwitchDaemon:
                     and decision.to_zipf >= 4.8
                 ):
                     decision = None
+            if (
+                decision is not None
+                and not is_prefix
+                and current_layout == "us"
+                and context_words >= 1
+                and decision.to_layout != current_layout
+                and self.config.minor_typo_correction
+            ):
+                idle_pref_typo = self.detector.suggest_minor_typo(
+                    keys,
+                    current_layout,
+                    open_single_quote=self._open_single_quote,
+                    mash_pairs=mash_pairs,
+                )
+                if (
+                    idle_pref_typo is not None
+                    and idle_pref_typo.kind == "insert"
+                    and idle_pref_typo.to_text
+                    and idle_pref_typo.to_text[-1].lower() == rendered[-1].lower()
+                    and decision.to_zipf < 4.8
+                    and idle_pref_typo.to_zipf >= 6.0
+                    and (idle_pref_typo.to_zipf - decision.to_zipf) >= 2.0
+                    and not self._is_typo_blocked_by_user(
+                        current_layout, idle_pref_typo.from_text, now_ts
+                    )
+                ):
+                    decision = None
             if decision is not None:
                 prefix_words = self._collect_back_correct_prefixes(
                     prior_chain, decision.from_layout, decision.to_layout, now_ts
@@ -1934,8 +1961,12 @@ class AutoSwitchDaemon:
                     break
 
         # If a high-confidence current-layout swap/repeat typo (e.g. 'abck' -> 'back',
-        # 'thsi' -> 'this', 'yuo' -> 'you') competes with a rare/obscure other-layout word
-        # (e.g. 'שנבל', 'אידן'), prefer the in-layout typo fix over an accidental switch.
+        # 'thsi' -> 'this', 'yuo' -> 'you') — or, mid-sentence in English, an ultra-high-
+        # frequency adjacent-key insertion typo (e.g. 'trhe' -> 'the', z=7.73 vs 'אריק' z=4.68) —
+        # competes with a rare/moderate other-layout word, prefer the in-layout typo fix over
+        # an accidental switch. Restricting the 'insert' branch to current_layout == 'us' with
+        # context_words >= 1 protects sentence-start Hebrew words ('trhe' -> 'אריק', 'anj' -> 'שמח')
+        # and all IL->US switches whose Hebrew rendering has an internal sofit ('top', 'vol', 'jira').
         preferred_typo = None
         if (
             decision is not None
@@ -1943,16 +1974,28 @@ class AutoSwitchDaemon:
             and self.config.minor_typo_correction
             and decision.to_layout != current_layout
         ):
-            cand_typo = self.detector.suggest_minor_typo(keys, current_layout)
+            cand_typo = self.detector.suggest_minor_typo(
+                keys, current_layout, mash_pairs=mash_pairs
+            )
             if (
                 cand_typo is not None
-                and cand_typo.kind in ("swap", "repeat")
                 and not self._is_typo_blocked_by_user(current_layout, cand_typo.from_text, now)
             ):
                 sw_z = decision.to_zipf
                 tp_z = cand_typo.to_zipf
-                if (sw_z < 4.0 and (tp_z - sw_z) >= 1.8) or (
-                    context_words >= 1 and sw_z < 4.8 and (tp_z - sw_z) >= 1.5
+                if cand_typo.kind in ("swap", "repeat") and (
+                    (sw_z < 4.0 and (tp_z - sw_z) >= 1.8)
+                    or (context_words >= 1 and sw_z < 4.8 and (tp_z - sw_z) >= 1.5)
+                ):
+                    preferred_typo = cand_typo
+                    decision = None
+                elif (
+                    cand_typo.kind == "insert"
+                    and current_layout == "us"
+                    and context_words >= 1
+                    and sw_z < 4.8
+                    and tp_z >= 6.0
+                    and (tp_z - sw_z) >= 2.0
                 ):
                     preferred_typo = cand_typo
                     decision = None

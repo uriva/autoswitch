@@ -432,6 +432,17 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "shopping",
         ),
     ),
+    # Lowercase 'nelines' after count/line qualifiers is the 'w'-omission typo for
+    # 'newlines' ("two nelines not distinct enough" -> "two newlines not distinct enough"):
+    # 'nelines' is OOV everywhere (0 in wordfreq EN/HE, /usr/share/dict/words, stdlib, PATH),
+    # while 'newlines' has low raw wordfreq (z=1.44, compound 'new'+'lines' 4.65) so general
+    # omission abstains. Title/UPPER ('Nelines'/'NELINES') and other prev words stay untouched.
+    "nelines": (
+        (
+            frozenset({"two", "three", "multiple", "extra", "blank", "empty"}),
+            "newlines",
+        ),
+    ),
 }
 
 _EN_CTX_BEFORE_NEXT: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
@@ -5324,6 +5335,40 @@ class LanguageDetector:
                         if dlm2_m >= 1.40:
                             picked = (base2_m, bz2_m, dlm2_m)
                             kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) == 3
+            and cur_z <= 1.8
+            and mash_pairs
+            and len(word) == len(keys)
+            and low[0] != low[1]
+            and low[0] in _US_ADJ_KEYS.get(low[1], ())
+        ):
+            # Hardware-proven <=30ms overlapping leading adjacent-key mash on 3-char lowercase
+            # English words into top-frequency 2-char words (e.g. 'uin' -> 'in' with 6ms u+i
+            # overlap, 'yto' -> 'to'). Exhaustively verified across all 17,576 3-letter strings,
+            # /usr/share/dict/words (74,585), wordfreq EN/HE, stdlib & PATH: hits ONLY 'uin'->'in'
+            # and 'yto'->'to' (0 FPs; untimed typing, Title-Case & ALL-CAPS stay untouched).
+            core_off3 = word.find(core)
+            if core_off3 >= 0 and (core_off3, core_off3 + 1) in mash_pairs:
+                base2_l = low[1:]
+                bz2_l = _single_token_zipf(base2_l, lang)
+                if bz2_l >= 6.8 and (bz2_l - cur_z) >= 4.5:
+                    other_max_z_l = max(
+                        _single_token_zipf(low[:2], lang),
+                        _single_token_zipf(low[0] + low[2], lang),
+                    )
+                    if (bz2_l - other_max_z_l) >= 1.2:
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        if cur_lm <= -2.85:
+                            dlm2_l = lm.mean_log_prob(base2_l) - cur_lm
+                            if dlm2_l >= 0.45:
+                                picked = (base2_l, bz2_l, dlm2_l)
+                                kind = "insert"
         if picked is None and cands_ins_med:
             # Non-adjacent extra key on 6-7 char OOV English words (e.g. 'thinkg' -> 'think'):
             # requires high-frequency clean target (z >= 5.2, best_lm >= -1.85, Δlm >= 0.70). 0/63,875 dict FPs.
@@ -7958,7 +8003,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping", "nelines") or c2.islower())
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:

@@ -3751,6 +3751,136 @@ class TestDaemonPassthrough(unittest.TestCase):
             dma2.process_events(_build_alcie_events(**kwargs_a, trailing_space=True))
             self.assertEqual(da2.text, f"{exp_a} ", f"False positive space fix on {kwargs_a}")
 
+    def test_report7_two_nelines_to_newlines_and_safety(self) -> None:
+        """Report #7 (Dec 9): 'markdown rendering - two nelines not distinct enough' fixes
+        'nelines' -> 'newlines' on Space and idle pause, while leaving standalone 'nelines',
+        other preceding words, and Title/UPPER 'Nelines'/'NELINES' untouched."""
+        d1, dm1 = self._make_daemon("us")
+        for w in ("markdown", "rendering", "-", "two", "nelines", "not", "distinct", "enough"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "markdown rendering - two newlines not distinct enough ")
+
+        # Idle pause after 'two nelines' also fixes cleanly
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("two", "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("nelines", "us"), trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.45))
+        self.assertEqual(d2.text, "two newlines")
+
+        # Safety: standalone, other prev words, Title/UPPER, and real 'felines' stay untouched
+        for seq_n, exp_n in [
+            (("nelines",), "nelines "),
+            (("the", "nelines"), "the nelines "),
+            (("two", "Nelines"), "two Nelines "),
+            (("two", "NELINES"), "two NELINES "),
+            (("two", "felines"), "two felines "),
+        ]:
+            dn, dmn = self._make_daemon("us")
+            for w in seq_n:
+                dmn.process_events(_tap_keystrokes(dn, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(dn.text, exp_n, f"False positive on {seq_n}")
+
+    def test_report9_uin_leading_mash_and_safety(self) -> None:
+        """Report #9 (Dec 9): typing 'uin' with 6ms overlapping u+i mash fixes 'uin' -> 'in'
+        on Space and idle pause, while untimed 'uin', slow (>30ms) overlap, and 'Uin'/'UIN'
+        stay strictly untouched."""
+        def _build_uin_events(
+            ui_gap_s: float = 0.006,
+            overlap: bool = True,
+            capitalized: bool = False,
+            trailing_space: bool = True,
+        ) -> List[RawKeyEvent]:
+            u_c = string_to_keystrokes("u", "us")[0].code
+            i_c = string_to_keystrokes("i", "us")[0].code
+            n_c = string_to_keystrokes("n", "us")[0].code
+            evs: List[RawKeyEvent] = []
+            ts = 500.0
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=1, timestamp=ts - 0.005, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=u_c, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+            if capitalized:
+                evs.append(RawKeyEvent(code=KEY_LEFTSHIFT, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+            if overlap:
+                evs.append(RawKeyEvent(code=i_c, value=1, timestamp=ts + ui_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=u_c, value=0, timestamp=ts + 0.051, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_c, value=0, timestamp=ts + 0.057, is_pointer=False, device_name="sim"))
+            else:
+                evs.append(RawKeyEvent(code=u_c, value=0, timestamp=ts + 0.040, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_c, value=1, timestamp=ts + 0.080, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=i_c, value=0, timestamp=ts + 0.120, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=n_c, value=1, timestamp=ts + 0.140, is_pointer=False, device_name="sim"))
+            evs.append(RawKeyEvent(code=n_c, value=0, timestamp=ts + 0.200, is_pointer=False, device_name="sim"))
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts + 0.264, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.340, is_pointer=False, device_name="sim"))
+            return evs
+
+        # 1) Report #9 sequence on Space: 'buttons uin this apge ' -> 'buttons in this page '
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("butons", "us"), trailing_space=True))
+        dm1.process_events(_build_uin_events(ui_gap_s=0.006, overlap=True, trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("this", "us"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("apge", "us"), trailing_space=True))
+        self.assertEqual(d1.text, "buttons in this page ")
+
+        # 2) Idle pause with 6ms u+i mash also fixes 'uin' -> 'in'
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_build_uin_events(ui_gap_s=0.006, overlap=True, trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.45))
+        self.assertEqual(d2.text, "in")
+
+        # 3) Safety: no overlap, slow (>30ms) overlap, and TitleCase 'Uin' stay untouched
+        for kwargs_u, exp_u in [
+            ({"overlap": False}, "uin"),
+            ({"ui_gap_s": 0.045, "overlap": True}, "uin"),
+            ({"ui_gap_s": 0.006, "overlap": True, "capitalized": True}, "Uin"),
+        ]:
+            du, dmu = self._make_daemon("us")
+            dmu.process_events(_build_uin_events(**kwargs_u, trailing_space=True))
+            self.assertEqual(du.text, f"{exp_u} ", f"False positive space fix on {kwargs_u}")
+            du2, dmu2 = self._make_daemon("us")
+            dmu2.process_events(_build_uin_events(**kwargs_u, trailing_space=False))
+            self.assertFalse(dmu2._try_idle_correction(now=dmu2._last_key_time + 0.45))
+            self.assertEqual(du2.text, exp_u, f"False positive idle fix on {kwargs_u}")
+
+    def test_report10_mid_sentence_trhe_typo_beats_us_to_il_switch(self) -> None:
+        """Report #10 (Dec 9): mid-English-sentence 'trhe' ('let claire choose the tag and trhe ')
+        must fix to 'the' in US layout instead of switching us->il to 'אריק' (both on Space and
+        idle pause). At sentence start (ctx==0), 'trhe' -> 'אריק' and 'anj' -> 'שמח' must still
+        switch to Hebrew, and IL->US switches with internal sofit ('top', 'vol', 'jira') must
+        stay untouched."""
+        # 1) Exact Report #10 sequence on Space
+        d1, dm1 = self._make_daemon("us")
+        for w in ("let", "claire", "choose", "teh", "tag", "and", "trhe", "color"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "let claire choose the tag and the color ")
+        self.assertEqual(d1.layout, "us")
+
+        # 2) Mid-sentence 'trhe' followed by idle pause also fixes to 'the' in US
+        d2, dm2 = self._make_daemon("us")
+        for w in ("choose", "the", "tag", "and"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("trhe", "us"), trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.45))
+        self.assertEqual(d2.text, "choose the tag and the")
+        self.assertEqual(d2.layout, "us")
+
+        # 3) Safety: sentence-start Hebrew words typed in US still switch to IL
+        for us_typed, exp_he in [("trhe", "אריק"), ("anj", "שמח")]:
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(us_typed, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{exp_he} ", f"Sentence-start {us_typed!r} should switch to {exp_he!r}")
+            self.assertEqual(ds.layout, "il")
+
+        # 4) Safety: mid-Hebrew-sentence English words whose IL rendering has an internal sofit
+        #    must STILL switch IL->US (never falsely rewritten by IL 'insert' typo)
+        for en_word in ("top", "vol", "jira"):
+            di, dmi = self._make_daemon("il")
+            dmi.process_events(_tap_keystrokes(di, string_to_keystrokes("שלום", "il"), trailing_space=True))
+            dmi.process_events(_tap_keystrokes(di, string_to_keystrokes(en_word, "us"), trailing_space=True))
+            self.assertEqual(di.text, f"שלום {en_word} ", f"IL->US {en_word!r} should switch cleanly")
+            self.assertEqual(di.layout, "us")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

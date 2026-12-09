@@ -2998,6 +2998,109 @@ class TestDetector(unittest.TestCase):
                 f"False positive 5-char cross-hand mash swap on {typed_5n!r} (mash={pairs_5n})",
             )
 
+    def test_report7_nelines_lookbehind_and_safety(self) -> None:
+        """Report #7 (Dec 9): lowercase 'nelines' after count/line qualifiers ('two', 'three',
+        'multiple', 'extra', 'blank', 'empty') -> 'newlines'. Standalone, other prev words,
+        Title-Case/UPPER/code tokens, and real words ('felines', 'newlines') stay untouched."""
+        for prev_w, cur_w, exp_w in [
+            ("two", "nelines", "newlines"),
+            ("Two", "nelines", "newlines"),
+            ("two", "nelines,", "newlines,"),
+            ("three", "nelines", "newlines"),
+            ("multiple", "nelines", "newlines"),
+            ("extra", "nelines", "newlines"),
+            ("blank", "nelines", "newlines"),
+            ("empty", "nelines", "newlines"),
+        ]:
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_w, "us"),
+                string_to_keystrokes(cur_w, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res, f"Expected lookbehind fix for {prev_w!r} {cur_w!r}")
+            dec, replaces_prev = res
+            self.assertFalse(replaces_prev)
+            self.assertEqual(dec.to_text, exp_w)
+
+        # Standalone minor_typo must abstain
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("nelines", "us"), "us"))
+
+        # Safety: other prev words, Title/UPPER/camelCase/code, and real words stay untouched
+        for prev_n, cur_n in [
+            ("the", "nelines"),
+            ("these", "nelines"),
+            ("some", "nelines"),
+            ("two", "Nelines"),
+            ("two", "NELINES"),
+            ("two", "neLines"),
+            ("two", "nelines_1"),
+            ("two", "felines"),
+            ("two", "newlines"),
+            ("two", "lines"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_n, "us"),
+                    string_to_keystrokes(cur_n, "us"),
+                    "us",
+                ),
+                f"False positive lookbehind fix on {prev_n!r} {cur_n!r}",
+            )
+
+    def test_report9_3char_leading_mash_and_safety(self) -> None:
+        """Report #9 (Dec 9): 3-char lowercase hardware-proven <=30ms leading adjacent-key
+        mash into ultra-high-frequency 2-char English words ('uin' -> 'in', 'yto' -> 'to').
+        Untimed typing, wrong mash pair, Title/UPPER/code, and real 3-char words/acronyms
+        stay strictly untouched."""
+        for typed_3, pairs_3, exp_3 in [
+            ("uin", ((0, 1),), "in"),
+            ("uin,", ((0, 1),), "in,"),
+            ("(uin)", ((1, 2),), "(in)"),
+            ("yto", ((0, 1),), "to"),
+            ("yto.", ((0, 1),), "to."),
+        ]:
+            res_3 = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_3, "us"), "us", mash_pairs=pairs_3
+            )
+            self.assertIsNotNone(res_3, f"Expected 3-char leading mash fix for {typed_3!r}")
+            self.assertEqual(res_3.kind, "insert")
+            self.assertEqual(res_3.to_text, exp_3)
+
+        for typed_3n, pairs_3n in [
+            ("uin", None),
+            ("uin", ((1, 2),)),
+            ("yto", None),
+            ("yto", ((1, 2),)),
+            ("Uin", ((0, 1),)),
+            ("UIN", ((0, 1),)),
+            ("Yto", ((0, 1),)),
+            ("YTO", ((0, 1),)),
+            ("uIn", ((0, 1),)),
+            ("uin_1", ((0, 1),)),
+            ("qwe", ((0, 1),)),
+            ("jme", ((0, 1),)),
+            ("nbe", ((0, 1),)),
+            ("vbe", ((0, 1),)),
+            ("ion", ((0, 1),)),
+            ("jit", ((0, 1),)),
+            ("kit", ((0, 1),)),
+            ("kin", ((0, 1),)),
+            ("oin", ((0, 1),)),
+            ("rto", ((0, 1),)),
+            ("gto", ((0, 1),)),
+            ("pon", ((0, 1),)),
+            ("win", ((0, 1),)),
+            ("bin", ((0, 1),)),
+            ("pin", ((0, 1),)),
+            ("sin", ((0, 1),)),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(typed_3n, "us"), "us", mash_pairs=pairs_3n
+                ),
+                f"False positive 3-char leading mash fix on {typed_3n!r} (mash={pairs_3n})",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
