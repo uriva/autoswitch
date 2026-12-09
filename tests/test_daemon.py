@@ -3934,6 +3934,86 @@ class TestDaemonPassthrough(unittest.TestCase):
             self.assertEqual(dhi.layout, "il")
             self.assertEqual(dhi.text, he_word)
 
+    def test_reports12_to_14_passthrough_replays_and_safety(self) -> None:
+        """Reports #12-#14 (Dec 9) end-to-end passthrough replays:
+        - #12: 'we can ekeep them connected' with 9ms overlapping e+k mash -> 'we can keep them connected'
+          (untimed/slow >30ms 'ekeep' stays untouched).
+        - #13: 'because e,.g. now in ' -> 'because e.g. now in ' (valid 'e.g.,' stays untouched).
+        - #14: 'to clouflare iiuc) ' -> 'to cloudflare iiuc) ' and
+          'make sure it does and update agentsm.d\\n' -> 'make sure it does and update agents.md\\n'
+          (Linux 'pam.d'/'system.d' and code 'point.y'/'self.s' stay untouched)."""
+        # #12: 9ms overlapping e+k mash fixes 'ekeep' -> 'keep'
+        def _build_ekeep_events(ek_gap_s: float = 0.009, overlap: bool = True, trailing_space: bool = True):
+            evs = []
+            ts = 100.0
+            ks_e = string_to_keystrokes("e", "us")[0]
+            ks_k = string_to_keystrokes("k", "us")[0]
+            ks_p = string_to_keystrokes("p", "us")[0]
+            if overlap:
+                evs.append(RawKeyEvent(code=ks_e.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_k.code, value=1, timestamp=ts + ek_gap_s, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_e.code, value=0, timestamp=ts + 0.050, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_k.code, value=0, timestamp=ts + ek_gap_s + 0.095, is_pointer=False, device_name="sim"))
+                ts += 0.19
+            else:
+                evs.append(RawKeyEvent(code=ks_e.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_e.code, value=0, timestamp=ts + 0.04, is_pointer=False, device_name="sim"))
+                ts += ek_gap_s
+                evs.append(RawKeyEvent(code=ks_k.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_k.code, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+                ts += 0.10
+            for ks in (ks_e, ks_e, ks_p):
+                evs.append(RawKeyEvent(code=ks.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+                ts += 0.12
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.04, is_pointer=False, device_name="sim"))
+            return evs
+
+        d12, dm12 = self._make_daemon("us")
+        for w in ("we", "can"):
+            dm12.process_events(_tap_keystrokes(d12, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm12.process_events(_build_ekeep_events(ek_gap_s=0.009, overlap=True, trailing_space=True))
+        dm12.process_events(_tap_keystrokes(d12, string_to_keystrokes("them", "us"), trailing_space=True))
+        dm12.process_events(_tap_keystrokes(d12, string_to_keystrokes("connected", "us"), trailing_space=False))
+        self.assertEqual(d12.text, "we can keep them connected")
+
+        # Slow (>30ms) or non-overlapping 'ekeep' stays untouched
+        for kw_s in ({"ek_gap_s": 0.060, "overlap": True}, {"ek_gap_s": 0.080, "overlap": False}):
+            d12s, dm12s = self._make_daemon("us")
+            dm12s.process_events(_build_ekeep_events(**kw_s, trailing_space=True))
+            self.assertEqual(d12s.text, "ekeep ")
+
+        # #13: 'because e,.g. now in ' -> 'because e.g. now in ' and valid 'e.g.,' untouched
+        d13, dm13 = self._make_daemon("us")
+        for w in ("because", "e,.g.", "now", "in"):
+            dm13.process_events(_tap_keystrokes(d13, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d13.text, "because e.g. now in ")
+
+        d13s, dm13s = self._make_daemon("us")
+        for w in ("e.g.,", "i.e.,"):
+            dm13s.process_events(_tap_keystrokes(d13s, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d13s.text, "e.g., i.e., ")
+
+        # #14: 'to clouflare iiuc) ' and 'make sure it does and update agentsm.d\n'
+        d14, dm14 = self._make_daemon("us")
+        for w in ("to", "clouflare", "iiuc)"):
+            dm14.process_events(_tap_keystrokes(d14, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d14.text, "to cloudflare iiuc) ")
+
+        d14b, dm14b = self._make_daemon("us")
+        for w in ("make", "sure", "it", "does", "and", "update"):
+            dm14b.process_events(_tap_keystrokes(d14b, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm14b.process_events(_tap_keystrokes(d14b, string_to_keystrokes("agentsm.d", "us"), trailing_space=False))
+        dm14b.process_events([d14b.physical_event(KEY_ENTER, 1), d14b.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d14b.text, "make sure it does and update agents.md\n")
+
+        for safe_fn in ("pam.d", "system.d", "point.y", "self.s"):
+            dsf, dmsf = self._make_daemon("us")
+            dmsf.process_events(_tap_keystrokes(dsf, string_to_keystrokes(safe_fn, "us"), trailing_space=True))
+            self.assertEqual(dsf.text, f"{safe_fn} ", f"False positive replay on {safe_fn!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

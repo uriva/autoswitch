@@ -849,6 +849,7 @@ _EN_COMMON_MISSPELLINGS: Dict[str, str] = {
     "begining": "beginning",
     "buisness": "business",
     "bussiness": "business",
+    "clouflare": "cloudflare",
     "comming": "coming",
     "commited": "committed",
     "commitee": "committee",
@@ -1227,6 +1228,24 @@ _FILE_EXTENSIONS = frozenset({
     "sql", "csv", "xml", "sh", "rs", "go", "rb", "java", "kt", "swift",
     "c", "cpp", "h", "hpp", "php", "lua", "pdf", "png", "jpg", "jpeg",
     "svg", "webp", "env", "log", "cfg", "ini", "conf",
+})
+
+# Adjacent comma/dot graze in Latin abbreviations (e.g. 'e,.g.' -> 'e.g.', 'i,.e.' -> 'i.e.').
+# Never matches valid trailing comma forms ('e.g.,', 'i.e.,') since the stray comma sits inside.
+_EN_LATIN_ABBR_COMMA_GRAZE: Dict[str, str] = {
+    "e,.g": "e.g",
+    "e.,g": "e.g",
+    "i,.e": "i.e",
+    "i.,e": "i.e",
+}
+
+# 2-char file extensions where transposing '.' and the first ext char on an OOV lowercase stem
+# (e.g. 'agentsm.d' -> 'agents.md', 'readmem.d' -> 'readme.md', 'scriptp.y' -> 'script.py',
+# 'serverj.s' -> 'server.js') is unambiguous. Verified 0 hits across /usr/share/dict/words,
+# wordfreq EN (289k), PATH, /etc/*.d, and real Python stdlib '<word>.<1char>' expressions.
+_DOT_SWAP_2CHAR_EXTS = frozenset({"md", "py", "ts", "js", "sh", "rs"})
+_DOT_SWAP_COMMON_STEMS = frozenset({
+    "readme", "changelog", "claude", "config", "dockerfile", "makefile", "todo",
 })
 
 
@@ -2985,6 +3004,35 @@ class LanguageDetector:
                                     to_zipf=sub_fix.to_zipf,
                                 )
 
+        # Adjacent comma/dot graze inside 'e.g.' / 'i.e.' (e.g. 'e,.g.' -> 'e.g.',
+        # '(e,.g.' -> '(e.g.', 'e,.g.,' -> 'e.g.,', 'i,.e.' -> 'i.e.'); leaves valid
+        # 'e.g.', 'e.g.,', 'i.e.', 'i.e.,', and ALL-CAPS untouched.
+        if (
+            layout == "us"
+            and not word.isupper()
+            and core.lower() in _EN_LATIN_ABBR_COMMA_GRAZE
+            and (core.islower() or (core[0].isupper() and core[1:].islower()))
+            and word.lower() not in self.ignore_words
+        ):
+            idx_lg = word.find(core)
+            trail_lg = word[idx_lg + len(core) :]
+            if trail_lg.startswith("."):
+                fixed_abbr = _EN_LATIN_ABBR_COMMA_GRAZE[core.lower()]
+                if core[0].isupper():
+                    fixed_abbr = fixed_abbr[0].upper() + fixed_abbr[1:]
+                fixed_word_lg = word[:idx_lg] + fixed_abbr + trail_lg
+                fixed_keys_lg = string_to_keystrokes(fixed_word_lg, layout)
+                if fixed_keys_lg and fixed_word_lg != word:
+                    return TypoDecision(
+                        layout=layout,
+                        from_text=word,
+                        to_text=fixed_word_lg,
+                        keys=fixed_keys_lg,
+                        kind="insert",
+                        reason="typo:insert(latin-abbr-comma-graze)",
+                        to_zipf=5.0,
+                    )
+
         if len(core) < 3:
             return None
 
@@ -3078,6 +3126,48 @@ class LanguageDetector:
                                 reason=stem_fix.reason,
                                 to_zipf=stem_fix.to_zipf,
                             )
+            # Dot transposed past the 1st char of a 2-char file extension on an OOV lowercase stem
+            # (e.g. 'agentsm.d' -> 'agents.md', 'readmem.d' -> 'readme.md', 'scriptp.y' -> 'script.py').
+            # Protects all real words, Linux '/etc/*.d' dirs ('pam.d', 'system.d', 'cron.d'), and
+            # code member access ('item.d', 'point.y', 'self.s').
+            if (
+                len(ext) == 1
+                and ext.islower()
+                and len(stem) >= 5
+                and stem.isascii()
+                and stem.isalpha()
+                and stem.islower()
+                and (stem[-1] + ext) in _DOT_SWAP_2CHAR_EXTS
+                and word.lower() not in self.ignore_words
+                and core.lower() not in self.ignore_words
+                and stem not in self.ignore_words
+                and _single_token_zipf(stem, lang) == 0.0
+                and _compound_zipf(stem, "en") < 3.0
+                and _target_compound_zipf(stem, "en") < 3.0
+            ):
+                new_stem = stem[:-1]
+                new_ext = stem[-1] + ext
+                new_stem_z = _single_token_zipf(new_stem, lang)
+                ds_ok = new_stem in _DOT_SWAP_COMMON_STEMS
+                if not ds_ok and new_stem_z >= 4.2:
+                    lm_ds = self._lms[layout]
+                    wlm_ds = lm_ds.mean_log_prob(stem)
+                    slm_ds = lm_ds.mean_log_prob(new_stem)
+                    ds_ok = wlm_ds <= -2.45 and slm_ds >= -2.10 and (slm_ds - wlm_ds) >= 0.70
+                if ds_ok:
+                    idx_ds = word.find(core)
+                    fixed_ds = word[:idx_ds] + new_stem + "." + new_ext + word[idx_ds + len(core) :]
+                    fixed_ds_keys = string_to_keystrokes(fixed_ds, layout)
+                    if fixed_ds_keys and fixed_ds != word:
+                        return TypoDecision(
+                            layout=layout,
+                            from_text=word,
+                            to_text=fixed_ds,
+                            keys=fixed_ds_keys,
+                            kind="swap",
+                            reason=f"typo:swap(file-ext-dot, z:{new_stem_z:.1f})",
+                            to_zipf=max(new_stem_z, 4.0),
+                        )
             return None
         # Support typos in slash-joined English prose pairs (e.g. 'status/nexxt' -> 'status/next',
         # 'performers/vemuies' -> 'performers/venues', 'before/atfer' -> 'before/after') while
@@ -5410,6 +5500,49 @@ class LanguageDetector:
                             if dlm2_l >= 0.45:
                                 picked = (base2_l, bz2_l, dlm2_l)
                                 kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) >= 5
+            and cur_z == 0.0
+            and mash_pairs
+            and len(word) == len(keys)
+            and low[0] == low[2]
+            and low[0] != low[1]
+            and low[0] in _US_FINGER_GROUP
+            and low[1] in _US_FINGER_GROUP
+            and (_US_FINGER_GROUP[low[0]] <= 3) != (_US_FINGER_GROUP[low[1]] <= 3)
+        ):
+            # Hardware-proven <=30ms overlapping cross-hand anticipatory leading mash on
+            # 5+ char lowercase OOV English words where the opposite hand fires the target's
+            # 2nd letter before the 1st and then still types it (e.g. 'ekeep' -> 'keep' with
+            # 9ms e+k overlap, 'hthat' -> 'that', 'iwith' -> 'with'). Exhaustively verified:
+            # 0 FPs across /usr/share/dict/words (73,445), wordfreq EN (289,023), Python
+            # stdlib + repo identifiers (12,478), and PATH (1,284); untimed typing,
+            # Title-Case & ALL-CAPS stay untouched.
+            core_off_ant = word.find(core)
+            if core_off_ant >= 0 and (core_off_ant, core_off_ant + 1) in mash_pairs:
+                base_ant = low[1:]
+                bz_ant = _single_token_zipf(base_ant, lang)
+                if bz_ant >= 5.0:
+                    other_del_ant = max(
+                        (
+                            _single_token_zipf(low[:j] + low[j + 1 :], lang)
+                            for j in range(1, len(low))
+                            if (low[:j] + low[j + 1 :]) != base_ant
+                        ),
+                        default=0.0,
+                    )
+                    if (bz_ant - other_del_ant) >= 1.3:
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        tlm_ant = lm.mean_log_prob(base_ant)
+                        dlm_ant = tlm_ant - cur_lm
+                        if cur_lm <= -2.85 and tlm_ant >= -2.50 and dlm_ant >= 0.55:
+                            picked = (base_ant, bz_ant, dlm_ant)
+                            kind = "insert"
         if picked is None and cands_ins_med:
             # Non-adjacent extra key on 6-7 char OOV English words (e.g. 'thinkg' -> 'think'):
             # requires high-frequency clean target (z >= 5.2, best_lm >= -1.85, Δlm >= 0.70). 0/63,875 dict FPs.

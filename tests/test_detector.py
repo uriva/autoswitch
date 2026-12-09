@@ -3163,6 +3163,98 @@ class TestDetector(unittest.TestCase):
             self.assertEqual(sdec.to_layout, "il")
             self.assertEqual(sdec.to_text, exp_he)
 
+    def test_reports12_to_14_ekeep_eg_agentsmd_clouflare_and_safety(self) -> None:
+        """Reports #12-#14 (Dec 9):
+        - #12: hardware-proven <=30ms cross-hand anticipatory leading mash ('ekeep' -> 'keep',
+          'hthat' -> 'that', 'iwith' -> 'with'); abstains without mash_pairs, on Title/UPPER,
+          and on real/e-prefixed words ('ebook', 'email', 'event', 'elearn', 'eyear').
+        - #13: adjacent comma/dot graze in Latin abbreviations ('e,.g.'/'e.,g.' -> 'e.g.',
+          'i,.e.'/'i.,e.' -> 'i.e.', preserving outer punct & Title case); leaves valid
+          'e.g.', 'e.g.,', 'i.e.', 'i.e.,', 'E,.G.', and 'e,.g' untouched.
+        - #14a: dot transposed past 1st char of a 2-char file ext on OOV lowercase stem
+          ('agentsm.d' -> 'agents.md', 'readmem.d' -> 'readme.md', 'claudem.d' -> 'claude.md',
+          'configp.y' -> 'config.py', 'serverj.s' -> 'server.js'); protects Linux '/etc/*.d'
+          dirs ('pam.d', 'system.d', 'systemd.d', 'cron.d'), code member access ('item.d',
+          'point.y', 'self.s'), dict words ('interj.s'), and Title/UPPER ('Agentsm.d', 'AGENTSM.D').
+        - #14b: unambiguous brand misspelling 'clouflare' -> 'cloudflare'."""
+        # #12: hardware-proven cross-hand anticipatory leading mash
+        for typed_ek, pairs_ek, exp_ek in [
+            ("ekeep", ((0, 1),), "keep"),
+            ("(ekeep)", ((1, 2),), "(keep)"),
+            ("hthat", ((0, 1),), "that"),
+            ("iwith", ((0, 1),), "with"),
+        ]:
+            res_ek = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed_ek, "us"), "us", mash_pairs=pairs_ek
+            )
+            self.assertIsNotNone(res_ek, f"Expected anticipatory mash fix for {typed_ek!r}")
+            self.assertEqual(res_ek.kind, "insert")
+            self.assertEqual(res_ek.to_text, exp_ek)
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("ekeep", "us"), "us"),
+            "Untimed 'ekeep' without mash_pairs must abstain",
+        )
+        for safe_ek in ("Ekeep", "EKEEP", "ebook", "email", "event", "elect", "elearn", "eyear"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(safe_ek, "us"), "us", mash_pairs=((0, 1),)
+                ),
+                f"False positive anticipatory mash fix on {safe_ek!r}",
+            )
+
+        # #13: adjacent comma/dot graze in 'e.g.' / 'i.e.'
+        for typed_eg, exp_eg in [
+            ("e,.g.", "e.g."),
+            ("e.,g.", "e.g."),
+            ("(e,.g.", "(e.g."),
+            ("e,.g.,", "e.g.,"),
+            ("E,.g.", "E.g."),
+            ("i,.e.", "i.e."),
+            ("i.,e.", "i.e."),
+            ("(i,.e.,", "(i.e.,"),
+        ]:
+            res_eg = self.det.suggest_minor_typo(string_to_keystrokes(typed_eg, "us"), "us")
+            self.assertIsNotNone(res_eg, f"Expected Latin abbr comma-graze fix for {typed_eg!r}")
+            self.assertEqual(res_eg.to_text, exp_eg)
+        for safe_eg in ("e.g.", "e.g.,", "i.e.", "i.e.,", "E,.G.", "I,.E.", "e,.g", "i,.e"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_eg, "us"), "us"),
+                f"False positive Latin abbr fix on {safe_eg!r}",
+            )
+
+        # #14a: dot-swap before 2-char file extension
+        for typed_ds, exp_ds in [
+            ("agentsm.d", "agents.md"),
+            ("(agentsm.d)", "(agents.md)"),
+            ("agentsm.d.", "agents.md."),
+            ("readmem.d", "readme.md"),
+            ("claudem.d", "claude.md"),
+            ("notesm.d", "notes.md"),
+            ("configp.y", "config.py"),
+            ("serverj.s", "server.js"),
+        ]:
+            res_ds = self.det.suggest_minor_typo(string_to_keystrokes(typed_ds, "us"), "us")
+            self.assertIsNotNone(res_ds, f"Expected filename dot-swap fix for {typed_ds!r}")
+            self.assertEqual(res_ds.to_text, exp_ds)
+        for safe_ds in (
+            "pam.d", "system.d", "systemd.d", "cron.d", "custom.d", "random.d",
+            "item.d", "param.d", "stream.d", "forum.d", "album.d",
+            "point.y", "step.y", "self.s", "obj.s", "interj.s",
+            "Agentsm.d", "AGENTSM.D", "agents.md", "readme.md",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_ds, "us"), "us"),
+                f"False positive filename dot-swap fix on {safe_ds!r}",
+            )
+
+        # #14b: unambiguous brand misspelling 'clouflare' -> 'cloudflare'
+        for typed_cf, exp_cf in [("clouflare", "cloudflare"), ("Clouflare", "Cloudflare")]:
+            res_cf = self.det.suggest_minor_typo(string_to_keystrokes(typed_cf, "us"), "us")
+            self.assertIsNotNone(res_cf, f"Expected misspelling fix for {typed_cf!r}")
+            self.assertEqual(res_cf.to_text, exp_cf)
+        for safe_cf in ("CLOUFLARE", "cloudflare"):
+            self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes(safe_cf, "us"), "us"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
