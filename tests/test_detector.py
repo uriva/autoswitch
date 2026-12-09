@@ -4769,6 +4769,42 @@ class TestDetector(unittest.TestCase):
         finally:
             self.det.ignore_words = orig_ignore
 
+    def test_hebrew_doubly_adjacent_consonant_graze_and_safety(self) -> None:
+        """Report #6 (Dec 10 00:55): 6-8 char OOV Hebrew doubly-adjacent internal consonant
+        graze ('מחצחיק' -> 'מצחיק' where ח[j] sits right between מ[n] and צ[m], plus
+        'נמחצאת' -> 'נמצאת', 'מוקגדם' -> 'מוקדם', 'במעכרכת' -> 'במערכת', 'בעבגרית' -> 'בעברית',
+        'המרגכז' -> 'המרכז', 'הרעיוחן' -> 'הרעיון'), while protecting Hebrew binyan morphology
+        ('הוטרגת', 'הוטרדת', 'הוחלפת', 'הוטבעת', 'הזדקנה'), loanwords ('דוקטוראט', 'דמוקראטי'),
+        Hebrew missing-space pairs ('כוחלכם', 'מגיעכה', 'ידועכה', 'עליוחן', 'בשבילחי'),
+        and vowel insertions ('מיחלקת', 'מיחלוקת', 'מפחויד')."""
+        for typed_il, exp_il in [
+            ("מחצחיק", "מצחיק"),
+            ("מחצחיק.", "מצחיק."),
+            ("נמחצאת", "נמצאת"),
+            ("מוקגדם", "מוקדם"),
+            ("במעכרכת", "במערכת"),
+            ("בעבגרית", "בעברית"),
+            ("המרגכז", "המרכז"),
+            ("הרעיוחן", "הרעיון"),
+            ("בתחיחלת", "בתחילת"),
+            ("התחיחל", "התחיל"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed_il, "il"), "il")
+            self.assertIsNotNone(res, f"Expected doubly-adjacent IL fix for {typed_il!r}")
+            self.assertEqual(res.kind, "insert")
+            self.assertEqual(res.to_text, exp_il)
+
+        for safe_il in (
+            "הוטרגת", "הוטרדת", "הוחלפת", "הוטבעת", "הזדקנה", "דוקטוראט", "דמוקראטי",
+            "כוחלכם", "מגיעכה", "ידועכה", "עליוחן", "בשבילחי",
+            "מיחלקת", "מיחלוקת", "מפחויד",
+            "מצחיק", "נמצאת", "מוקדם",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_il, "il"), "il"),
+                f"False positive doubly-adjacent IL fix on {safe_il!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

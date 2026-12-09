@@ -4831,6 +4831,33 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w2, "il"), trailing_space=True))
             self.assertEqual(ds.text, f"{w1} {w2} ", f"False positive daemon fix on '{w1} {w2}'")
 
+    def test_hebrew_mahzahik_doubly_adjacent_passthrough_replay(self) -> None:
+        """End-to-end passthrough replay for Report #6 (Dec 10 00:55):
+        - Exact sequence: US 'bfui ' mid-word switches to IL 'נכון ', then 'מחצחיק'
+          fixes to 'מצחיק' on idle pause (as captured without trailing Space) and on Space.
+        - Safety: valid Hebrew morphology/loanwords/missing-space pairs stay untouched."""
+        # 1) Exact Report #6 capture (bfui -> נכון + מחצחיק + idle pause)
+        d, dm = self._make_daemon("us")
+        dm.process_events(_tap_keystrokes(d, string_to_keystrokes("bfui", "us"), trailing_space=True))
+        self.assertEqual(d.layout, "il")
+        self.assertEqual(d.text, "נכון ")
+        dm.process_events(_tap_keystrokes(d, string_to_keystrokes("מחצחיק", "il"), trailing_space=False))
+        self.assertEqual(d.text, "נכון מחצחיק")
+        self.assertTrue(dm._try_idle_correction(now=dm._last_key_time + 0.45))
+        self.assertEqual(d.text, "נכון מצחיק")
+
+        # 2) Space-boundary fix on 'נכון מחצחיק '
+        d2, dm2 = self._make_daemon("il")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("נכון", "il"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("מחצחיק", "il"), trailing_space=True))
+        self.assertEqual(d2.text, "נכון מצחיק ")
+
+        # 3) Safety: morphology, loanwords, and missing-space pairs stay untouched
+        for safe_w in ("הוטרגת", "הוטרדת", "דוקטוראט", "כוחלכם"):
+            ds, dms = self._make_daemon("il")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "il"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe_w} ", f"False positive daemon fix on {safe_w!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

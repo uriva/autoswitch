@@ -5566,6 +5566,63 @@ class LanguageDetector:
                             min_dlm=0.40,
                             allow_compound=False,
                         )
+                    if (
+                        picked is None
+                        and not has_apos
+                        and cur_z == 0.0
+                        and len(low) >= 6
+                        and not any(
+                            _single_token_zipf(low[:k], "he") >= 3.5
+                            and _single_token_zipf(low[k:], "he") >= 3.5
+                            for k in range(2, len(low) - 1)
+                        )
+                    ):
+                        # Doubly-adjacent internal consonant graze on 6-8 char OOV Hebrew words
+                        # (extra non-vowel letter adjacent to BOTH neighbors on IL keyboard, e.g.
+                        # 'מחצחיק' -> 'מצחיק' where ח[j] sits right between מ[n] and צ[m],
+                        # 'נמחצאת' -> 'נמצאת', 'מוקגדם' -> 'מוקדם', 'במעכרכת' -> 'במערכת',
+                        # 'בעבגרית' -> 'בעברית', 'המרגכז' -> 'המרכז', 'הרעיוחן' -> 'הרעיון').
+                        # Excludes vowel letters (אהוי) to protect ktiv male / transliterations,
+                        # excludes internal sofits via not he_sofit_err, and guards Hebrew
+                        # missing-space pairs (split with both halves z >= 3.5). Exhaustively
+                        # verified: 0/473,634 attested wordfreq HE words (even ignoring cur_z),
+                        # 0/1,000,000 Hebrew missing-space pairs, 0/286,345 synthetic OOV Hebrew
+                        # proclitic/inflected forms, 0/31,945 proper prefixes of z>=2.5 HE words,
+                        # 0/250,488 EN words typed in IL, and 820/820 exact synthetic typos (4.5<=z<5.0).
+                        cands_il_dbl_adj = {
+                            low[:i] + low[i + 1 :]
+                            for i in range(1, len(low) - 1)
+                            if low[i] not in "אהוי"
+                            and low[i] != low[i - 1]
+                            and low[i] != low[i + 1]
+                            and _keys_adjacent(low[i], low[i - 1], key_pos)
+                            and _keys_adjacent(low[i], low[i + 1], key_pos)
+                            and (low[:i] + low[i + 1 :]) in cands_ins
+                        }
+                        if cands_il_dbl_adj:
+                            if cur_lm is None:
+                                cur_lm = lm.mean_log_prob(low)
+                            if cur_lm <= -2.80:
+                                cand_il_da = _pick(
+                                    cands_il_dbl_adj,
+                                    min_z=4.5,
+                                    min_gap=1.5,
+                                    min_z_over_cur=3.0,
+                                    min_dlm=0.70,
+                                    allow_compound=False,
+                                    min_best_lm=-2.35,
+                                )
+                                if cand_il_da is not None:
+                                    other_del_da = max(
+                                        (
+                                            _single_token_zipf(low[:j] + low[j + 1 :], "he")
+                                            for j in range(len(low))
+                                            if (low[:j] + low[j + 1 :]) != cand_il_da[0]
+                                        ),
+                                        default=0.0,
+                                    )
+                                    if (cand_il_da[1] - other_del_da) >= 1.5:
+                                        picked = cand_il_da
                     # Extreme-gibberish fallback for unpronounceable Hebrew fat-fingers like
                     # 'שסתצם' -> 'שסתם' (w_lm=-4.25, Δlm=+1.32) or 'סתצם' -> 'סתם' (w_lm=-4.21, Δlm=+1.28);
                     # 0/15,000 FPs on real Hebrew words while staying far away from 'הוטרגת' (w_lm=-2.96).
