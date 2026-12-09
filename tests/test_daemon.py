@@ -4014,6 +4014,26 @@ class TestDaemonPassthrough(unittest.TestCase):
             dmsf.process_events(_tap_keystrokes(dsf, string_to_keystrokes(safe_fn, "us"), trailing_space=True))
             self.assertEqual(dsf.text, f"{safe_fn} ", f"False positive replay on {safe_fn!r}")
 
+    def test_report1_targged_passthrough_replay_and_safety(self) -> None:
+        """Report #1 (Dec 9 07:35): 'Only highly sensitive stuff are targged ' fixes
+        'targged' -> 'tagged' on Space and idle pause, while leaving Title-Case 'Targged',
+        ALL-CAPS 'TARGGED', and real words ('targeted', 'triggered') untouched."""
+        d1, dm1 = self._make_daemon("us")
+        for w in ("Only", "highly", "sensitive", "stuff", "are", "targged"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "Only highly sensitive stuff are tagged ")
+
+        # Idle pause after 'targged' also fixes cleanly
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("targged", "us"), trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.45))
+        self.assertEqual(d2.text, "tagged")
+
+        for safe_w in ("Targged", "TARGGED", "targeted", "triggered"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

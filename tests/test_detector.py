@@ -3255,6 +3255,40 @@ class TestDetector(unittest.TestCase):
         for safe_cf in ("CLOUFLARE", "cloudflare"):
             self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes(safe_cf, "us"), "us"))
 
+    def test_report1_targged_same_finger_rollover_graze_and_safety(self) -> None:
+        """Report #1 (Dec 9 07:35): same-finger 2-step rollover graze on 7+ char lowercase
+        OOV English words ('targged' -> 'tagged' from left-index t->[a]->r->g, 'shonuld' -> 'should',
+        'somethiyng' -> 'something', 'bebtween' -> 'between', 'thiyngs' -> 'things',
+        'diffevrent' -> 'different', 'tryiyng' -> 'trying'); leaves Title/UPPER/camelCase/code
+        tokens and real words ('tagged', 'targeted', 'tarred', 'tangled', 'triggered', 'tigres',
+        'beseder', 'tailscale', 'autoswitch') untouched."""
+        for typed_sfr, exp_sfr in [
+            ("targged", "tagged"),
+            ("(targged)", "(tagged)"),
+            ("targged.", "tagged."),
+            ("targged,", "tagged,"),
+            ("shonuld", "should"),
+            ("somethiyng", "something"),
+            ("bebtween", "between"),
+            ("thiyngs", "things"),
+            ("diffevrent", "different"),
+            ("tryiyng", "trying"),
+        ]:
+            res_sfr = self.det.suggest_minor_typo(string_to_keystrokes(typed_sfr, "us"), "us")
+            self.assertIsNotNone(res_sfr, f"Expected same-finger rollover graze fix for {typed_sfr!r}")
+            self.assertEqual(res_sfr.kind, "insert")
+            self.assertEqual(res_sfr.to_text, exp_sfr)
+
+        for safe_sfr in (
+            "Targged", "TARGGED", "tarGged", "targged_1",
+            "tagged", "targeted", "tarred", "tangled", "target", "triggered", "tragedies",
+            "tigres", "beseder", "tailscale", "autoswitch", "wireguard", "THIYNGS",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_sfr, "us"), "us"),
+                f"False positive same-finger rollover graze fix on {safe_sfr!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
