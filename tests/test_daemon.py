@@ -4967,6 +4967,47 @@ class TestDaemonPassthrough(unittest.TestCase):
                 dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
             self.assertEqual(ds.text, f"{phrase} ", f"False positive replay on {phrase!r}")
 
+    def test_report1_usbortiidnate_passthrough_replay_and_safety(self) -> None:
+        """End-to-end passthrough replay for Report #1 (Dec 10 04:39):
+        - Exact sequence '...for retnetion (a usbortiidnate' with idle pause (no Space)
+          fixes 'retnetion ' -> 'retention ' on Space and 'usbortiidnate' -> 'subordinate'
+          on idle pause.
+        - Space-boundary replay ('(a usbortiidnate ') -> '(a subordinate '.
+        - Safety replays: TitleCase/UPPER, real/scientific words, and code tokens stay untouched."""
+        # 1) Exact Report #1 idle-pause replay
+        d1, dm1 = self._make_daemon("us")
+        for w in ("is", "required", "for", "retnetion", "(a"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("usbortiidnate", "us"), trailing_space=False))
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 0.45))
+        self.assertEqual(d1.text, "is required for retention (a subordinate")
+
+        # 2) Space-boundary replay
+        d2, dm2 = self._make_daemon("us")
+        for w in ("(a", "usbortiidnate"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d2.text, "(a subordinate ")
+
+        # 3) Safety replays (idle and Space boundary)
+        for safe_tok in (
+            "Usbortiidnate",
+            "USBORTIIDNATE",
+            "deoxygenated",
+            "reoccurring",
+            "apparelling",
+            "usbortiidnate_id",
+        ):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes("(a", "us"), trailing_space=True))
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_tok, "us"), trailing_space=False))
+            self.assertFalse(
+                dms._try_idle_correction(now=dms._last_key_time + 0.45),
+                f"False positive idle replay on {safe_tok!r}",
+            )
+            self.assertEqual(ds.text, f"(a {safe_tok}")
+            dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds.text, f"(a {safe_tok} ", f"False positive Space replay on {safe_tok!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

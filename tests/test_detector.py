@@ -5032,6 +5032,57 @@ class TestDetector(unittest.TestCase):
         finally:
             self.det.ignore_words = orig_ignore
 
+    def test_en_long_doubled_stray_swap_usbortiidnate_and_safety(self) -> None:
+        """Report #1 (Dec 10 04:39): 12..20 char lowercase OOV English doubled+stray internal
+        deletion + disjoint adjacent-swap anagram fallback ('usbortiidnate' -> 'subordinate':
+        leading 'us'->'su' swap, internal doubled 'ii'->'i', stray internal 't', and 'id'->'di'
+        swap), preserving outer punctuation. Protects TitleCase/UPPERCASE, real/OOV dict and
+        scientific words, nearby words, code identifiers, and ignore_words."""
+        for typed, expected in [
+            ("usbortiidnate", "subordinate"),
+            ("usbortiidnate)", "subordinate)"),
+            ("(usbortiidnate,", "(subordinate,"),
+            ("usbortiidnate.", "subordinate."),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected edit4 fix for {typed!r}")
+            self.assertEqual(res.to_text, expected)
+            self.assertEqual(res.kind, "edit4")
+
+        for safe in (
+            "Usbortiidnate",
+            "USBORTIIDNATE",
+            "subordinate",
+            "subordinates",
+            "subordinated",
+            "insubordinate",
+            "deoxygenated",
+            "reoccurring",
+            "decussation",
+            "apparelling",
+            "gemmological",
+            "environnement",
+            "developpement",
+            "ressentiment",
+            "usbortiidnate_id",
+            "usbortiidnate.py",
+            "getsubordinate",
+            "subordinate2",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                f"False positive edit4 fix on {safe!r}",
+            )
+
+        orig_ignore = self.det.ignore_words
+        try:
+            self.det.ignore_words = {"usbortiidnate"}
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes("usbortiidnate", "us"), "us")
+            )
+        finally:
+            self.det.ignore_words = orig_ignore
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
