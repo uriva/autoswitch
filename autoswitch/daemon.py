@@ -830,6 +830,40 @@ class AutoSwitchDaemon:
             )
         return True
 
+    @staticmethod
+    def _recent_context_words(
+        prior_chain: List[_ChainWord],
+        current_layout: str,
+        exclude_tail: int = 1,
+        max_words: int = 3,
+    ) -> List[str]:
+        """Extract up to `max_words` clean preceding words from `prior_chain` for ContextGRU-LM."""
+        if len(prior_chain) <= exclude_tail:
+            return []
+        end_idx = len(prior_chain) - exclude_tail
+        words: List[str] = []
+        ref_ts = prior_chain[end_idx].timestamp
+        for idx in range(end_idx - 1, max(-1, end_idx - 1 - max_words), -1):
+            cw = prior_chain[idx]
+            if (
+                cw.layout != current_layout
+                or cw.trigger is None
+                or cw.trigger.code != KEY_SPACE
+                or (ref_ts - cw.timestamp) > 6.0
+            ):
+                break
+            txt = render_keystrokes(cw.keys, current_layout).strip()
+            if not txt or txt.endswith((".", "!", "?", ";", ":")):
+                break
+            # Take last space-separated token if cw holds a compound phrase
+            tok = txt.split()[-1].strip(".,!?;:\"'()[]")
+            if not tok:
+                break
+            words.append(tok)
+            ref_ts = cw.timestamp
+        words.reverse()
+        return words
+
     def _try_idle_correction(self, now: Optional[float] = None) -> bool:
         """After a brief typing pause (~350ms) with no keys held in pass-through mode,
         apply high-confidence layout switches or already-passed typos without waiting for Space."""
@@ -1066,6 +1100,7 @@ class AutoSwitchDaemon:
                 and typo.to_text[1:].lower() == rendered.lower()
                 and not self.detector.is_deep_prefix(keys, current_layout)
             )
+            was_deferred_omit = typo.kind == "omit"
             if (
                 not final_char_ok
                 or typo.kind == "case"
@@ -1078,6 +1113,8 @@ class AutoSwitchDaemon:
                 )
             ):
                 typo = None
+        else:
+            was_deferred_omit = False
 
         if (
             (typo is None or typo.kind in ("omit", "repeat", "insert"))
@@ -1090,14 +1127,23 @@ class AutoSwitchDaemon:
             prev_w = prior_chain[-1]
             if not any(ks.code == KEY_SPACE for ks in prev_w.keys):
                 if typo is None and not is_common_prefix and len(rendered) >= 4:
+                    ctx_prev_idle = self._recent_context_words(prior_chain, current_layout, exclude_tail=1)
                     ctx_res = self.detector.suggest_context_typo(
-                        prev_w.keys, keys, current_layout
+                        prev_w.keys, keys, current_layout, prev_context_words=ctx_prev_idle
                     )
                     if ctx_res is not None:
                         ctx_typo, replaces_prev = ctx_res
                         if not replaces_prev and ctx_typo.to_text:
+                            # Never fire a neural-oov fix on idle pause if a single-word omission
+                            # was intentionally deferred to Space (e.g. 'hormone secrtion' -> 'secretion')
+                            # or if neural-oov itself expands length.
+                            neural_omit_idle = (
+                                "neural-oov" in ctx_typo.reason
+                                and (was_deferred_omit or len(ctx_typo.to_text) > len(rendered))
+                            )
                             same_end_ctx = (
                                 not is_prefix
+                                and not neural_omit_idle
                                 and ctx_typo.to_text[-1].lower() == rendered[-1].lower()
                             )
                             end_swap_ctx = (
@@ -2154,8 +2200,9 @@ class AutoSwitchDaemon:
                         replaced_prev_word = True
                         replaced_prev_count = 1
                     elif typo is None and prev_tail_keys:
+                        ctx_prev_sp = self._recent_context_words(prior_chain, current_layout, exclude_tail=1)
                         ctx_res = self.detector.suggest_context_typo(
-                            prev_tail_keys, keys, current_layout
+                            prev_tail_keys, keys, current_layout, prev_context_words=ctx_prev_sp
                         )
                         if ctx_res is not None:
                             ctx_typo, replaces_prev = ctx_res
@@ -2185,8 +2232,13 @@ class AutoSwitchDaemon:
                                 else prev2_w.keys
                             )
                             if prev2_tail_keys:
+                                ctx_prev_tri = self._recent_context_words(prior_chain, current_layout, exclude_tail=2)
                                 tri_res = self.detector.suggest_trigram_context_typo(
-                                    prev2_tail_keys, prev_w.keys, keys, current_layout
+                                    prev2_tail_keys,
+                                    prev_w.keys,
+                                    keys,
+                                    current_layout,
+                                    prev_context_words=ctx_prev_tri,
                                 )
                                 if tri_res is not None:
                                     tri_typo, tri_prev_cnt = tri_res

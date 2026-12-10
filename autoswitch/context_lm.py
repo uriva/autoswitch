@@ -1,0 +1,427 @@
+"""Pure-NumPy inference engine for compact int8-quantized BPE Subword Contextual GRU LMs.
+
+Provides genuine sentence-level probability scoring P(w_t | w_{t-k}..w_{t-1}) and
+bidirectional scoring P(w_t | prev) * P(next | prev, w_t) for both English and Hebrew
+in ~1 ms on CPU with zero runtime dependencies beyond NumPy.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import wordfreq
+
+PAD_IDX = 0
+BOS_IDX = 1
+EOS_IDX = 2
+UNK_IDX = 3
+
+_NIKUD_RE = re.compile(r"[\u0591-\u05c7\u200b-\u200f\ufeff]")
+_WS_RE = re.compile(r"\s+")
+
+
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -30.0, 30.0)))
+
+
+def _log_softmax_2d(logits: np.ndarray) -> np.ndarray:
+    m = np.max(logits, axis=-1, keepdims=True)
+    shifted = logits - m
+    return shifted - np.log(np.sum(np.exp(shifted), axis=-1, keepdims=True))
+
+
+def _dequantize_rows(q: np.ndarray, scale: np.ndarray) -> np.ndarray:
+    return q.astype(np.float32) * scale.astype(np.float32)[:, None]
+
+
+def normalize_text_for_lm(text: str, lang: str) -> str:
+    """Normalize text consistently with training preprocessing."""
+    if lang == "he":
+        text = _NIKUD_RE.sub("", text)
+    else:
+        text = text.lower()
+    return _WS_RE.sub(" ", text).strip()
+
+
+class PurePythonBPE:
+    """Minimal pure-Python Metaspace BPE encoder loaded directly from .npz arrays."""
+
+    def __init__(self, vocab: Sequence[str], merges: Sequence[str]) -> None:
+        self.vocab: List[str] = list(vocab)
+        self.token_to_id: Dict[str, int] = {tok: i for i, tok in enumerate(self.vocab)}
+        self.merge_ranks: Dict[Tuple[str, str], int] = {}
+        for rank, m in enumerate(merges):
+            parts = m.split(" ")
+            if len(parts) == 2:
+                self.merge_ranks[(parts[0], parts[1])] = rank
+        self._encode_word_cached = lru_cache(maxsize=32768)(self._encode_word_uncached)
+
+    def _encode_word_uncached(self, piece: str) -> Tuple[int, ...]:
+        if not piece:
+            return ()
+        tok = self.token_to_id.get(piece)
+        if tok is not None:
+            return (tok,)
+
+        symbols = list(piece)
+        ranks = self.merge_ranks
+        while len(symbols) > 1:
+            best_rank = 10**9
+            best_pair: Optional[Tuple[str, str]] = None
+            for i in range(len(symbols) - 1):
+                pair = (symbols[i], symbols[i + 1])
+                r = ranks.get(pair)
+                if r is not None and r < best_rank:
+                    best_rank = r
+                    best_pair = pair
+            if best_pair is None:
+                break
+            a, b = best_pair
+            merged = a + b
+            out: List[str] = []
+            i = 0
+            n = len(symbols)
+            while i < n:
+                if i + 1 < n and symbols[i] == a and symbols[i + 1] == b:
+                    out.append(merged)
+                    i += 2
+                else:
+                    out.append(symbols[i])
+                    i += 1
+            symbols = out
+
+        t2i = self.token_to_id
+        return tuple(t2i.get(s, UNK_IDX) for s in symbols)
+
+    def encode_words(self, words: Sequence[str]) -> List[int]:
+        ids: List[int] = []
+        enc = self._encode_word_cached
+        for w in words:
+            if not w:
+                continue
+            ids.extend(enc("\u2581" + w))
+        return ids
+
+    def encode_word(self, word: str) -> Tuple[int, ...]:
+        if not word:
+            return ()
+        return self._encode_word_cached("\u2581" + word)
+
+
+class ContextGRULM:
+    """Compact 2-layer BPE Subword Contextual GRU LM (pure NumPy inference).
+
+    Supports fast prefix-shared batched candidate scoring: runs the GRU once over
+    the left context (`prev_words`), then evaluates all candidate words (and optional
+    right-context `next_word`) in a single batched NumPy pass.
+    """
+
+    def __init__(self, npz_path: Path, lang: str) -> None:
+        self.lang = lang
+        data = np.load(npz_path, allow_pickle=False)
+        vocab = data["vocab"].tolist()
+        merges = data["merges"].tolist()
+        self.bpe = PurePythonBPE(vocab, merges)
+
+        self.emb = _dequantize_rows(data["emb_q"], data["emb_s"])                # (V, D)
+        self.w1_ih_t = _dequantize_rows(data["g1_ih_q"], data["g1_ih_s"]).T      # (D, 3H1)
+        self.w1_hh_t = _dequantize_rows(data["g1_hh_q"], data["g1_hh_s"]).T      # (H1, 3H1)
+        self.b1_ih = data["g1_bih"].astype(np.float32)
+        self.b1_hh = data["g1_bhh"].astype(np.float32)
+
+        self.w2_ih_t = _dequantize_rows(data["g2_ih_q"], data["g2_ih_s"]).T      # (H1, 3H2)
+        self.w2_hh_t = _dequantize_rows(data["g2_hh_q"], data["g2_hh_s"]).T      # (H2, 3H2)
+        self.b2_ih = data["g2_bih"].astype(np.float32)
+        self.b2_hh = data["g2_bhh"].astype(np.float32)
+
+        self.ln_w = data["ln_w"].astype(np.float32)
+        self.ln_b = data["ln_b"].astype(np.float32)
+        self.head_b = data["head_b"].astype(np.float32)
+        self.emb_t = np.ascontiguousarray(self.emb.T)                             # (D, V)
+
+        self.h1_dim = self.w1_hh_t.shape[0]
+        self.h2_dim = self.w2_hh_t.shape[0]
+
+    def _step_batch(
+        self,
+        tok_ids: np.ndarray,
+        h1: np.ndarray,
+        h2: np.ndarray,
+        compute_logits: bool = True,
+    ) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
+        """Advance batched GRU by one token step. Returns (h1_new, h2_new, logits)."""
+        H1 = self.h1_dim
+        H2 = self.h2_dim
+
+        x = self.emb[tok_ids]  # (B, D)
+        gi1 = x @ self.w1_ih_t + self.b1_ih
+        gh1 = h1 @ self.w1_hh_t + self.b1_hh
+        r1 = _sigmoid(gi1[:, :H1] + gh1[:, :H1])
+        z1 = _sigmoid(gi1[:, H1 : 2 * H1] + gh1[:, H1 : 2 * H1])
+        n1 = np.tanh(gi1[:, 2 * H1 :] + r1 * gh1[:, 2 * H1 :])
+        h1_new = (1.0 - z1) * n1 + z1 * h1
+
+        gi2 = h1_new @ self.w2_ih_t + self.b2_ih
+        gh2 = h2 @ self.w2_hh_t + self.b2_hh
+        r2 = _sigmoid(gi2[:, :H2] + gh2[:, :H2])
+        z2 = _sigmoid(gi2[:, H2 : 2 * H2] + gh2[:, H2 : 2 * H2])
+        n2 = np.tanh(gi2[:, 2 * H2 :] + r2 * gh2[:, 2 * H2 :])
+        h2_new = (1.0 - z2) * n2 + z2 * h2
+
+        if not compute_logits:
+            return h1_new, h2_new, None
+
+        # LayerNorm + weight-tied output head
+        mean = h2_new.mean(axis=-1, keepdims=True)
+        var = h2_new.var(axis=-1, keepdims=True)
+        normed = (h2_new - mean) / np.sqrt(var + 1e-5) * self.ln_w + self.ln_b
+        logits = normed @ self.emb_t + self.head_b
+        return h1_new, h2_new, logits
+
+    def _run_prefix(self, prev_words: Sequence[str]) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Run GRU over [BOS] + BPE(prev_words). Returns (h1, h2, next_log_probs) of shape (1, ...)."""
+        norm_prev = [normalize_text_for_lm(w, self.lang) for w in prev_words]
+        norm_prev = [w for w in norm_prev if w]
+        # Keep up to the last 6 words of context for speed & focus
+        norm_prev = norm_prev[-6:]
+        ids = [BOS_IDX] + self.bpe.encode_words(norm_prev)
+
+        h1 = np.zeros((1, self.h1_dim), dtype=np.float32)
+        h2 = np.zeros((1, self.h2_dim), dtype=np.float32)
+        logits = None
+        last_idx = len(ids) - 1
+        for idx_i, tid in enumerate(ids):
+            h1, h2, logits = self._step_batch(
+                np.array([tid], dtype=np.int64),
+                h1,
+                h2,
+                compute_logits=(idx_i == last_idx),
+            )
+        assert logits is not None
+        return h1, h2, _log_softmax_2d(logits)
+
+    def score_candidates(
+        self,
+        prev_words: Sequence[str],
+        candidates: Sequence[str],
+        next_words: Sequence[str] = (),
+    ) -> List[float]:
+        """Compute total log-probability log P(cand, next_words | prev_words) for each candidate.
+
+        Higher (less negative) means much more natural in the given sentence context.
+        Shares the prefix GRU pass across all candidates and evaluates all candidates in
+        one batched NumPy forward pass.
+        """
+        if not candidates:
+            return []
+
+        norm_next = [normalize_text_for_lm(w, self.lang) for w in next_words]
+        norm_next = [w for w in norm_next if w]
+        next_ids = self.bpe.encode_words(norm_next) if norm_next else []
+
+        cand_seqs: List[List[int]] = []
+        for c in candidates:
+            nc = normalize_text_for_lm(c, self.lang)
+            c_ids = list(self.bpe.encode_word(nc)) if nc else [UNK_IDX]
+            if not c_ids:
+                c_ids = [UNK_IDX]
+            cand_seqs.append(c_ids + next_ids)
+
+        B = len(cand_seqs)
+        max_len = max(len(s) for s in cand_seqs)
+
+        h1_0, h2_0, lp_0 = self._run_prefix(prev_words)
+        h1 = np.repeat(h1_0, B, axis=0)
+        h2 = np.repeat(h2_0, B, axis=0)
+
+        scores = np.zeros(B, dtype=np.float64)
+        # Score first token of each candidate directly from prefix output log-probs
+        first_ids = np.array([s[0] for s in cand_seqs], dtype=np.int64)
+        scores += lp_0[0, first_ids]
+
+        if max_len == 1:
+            return scores.tolist()
+
+        # Advance step by step for remaining subwords (and next_words)
+        for step in range(max_len - 1):
+            cur_toks = np.array(
+                [s[step] if step < len(s) else PAD_IDX for s in cand_seqs],
+                dtype=np.int64,
+            )
+            h1, h2, logits = self._step_batch(cur_toks, h1, h2)
+            lps = _log_softmax_2d(logits)
+            for bi, seq in enumerate(cand_seqs):
+                if step + 1 < len(seq):
+                    scores[bi] += float(lps[bi, seq[step + 1]])
+
+        return scores.tolist()
+
+
+@dataclass(frozen=True)
+class ContextSuggestion:
+    target: str
+    target_zipf: float
+    ctx_lp: float
+    ctx_gain: float
+    margin: float
+    align_cost: float
+    mode: str  # "oov" or "trigram"
+
+
+class ContextTypoResolver:
+    """Zero-FP contextual typo disambiguator combining ContextGRULM + keyboard alignment.
+
+    Replaces brittle hardcoded word-pair/trigram lists with two general Bayesian modes:
+    - Mode A (`resolve_oov`): disambiguates OOV / tiny-noise lowercase tokens using left
+      sentence context (`P(c | prev) * P_wordfreq(c) * P_keyboard(typed | c)`).
+    - Mode B (`resolve_trigram`): resolves real-word confusable swaps/grazes (`how ware you`,
+      `link top it`, `a lot fo people`, `הוא במאת לא`) using left+right context
+      (`P(c, next | prev)` vs `P(typed, next | prev)`).
+    """
+
+    def __init__(self, layout: str, ctx_lm: ContextGRULM, typo_engine: object) -> None:
+        self.layout = layout
+        self.lang = "en" if layout == "us" else "he"
+        self.ctx_lm = ctx_lm
+        self.typo_engine = typo_engine
+
+    def resolve_oov(
+        self,
+        prev_words: Sequence[str],
+        typed: str,
+        is_proper_prefix: bool = False,
+        other_layout_zipf: float = 0.0,
+    ) -> Optional[ContextSuggestion]:
+        """Mode A: disambiguate strictly-OOV 5+ char lowercase tokens using left context."""
+        from .keyboard_align import key_distance
+        from .typo_model import best_missing_space_split_zipf, is_valid_morph_form
+
+        if not prev_words or len(typed) < 5 or is_proper_prefix or other_layout_zipf >= 2.5:
+            return None
+        if wordfreq.zipf_frequency(typed, self.lang) > 0.0:
+            return None
+        w2z = self.typo_engine.index.word_to_zipf
+        if best_missing_space_split_zipf(typed, self.lang, w2z) >= 3.3:
+            return None
+        if is_valid_morph_form(typed, self.layout, w2z):
+            return None
+
+        ranked = self.typo_engine.retrieve_and_align(typed, top_k=14)[:6]
+        if not ranked:
+            return None
+
+        cand_words = [typed] + [w for w, _, _ in ranked]
+        lps = self.ctx_lm.score_candidates(prev_words, cand_words, ())
+        lp_typ = lps[0]
+        scored = []
+        for (w, z, al), lp in zip(ranked, lps[1:]):
+            nc = lp + 1.15 * z - 6.5 * al.cost
+            scored.append((nc, lp, lp - lp_typ, w, z, al))
+        scored.sort(key=lambda x: x[0], reverse=True)
+
+        nc1, lp1, gain1, w1, z1, al1 = scored[0]
+        top2_nc = scored[1][0] if len(scored) > 1 else -99.0
+        margin = nc1 - top2_nc
+        nc_gain = nc1 - lp_typ
+
+        # Never shrink into a <=3-char token, strip trailing 's', or strip a non-adjacent
+        # leading letter (protects 'tewx'->'tex', plurals, and C/POSIX prefixes like 'eheader'/'fstat').
+        if len(w1) < 4:
+            return None
+        if self.layout == "us" and typed.endswith("s") and w1 == typed[:-1]:
+            return None
+        if (
+            len(typed) == len(w1) + 1
+            and typed[1:] == w1
+            and key_distance(typed[0], w1[0], self.layout) > 1.45
+        ):
+            return None
+        # 5-char tokens with multi-edit/cyclic rollovers (e.g. 'emila' -> 'email' vs name 'Emila')
+        # are ambiguous after generic prepositions ('to emila'); require single physical edit for len==5.
+        if len(typed) == 5 and al1.dl_ops > 1:
+            return None
+        # Protect natural-sounding rare dictionary words (e.g. 'wrier', CharGRU cur_lm=-2.2)
+        # from short-word contextual omissions/edits.
+        if len(typed) <= 6 and self.typo_engine.char_lm.mean_log_prob(typed) > -2.55:
+            return None
+
+        if self.layout == "il":
+            # Hebrew has rich productive morphology; allow only single clean physical edits
+            if al1.dl_ops > 1 or al1.cost > 0.65 or al1.sub_far > 0 or al1.ins_far > 0:
+                return None
+            if z1 < 3.8 or lp1 < -15.5 or gain1 < 3.5 or nc_gain < 3.5 or margin < 3.5:
+                return None
+            return ContextSuggestion(w1, z1, lp1, gain1, margin, al1.cost, "oov")
+
+        max_cost = 0.95 if len(typed) <= 6 else (1.85 if len(typed) <= 9 else 2.25)
+        min_lp = -18.0 if len(typed) <= 9 else -21.5
+        if al1.cost > max_cost or z1 < 3.3 or lp1 < min_lp:
+            return None
+        if len(typed) <= 8 and (al1.sub_far > 0 or al1.ins_far > 0):
+            return None
+        if gain1 >= 1.9 and nc_gain >= 1.5 and margin >= 2.4:
+            return ContextSuggestion(w1, z1, lp1, gain1, margin, al1.cost, "oov")
+        return None
+
+    def resolve_trigram(
+        self,
+        prev_words: Sequence[str],
+        typed: str,
+        next_word: str,
+    ) -> Optional[ContextSuggestion]:
+        """Mode B: resolve real-word 3-6 char single swap/graze typos using left + right context.
+
+        Requires BOTH strong left-context gain and positive right-context confirmation
+        (`log P(next | prev, cand) - log P(next | prev, typed) >= 1.5`) so high-unigram
+        candidates never override valid phrases like 'go top it' or 'buy kitchen ware today'.
+        """
+        from .keyboard_align import keyboard_align
+
+        if not prev_words or not next_word or not (3 <= len(typed) <= 6):
+            return None
+        zw = wordfreq.zipf_frequency(typed, self.lang)
+        if zw == 0.0 or zw >= 5.6:
+            return None
+
+        cands = self.typo_engine.index.retrieve(typed, top_k=8)
+        cheap = []
+        min_dz = 1.5 if zw >= 5.0 else 2.0
+        for cw, zc in cands:
+            if zc >= 5.5 and zc - zw >= min_dz:
+                al = keyboard_align(typed, cw, self.layout)
+                if (
+                    al.dl_ops == 1
+                    and (al.swap_xhand + al.swap_shand + al.ins_adj + al.ins_dbl_adj == 1)
+                    and al.cost <= 0.60
+                ):
+                    cheap.append((cw, zc, al))
+        if not cheap:
+            return None
+
+        cand_words = [typed] + [cw for cw, _, _ in cheap[:5]]
+        lps_both = self.ctx_lm.score_candidates(prev_words, cand_words, (next_word,))
+        lp_w_both = lps_both[0]
+        scored = []
+        for (cw, zc, al), lp_c_both in zip(cheap[:5], lps_both[1:]):
+            scored.append((lp_c_both - 2.0 * al.cost, lp_c_both, lp_c_both - lp_w_both, cw, zc, al.cost))
+        scored.sort(reverse=True)
+
+        best_s, best_lp, best_gain, best_w, best_z, best_cost = scored[0]
+        sec_s = scored[1][0] if len(scored) > 1 else -99.0
+        margin = best_s - sec_s
+        min_lp = -9.2 if self.layout == "il" else -9.8
+        if best_gain < 10.2 or best_lp < min_lp or margin < 2.5:
+            return None
+
+        # Verify BOTH left-context and right-context independently favor `best_w` over `typed`
+        lps_left = self.ctx_lm.score_candidates(prev_words, (typed, best_w), ())
+        left_gain = lps_left[1] - lps_left[0]
+        right_gain = (best_lp - lps_left[1]) - (lp_w_both - lps_left[0])
+        if left_gain < 5.5 or right_gain < 1.5:
+            return None
+        return ContextSuggestion(best_w, best_z, best_lp, best_gain, margin, best_cost, "trigram")

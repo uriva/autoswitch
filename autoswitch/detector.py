@@ -7,13 +7,15 @@ import bisect
 import itertools
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 import wordfreq
 
 from .config import load_ignore_words
+from .context_lm import ContextGRULM, ContextTypoResolver
 from .keycodes import KEY_SPACE, KeyStroke, render_keystrokes, string_to_keystrokes
 from .neural_lm import NeuralCharLM
+from .typo_model import NoisyChannelTypoEngine
 
 # Map XKB layout codes to ISO 639-1 language codes used by models & wordfreq
 LAYOUT_TO_LANG: Dict[str, str] = {
@@ -223,24 +225,6 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "formally",
         ),
     ),
-    # Lowercase 'comcics' after 'the' is an echoed-'c' insertion typo for 'comics'
-    # (e.g. "different angles like in the comcics" -> "in the comics"); the extra 'c'
-    # is neither an adjacent-key graze nor a distance-2 vowel echo, so minor typo abstains.
-    "comcics": (
-        (
-            frozenset({"the"}),
-            "comics",
-        ),
-    ),
-    # Lowercase 'priavaacyt' after 'a' is a triple-deletion typo for 'privacy'
-    # (e.g. "this is a priavaacyt violation" -> "a privacy violation"): deleting the
-    # stray 'a'/'a'/'t' is the only attested English outcome (next-best deletions z=0).
-    "priavaacyt": (
-        (
-            frozenset({"a"}),
-            "privacy",
-        ),
-    ),
     # Lowercase 'odnnt' after 'i' is the swap+echo typo for the apostrophe-less 'don't'
     # (e.g. "scanning a qr i odnnt" -> "i don't"); 'odnnt' is OOV everywhere else.
     "odnnt": (
@@ -410,17 +394,6 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
         (
             frozenset({"new"}),
             "reports",
-        ),
-    ),
-    # Lowercase 'thiguoght' after 'i' is a 3-edit typo for 'thought'
-    # (stray 'i'/'g' + u/o swap, e.g. "i thiguoght:" -> "i thought:"):
-    # 'thiguoght' is OOV everywhere (0 in wordfreq EN/HE, /usr/share/dict, PATH),
-    # and 'thought' (z=5.59) is the unique English match after 'i'.
-    # Other prev words and Title/UPPER forms stay untouched via the guard below.
-    "thiguoght": (
-        (
-            frozenset({"i"}),
-            "thought",
         ),
     ),
     # Lowercase 'thianks' after 'ok'/'okay'/'many' is a stray-'i' typo for 'thanks'
@@ -1775,6 +1748,8 @@ class LanguageDetector:
         self._en_anchor_vocab: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
         self._en_anag_vocab: Dict[str, List[Tuple[float, str]]] = {}
         self._en_long_p2_vocab: Dict[Tuple[str, int], List[Tuple[str, float]]] = {}
+        self._typo_engines: Dict[str, NoisyChannelTypoEngine] = {}
+        self._ctx_resolvers: Dict[str, ContextTypoResolver] = {}
         self._load_models()
 
     def _load_models(self) -> None:
@@ -1795,6 +1770,19 @@ class LanguageDetector:
                         self._en_anag_vocab,
                         self._en_long_p2_vocab,
                     ) = self._build_en_typo_indexes()
+
+                mlp_path = self._models_dir / f"typo_mlp_{lang}.npz"
+                typo_eng = NoisyChannelTypoEngine(
+                    layout=layout,
+                    char_lm=self._lms[layout],
+                    mlp_path=mlp_path if mlp_path.is_file() else None,
+                )
+                self._typo_engines[layout] = typo_eng
+
+                ctx_path = self._models_dir / f"ctx_lm_{lang}.npz"
+                if ctx_path.is_file():
+                    ctx_lm = ContextGRULM(ctx_path, lang)
+                    self._ctx_resolvers[layout] = ContextTypoResolver(layout, ctx_lm, typo_eng)
 
     @staticmethod
     def _build_prefix_sets(
@@ -1877,7 +1865,15 @@ class LanguageDetector:
     @property
     def model_info(self) -> str:
         langs = [LAYOUT_TO_LANG[l] for l in self._lms]
-        return f"CharGRU-LM({','.join(langs)}) + wordfreq"
+        parts = [f"CharGRU-LM({','.join(langs)})"]
+        mlp_langs = [LAYOUT_TO_LANG[l] for l, e in self._typo_engines.items() if e.scorer is not None]
+        if mlp_langs:
+            parts.append(f"TypoMLP({','.join(mlp_langs)})")
+        ctx_langs = [LAYOUT_TO_LANG[l] for l in self._ctx_resolvers]
+        if ctx_langs:
+            parts.append(f"ContextGRU-LM({','.join(ctx_langs)})")
+        parts.append("wordfreq")
+        return " + ".join(parts)
 
     def score_candidate(self, text: str, layout: str) -> CandidateScore:
         lang = LAYOUT_TO_LANG[layout]
@@ -8575,6 +8571,52 @@ class LanguageDetector:
                                 to_zipf=_single_token_zipf(best_ac_m, "en"),
                             )
 
+        # Generalized Learned Noisy-Channel Typo Model (Pillar 1: SkipBigramIndex + physical
+        # keyboard-aware weighted DP aligner + zero-FP calibrated TypoMLP for DL=1..4 recovery).
+        if (
+            picked is None
+            and not _filename_stem
+            and layout in self._typo_engines
+            and self._typo_engines[layout].scorer is not None
+            and not has_apos
+            and "." not in word.rstrip(".!?,;:'\")")
+            and len(low) >= 4
+            and core.islower()
+            and _is_clean_script_token(low, lang)
+            and cur_z < 2.2
+        ):
+            is_pref_ml = layout in self._common_prefixes and low in self._common_prefixes[layout]
+            other_layout = "il" if layout == "us" else "us"
+            other_lang = LAYOUT_TO_LANG.get(other_layout, "")
+            other_z_ml = 0.0
+            if other_lang:
+                other_word_ml = _strip_outer_punct(render_keystrokes(keys, other_layout), other_layout)
+                if other_word_ml:
+                    other_z_ml = _single_token_zipf(
+                        other_word_ml.lower() if other_lang == "en" else other_word_ml,
+                        other_lang,
+                    )
+            ml_pred = self._typo_engines[layout].suggest(
+                low,
+                cur_zipf=cur_z,
+                is_proper_prefix=is_pref_ml,
+                other_layout_zipf=other_z_ml,
+            )
+            if (
+                ml_pred is not None
+                and ml_pred.target != low
+                and ml_pred.target not in self.ignore_words
+            ):
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                dlm_ml = lm.mean_log_prob(ml_pred.target) - cur_lm
+                picked = (ml_pred.target, ml_pred.target_zipf, dlm_ml)
+                al_ml = ml_pred.align
+                if al_ml.del_cnt > 0 and al_ml.dl_ops == al_ml.del_cnt:
+                    kind = "omit"
+                else:
+                    kind = "ml"
+
         if picked is None:
             return None
 
@@ -9384,6 +9426,7 @@ class LanguageDetector:
         prev_keys: List[KeyStroke],
         cur_keys: List[KeyStroke],
         layout: str,
+        prev_context_words: Sequence[str] = (),
     ) -> Optional[Tuple[TypoDecision, bool]]:
         """Disambiguate a genuinely ambiguous typo using its immediate neighbor word.
         Returns `(TypoDecision, replaces_prev_word)`:
@@ -9469,6 +9512,43 @@ class LanguageDetector:
                         ),
                         True,
                     )
+            # Pillar 2 (Mode A): Generalized Neural Context LM OOV disambiguation for Hebrew
+            if (
+                "il" in self._ctx_resolvers
+                and len(l2) >= 5
+                and not w1.endswith((".", "!", "?", ";", ":", ","))
+                and _is_clean_script_token(l1, "he")
+                and _is_clean_script_token(l2, "he")
+                and w2 not in self.ignore_words
+                and l2 not in self.ignore_words
+            ):
+                is_pref_he = "il" in self._common_prefixes and l2 in self._common_prefixes["il"]
+                us_alt_he = _strip_outer_punct(render_keystrokes(cur_keys, "us"), "us")
+                other_z_he = _single_token_zipf(us_alt_he.lower(), "en") if us_alt_he else 0.0
+                ctx_prev_he = [w for w in prev_context_words if w and _is_clean_script_token(w, "he")][-3:] + [l1]
+                he_ctx = self._ctx_resolvers["il"].resolve_oov(
+                    ctx_prev_he,
+                    l2,
+                    is_proper_prefix=is_pref_he,
+                    other_layout_zipf=other_z_he,
+                )
+                if he_ctx is not None and he_ctx.target != l2 and he_ctx.target not in self.ignore_words:
+                    idx2_he = w2.find(c2)
+                    fixed_w2_he = w2[:idx2_he] + he_ctx.target + w2[idx2_he + len(c2) :]
+                    k2_he = string_to_keystrokes(fixed_w2_he, layout)
+                    if k2_he and fixed_w2_he != w2:
+                        return (
+                            TypoDecision(
+                                layout=layout,
+                                from_text=w2,
+                                to_text=fixed_w2_he,
+                                keys=k2_he,
+                                kind="ctx",
+                                reason=f"typo:ctx(neural-oov, lp:{he_ctx.ctx_lp:.1f}, gain:{he_ctx.ctx_gain:+.1f}, m:{he_ctx.margin:+.1f})",
+                                to_zipf=he_ctx.target_zipf,
+                            ),
+                            False,
+                        )
             return None
 
         # 1) Lookbehind: prev_word disambiguates cur_word (zero extra backspaces)
@@ -9608,7 +9688,7 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "emila", "repots", "thiguoght", "thianks", "shoipping", "nelines", "coed", "ware", "textent", "godo") or c2.islower())
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "odnnt", "emila", "repots", "thianks", "shoipping", "nelines", "coed", "ware", "textent", "godo") or c2.islower())
             and (l2 not in ("ware", "emila") or not w1.endswith((".", "!", "?", ";", ":", ",")))
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
@@ -9685,6 +9765,49 @@ class LanguageDetector:
                             True,
                         )
 
+        # 3) Pillar 2 (Mode A): Generalized Neural Context LM OOV disambiguation for English.
+        # Strictly lowercase + unpunctuated left neighbor protects Title/UPPER proper nouns
+        # ('Emila', 'EMILA'), sentence-initial words, and punctuated clauses ('an, emila').
+        if (
+            "us" in self._ctx_resolvers
+            and c2.islower()
+            and len(l2) >= 4
+            and not w1.endswith((".", "!", "?", ";", ":", ","))
+            and _is_clean_script_token(l1, "en")
+            and _is_clean_script_token(l2, "en")
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+        ):
+            is_pref_en = "us" in self._common_prefixes and l2 in self._common_prefixes["us"]
+            il_alt_en = _strip_outer_punct(render_keystrokes(cur_keys, "il"), "il")
+            other_z_en = _single_token_zipf(il_alt_en, "he") if il_alt_en else 0.0
+            ctx_prev_en = [
+                w.lower() for w in prev_context_words if w and _is_clean_script_token(w.lower(), "en")
+            ][-3:] + [l1]
+            en_ctx = self._ctx_resolvers["us"].resolve_oov(
+                ctx_prev_en,
+                l2,
+                is_proper_prefix=is_pref_en,
+                other_layout_zipf=other_z_en,
+            )
+            if en_ctx is not None and en_ctx.target != l2 and en_ctx.target not in self.ignore_words:
+                idx2_en = w2.find(c2)
+                fixed_w2_en = w2[:idx2_en] + en_ctx.target + w2[idx2_en + len(c2) :]
+                k2_en = string_to_keystrokes(fixed_w2_en, layout)
+                if k2_en and fixed_w2_en != w2:
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=w2,
+                            to_text=fixed_w2_en,
+                            keys=k2_en,
+                            kind="ctx",
+                            reason=f"typo:ctx(neural-oov, lp:{en_ctx.ctx_lp:.1f}, gain:{en_ctx.ctx_gain:+.1f}, m:{en_ctx.margin:+.1f})",
+                            to_zipf=en_ctx.target_zipf,
+                        ),
+                        False,
+                    )
+
         return None
 
     def suggest_trigram_context_typo(
@@ -9693,6 +9816,7 @@ class LanguageDetector:
         prev_keys: List[KeyStroke],
         cur_keys: List[KeyStroke],
         layout: str,
+        prev_context_words: Sequence[str] = (),
     ) -> Optional[Tuple[TypoDecision, int]]:
         """Disambiguate a high-precision 3-word English or Hebrew context typo that is ambiguous
         in a 2-word window. Returns `(TypoDecision, replaces_prev_count)`:
@@ -9770,6 +9894,39 @@ class LanguageDetector:
                         ),
                         1,
                     )
+            # Pillar 2 (Mode B): Generalized Neural Context LM trigram disambiguation for Hebrew
+            if (
+                "il" in self._ctx_resolvers
+                and w1 == c1
+                and w0.endswith(c0)
+                and w2.startswith(c2)
+                and not w0.endswith((".", "!", "?", ";", ":", ","))
+                and _is_clean_script_token(c0, "he")
+                and _is_clean_script_token(c1, "he")
+                and _is_clean_script_token(c2, "he")
+                and w0 not in self.ignore_words
+                and c0 not in self.ignore_words
+                and w1 not in self.ignore_words
+                and w2 not in self.ignore_words
+                and c2 not in self.ignore_words
+            ):
+                ctx_prev_he_t = [w for w in prev_context_words if w and _is_clean_script_token(w, "he")][-3:] + [c0]
+                he_tri = self._ctx_resolvers["il"].resolve_trigram(ctx_prev_he_t, c1, c2)
+                if he_tri is not None and he_tri.target != c1 and he_tri.target not in self.ignore_words:
+                    k_tri_he = string_to_keystrokes(he_tri.target, layout)
+                    if k_tri_he:
+                        return (
+                            TypoDecision(
+                                layout=layout,
+                                from_text=f"{w1} {w2}",
+                                to_text=f"{he_tri.target} {w2}",
+                                keys=k_tri_he + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                                kind="ctx",
+                                reason=f"typo:ctx(neural-tri, lp:{he_tri.ctx_lp:.1f}, gain:{he_tri.ctx_gain:+.1f})",
+                                to_zipf=he_tri.target_zipf,
+                            ),
+                            1,
+                        )
             return None
 
         l0, l1, l2 = c0.lower(), c1.lower(), c2.lower()
@@ -10297,6 +10454,45 @@ class LanguageDetector:
                     ),
                     1,
                 )
+
+        # Pillar 2 (Mode B): Generalized Neural Context LM trigram disambiguation for English
+        # real-word single swaps & adjacent grazes ('how ware you' -> 'how are you',
+        # 'i want top go' -> 'i want to go', 'going ot the' -> 'going to the', etc.).
+        if (
+            "us" in self._ctx_resolvers
+            and c1.islower()
+            and c2.islower()
+            and w1 == c1
+            and w2.startswith(c2)
+            and not w0.endswith((".", "!", "?", ";", ":", ","))
+            and _is_clean_script_token(l0, "en")
+            and _is_clean_script_token(l1, "en")
+            and _is_clean_script_token(l2, "en")
+            and w0.lower() not in self.ignore_words
+            and l0 not in self.ignore_words
+            and w1 not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+        ):
+            ctx_prev_en_t = [
+                w.lower() for w in prev_context_words if w and _is_clean_script_token(w.lower(), "en")
+            ][-3:] + [l0]
+            en_tri = self._ctx_resolvers["us"].resolve_trigram(ctx_prev_en_t, l1, l2)
+            if en_tri is not None and en_tri.target != l1 and en_tri.target not in self.ignore_words:
+                k_tri_en = string_to_keystrokes(en_tri.target, layout)
+                if k_tri_en:
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=f"{w1} {w2}",
+                            to_text=f"{en_tri.target} {w2}",
+                            keys=k_tri_en + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                            kind="ctx",
+                            reason=f"typo:ctx(neural-tri, lp:{en_tri.ctx_lp:.1f}, gain:{en_tri.ctx_gain:+.1f})",
+                            to_zipf=en_tri.target_zipf,
+                        ),
+                        1,
+                    )
 
         return None
 

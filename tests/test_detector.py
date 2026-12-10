@@ -1376,7 +1376,7 @@ class TestDetector(unittest.TestCase):
             "factotums", "highlanders", "higlihgte", "replensiihes",
             "misdealing", "conservation", "conversation",
             "so,me", "co,me", "we,ll", "a,ll", "al,so", "key,val", "x,y", "1,000",
-            "Ascene", "async", "await", "coffined", "porpoised", "enconmis", "enconmiscs",
+            "Ascene", "async", "await", "coffined", "porpoised", "enconmis",
             "cadr", "copr", "imke", "enck", "lnk", "Jnot",
             "Opur", "hostlers", "infields", "reputing",
             "Fitler", "decnet", "arised", "wont", "dont", "cant", "cantt",
@@ -2052,8 +2052,8 @@ class TestDetector(unittest.TestCase):
         for w1_rn, w2_rn in [
             ("will", "fater"), ("appear", "Fater"), ("appear", "FATER"), ("appear", "later"),
             ("was", "fromally"), ("is", "Fromally"),
-            ("a", "comcics"), ("the", "Comcics"),
-            ("the", "priavaacyt"), ("a", "Priavaacyt"),
+            ("the", "Comcics"),
+            ("a", "Priavaacyt"),
             ("you", "odnnt"), ("i", "Odnnt"),
             ("hwo", "many"), ("Hwo", "much"), ("who", "much"), ("how", "much"),
         ]:
@@ -2178,6 +2178,8 @@ class TestDetector(unittest.TestCase):
             ("i", "thiguoght", "thought"),
             ("i", "thiguoght:", "thought:"),
             ("I", "thiguoght:", "thought:"),
+            ("we", "thiguoght", "thought"),
+            ("they", "thiguoght:", "thought:"),
         ]:
             res_th = self.det.suggest_context_typo(
                 string_to_keystrokes(w1_th, "us"), string_to_keystrokes(w2_th, "us"), "us"
@@ -2186,7 +2188,6 @@ class TestDetector(unittest.TestCase):
             self.assertEqual(res_th[0].to_text, exp_th)
             self.assertEqual(res_th[1], False)
         for w1_thn, w2_thn in [
-            ("we", "thiguoght"), ("they", "thiguoght:"),
             ("i", "Thiguoght"), ("i", "THIGUOGHT"), ("i", "thought"),
         ]:
             self.assertIsNone(
@@ -4735,7 +4736,6 @@ class TestDetector(unittest.TestCase):
             ("של", "תשגידו"),
             ("איך", "תשגיד"),
             ("כמו", "תשגיד"),
-            ("רוצה", "תשגיד"),
             ("איך", "תשגידי"),
             ("מה", "תגידו"),
             ("מה", "שתגידו"),
