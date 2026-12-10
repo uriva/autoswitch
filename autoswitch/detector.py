@@ -249,6 +249,20 @@ _EN_CTX_AFTER_PREV: Dict[str, Tuple[Tuple[frozenset, str], ...]] = {
             "don't",
         ),
     ),
+    # Lowercase 'emila' after unambiguous email determiners/modifiers is the 3-char cyclic
+    # rollover typo for 'email' (e.g. "got an emila:" -> "got an email:", "via emila" ->
+    # "via email"). Standalone 'emila', Title-Case 'Emila', ALL-CAPS 'EMILA', and
+    # punctuated prev ('an, emila') stay untouched to protect the given name 'Emila'
+    # and DL=1 neighbors ('emily'/'emilia'/'emil').
+    "emila": (
+        (
+            frozenset({
+                "an", "via", "unread", "incoming", "confirmation",
+                "verification", "notification", "spam", "phishing", "forwarded",
+            }),
+            "email",
+        ),
+    ),
     # Lowercase 'yu' in unambiguous English contexts -> 'you' (never touches capitalized surname 'Yu')
     "yu": (
         (
@@ -9525,8 +9539,8 @@ class LanguageDetector:
             and l2 not in self.ignore_words
             # Never touch capitalized surnames/acronyms ('Yu'/'YU', 'Ou'/'OU', 'SE'/'Se', 'TIS'/'Tis',
             # 'TST'/'Tst', 'BNE'/'Bne', 'IU'/'Iu', 'OTO'/'Oto')
-            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "repots", "thiguoght", "thianks", "shoipping", "nelines", "coed", "ware", "textent", "godo") or c2.islower())
-            and (l2 != "ware" or not w1.endswith((".", "!", "?", ";", ":", ",")))
+            and (l2 not in ("yu", "ou", "se", "tis", "tst", "bne", "iu", "oto", "loko", "fromp", "ata", "fomr", "egenerate", "vwindow", "fater", "fromally", "comcics", "priavaacyt", "odnnt", "emila", "repots", "thiguoght", "thianks", "shoipping", "nelines", "coed", "ware", "textent", "godo") or c2.islower())
+            and (l2 not in ("ware", "emila") or not w1.endswith((".", "!", "?", ";", ":", ",")))
             and (c2.islower() or (len(c2) >= 2 and c2[0].isupper() and c2[1:].islower()))
         ):
             for prev_set, replacement in _EN_CTX_AFTER_PREV[l2]:

@@ -4967,6 +4967,71 @@ class TestDetector(unittest.TestCase):
         finally:
             self.det.ignore_words = orig_ignore
 
+    def test_en_an_emila_context_typo_and_safety(self) -> None:
+        """Report #1 (Dec 10 04:27): context disambiguation for lowercase 'emila' -> 'email'
+        (3-char cyclic rollover 'ail' -> 'ila') after unambiguous email determiners/modifiers
+        ('an', 'via', 'unread', 'incoming', 'confirmation', 'verification', 'notification',
+        'spam', 'phishing', 'forwarded'), preserving outer punctuation ('emila:' -> 'email:').
+        Protects standalone 'emila', Title-Case/UPPER 'Emila'/'EMILA', punctuated prev
+        ('an, emila', 'an. emila'), name contexts ('hi/dear/from/to/by/my emila'), and
+        DL=1 neighbors ('emilia', 'emily', 'emil')."""
+        for prev_w in (
+            "an", "An", "via", "unread", "incoming", "confirmation",
+            "verification", "notification", "spam", "phishing", "forwarded",
+        ):
+            for cur_w, exp in [("emila", "email"), ("emila:", "email:"), ("emila.", "email.")]:
+                rc = self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_w, "us"),
+                    string_to_keystrokes(cur_w, "us"),
+                    "us",
+                )
+                self.assertIsNotNone(rc, f"Expected context fix for '{prev_w} {cur_w}'")
+                self.assertEqual(rc[0].to_text, exp)
+                self.assertFalse(rc[1])
+
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("emila", "us"), "us"))
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("emila:", "us"), "us"))
+
+        for prev_w, cur_w in [
+            ("an", "Emila"),
+            ("an", "EMILA"),
+            ("an", "Emila:"),
+            ("an,", "emila"),
+            ("an.", "emila"),
+            ("an:", "emila"),
+            ("hi", "emila"),
+            ("dear", "emila"),
+            ("from", "emila"),
+            ("to", "emila"),
+            ("by", "emila"),
+            ("my", "emila"),
+            ("an", "emilia"),
+            ("an", "emily"),
+            ("an", "emil"),
+            ("an", "email"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_w, "us"),
+                    string_to_keystrokes(cur_w, "us"),
+                    "us",
+                ),
+                f"False positive context fix for '{prev_w} {cur_w}'",
+            )
+
+        orig_ignore = self.det.ignore_words
+        try:
+            self.det.ignore_words = {"emila"}
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes("an", "us"),
+                    string_to_keystrokes("emila:", "us"),
+                    "us",
+                )
+            )
+        finally:
+            self.det.ignore_words = orig_ignore
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

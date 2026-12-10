@@ -4939,6 +4939,34 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_tok, "us"), trailing_space=True))
             self.assertEqual(ds.text, f"other {safe_tok} ", f"False positive replay on {safe_tok!r}")
 
+    def test_en_an_emila_passthrough_replay_and_safety(self) -> None:
+        """End-to-end passthrough replay for Report #1 (Dec 10 04:27):
+        - Exact sequence '/new\\ngot an emila: ' -> '/new\\ngot an email: ' on Space boundary.
+        - Idle pause on 'got an emila:' (after typing ':') -> 'got an email:'.
+        - Safety: 'hi emila', 'from emila', 'an Emila', 'an, emila', 'my emila' stay untouched."""
+        # 1) Exact Report #1 Space-boundary replay
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("/new", "us"), trailing_space=False))
+        dm1.process_events([d1.physical_event(KEY_ENTER, 1), d1.physical_event(KEY_ENTER, 0)])
+        for w in ("got", "an", "emila:"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "/new\ngot an email: ")
+
+        # 2) Idle-pause fix once ':' closes 'emila:'
+        d2, dm2 = self._make_daemon("us")
+        for w in ("got", "an"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("emila:", "us"), trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.45))
+        self.assertEqual(d2.text, "got an email:")
+
+        # 3) Safety replays
+        for phrase in ("hi emila", "from emila", "an Emila", "an, emila", "my emila"):
+            ds, dms = self._make_daemon("us")
+            for w in phrase.split(" "):
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{phrase} ", f"False positive replay on {phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
