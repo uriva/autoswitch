@@ -5553,6 +5553,13 @@ class LanguageDetector:
                             (_single_token_zipf(oc, lang) for oc in cands_ins if oc != cand_m[0]),
                             default=0.0,
                         )
+                        if (
+                            not has_apos
+                            and low[0] != low[1]
+                            and _keys_adjacent(low[0], low[1], key_pos)
+                            and low[1:] != cand_m[0]
+                        ):
+                            other_ins_z = max(other_ins_z, _single_token_zipf(low[1:], lang))
                         if (cand_m[1] - other_ins_z) >= 1.3:
                             picked = cand_m
                             kind = "insert"
@@ -6351,6 +6358,21 @@ class LanguageDetector:
                                     )
                                     if (cand_ae2[1] - other_del_z_ae2) >= 1.3:
                                         picked = cand_ae2
+            if (
+                picked is not None
+                and not has_apos
+                and len(low) >= 4
+                and key_pos
+                and low[0] != low[1]
+                and _keys_adjacent(low[0], low[1], key_pos)
+                and low[1:] != picked[0]
+            ):
+                # cands_ins excludes index 0 (low[1:]) to avoid unwanted prefix stripping,
+                # so check low[1:] explicitly as an equal-cost adjacent-key deletion rival
+                # (e.g. 'ghold': 'hold' z=5.19 vs 'gold' z=5.17; 'ghave': 'have' vs 'gave';
+                # 'מנראה': 'נראה' vs 'מראה'). Abstain here and let ContextGRU-LM disambiguate.
+                if (picked[1] - _single_token_zipf(low[1:], lang)) < 1.3:
+                    picked = None
             if picked is not None:
                 kind = "insert"
 
@@ -6695,6 +6717,24 @@ class LanguageDetector:
                     allow_compound=False,
                     min_best_lm=-2.05,
                 )
+            if picked is not None and cands_ins:
+                # Mirror rival check: cands_ins_lead is a singleton {low[1:]}, so verify it
+                # clears genuine LM-improving adjacent-key deletion rivals in cands_ins by >= 1.3 Zipf
+                # (e.g. 'hyear': 'year' z=5.96 vs 'hear' z=5.23 Δlm=+1.38; 'tgreat': 'great' vs 'treat'),
+                # while preserving clear winners whose rival worsens LM ('eright' -> 'right' vs 'eight' Δlm=-0.15).
+                if cur_lm is None:
+                    cur_lm = lm.mean_log_prob(low)
+                other_ins_lead_z = max(
+                    (
+                        _single_token_zipf(oc, lang)
+                        for oc in cands_ins
+                        if oc != picked[0] and lm.mean_log_prob(oc) > cur_lm
+                    ),
+                    default=0.0,
+                )
+                min_lead_gap = 1.8 if other_ins_lead_z >= 4.0 else 1.3
+                if (picked[1] - other_ins_lead_z) < min_lead_gap:
+                    picked = None
             if picked is not None:
                 kind = "insert"
         if (
@@ -7047,7 +7087,8 @@ class LanguageDetector:
                         ),
                         default=0.0,
                     )
-                    if (bz_la - other_del_la) >= 1.0:
+                    min_la_gap = 1.8 if other_del_la >= 4.0 else 1.0
+                    if (bz_la - other_del_la) >= min_la_gap:
                         if cur_lm is None:
                             cur_lm = lm.mean_log_prob(low)
                         tlm_la = lm.mean_log_prob(base_la)
@@ -7859,8 +7900,12 @@ class LanguageDetector:
                         scored_2e.sort(reverse=True)
                         if len(scored_2e) == 1 or (scored_2e[0][0] - scored_2e[1][0]) >= 0.30:
                             _, best_z_2e, dlm_2e, best_2e = scored_2e[0]
-                            picked = (best_2e, best_z_2e, dlm_2e)
-                            kind = "edit2"
+                            # Never emit a 2-edit rewrite (or a DL=1 deletion reached via swap+del)
+                            # when dropping low[0] yields an equally strong 1-edit word
+                            # (e.g. 'bgetting': 'getting' z=5.57 vs 'betting' z=4.00).
+                            if (best_z_2e - _single_token_zipf(drop_first, lang)) >= 1.3:
+                                picked = (best_2e, best_z_2e, dlm_2e)
+                                kind = "edit2"
                 if picked is None and cands_swap and cur_lm <= -2.75:
                     # Pure double adjacent-swap on 8+ char OOV English words into compound/tech/brand
                     # words whose CharGRU LM is moderately negative (e.g. 'cluodfalre' -> 'cloudflare',

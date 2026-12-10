@@ -789,6 +789,127 @@ class TestMLModels(unittest.TestCase):
             daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
         self.assertEqual(desktop.text, "are you able to track our twitter campaigns ")
 
+    def test_ml_leading_mash_rival_guard_and_context_disambiguation(self) -> None:
+        """Report #17: cands_ins / cands_ins_mash / cands_ins_lead must respect equal-cost
+        adjacent-key leading rivals ('ghold': 'hold' z=5.19 vs 'gold' z=5.17, 'ghave', 'hyour',
+        'fgood', 'tgreat', 'fgive', 'rfound', 'hyear', 'swent', 'מנראה', 'הבמקום', 'גדברים'),
+        abstaining standalone instead of blindly picking the wrong twin, while Mode A
+        ContextTypoResolver resolves unambiguous contexts ('let's ghold' -> 'hold')."""
+        # 1) Standalone suggest_minor_typo must abstain on ambiguous EN & HE leading-pair mashes
+        for raw_en in (
+            "ghold",
+            "ghave",
+            "hyour",
+            "mjust",
+            "fgood",
+            "tgreat",
+            "fgive",
+            "rfound",
+            "hyear",
+            "swent",
+            "bgetting",
+        ):
+            ks = string_to_keystrokes(raw_en, "us")
+            self.assertIsNone(
+                self.det.suggest_minor_typo(ks, "us"),
+                f"Standalone minor typo should abstain on ambiguous leading mash {raw_en!r}",
+            )
+            self.assertIsNone(
+                self.det.suggest_minor_typo(ks, "us", mash_pairs=[(0, 1)]),
+                f"Standalone mash minor typo should abstain on ambiguous leading mash {raw_en!r}",
+            )
+
+        for raw_he in ("מנראה", "הבמקום", "גדברים", "אעליו", "עכולם", "הבעולם", "הבארץ", "הבזמן"):
+            ks_he = string_to_keystrokes(raw_he, "il")
+            self.assertIsNone(
+                self.det.suggest_minor_typo(ks_he, "il"),
+                f"Standalone minor typo should abstain on ambiguous HE leading mash {raw_he!r}",
+            )
+
+        # Preserve clear LM-backed leading fix whose cands_ins rival degrades LM ('eright?' -> 'right?')
+        dec_er = self.det.suggest_minor_typo(string_to_keystrokes("eright?", "us"), "us")
+        self.assertIsNotNone(dec_er)
+        self.assertEqual(dec_er.to_text, "right?")
+
+        # 2) Mode A ContextGRU-LM resolves unambiguous leading-pair adjacent mashes
+        for prev_s, raw_w, exp_w in [
+            (("let's",), "ghold", "hold"),
+            (("in",), "hyour", "your"),
+            (("to",), "fgive", "give"),
+            (("they",), "rfound", "found"),
+            (("didn't",), "hyear", "hear"),
+            (("i", "am"), "bgetting", "getting"),
+        ]:
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_s[-1], "us"),
+                string_to_keystrokes(raw_w, "us"),
+                "us",
+                prev_context_words=prev_s[:-1],
+            )
+            self.assertIsNotNone(res, f"Expected Mode A leading-mash fix on {prev_s} + {raw_w!r}")
+            self.assertEqual(res[0].to_text, exp_w)
+            self.assertFalse(res[1])
+
+        # 3) Safety: C/POSIX 'ftell', ambiguous contexts, TitleCase, and intentionally skipped tokens stay untouched
+        for prev_s, safe_w in [
+            (("call",), "ftell"),
+            (("use",), "ftell"),
+            (("the",), "ftell"),
+            (("with",), "ftell"),
+            (("return",), "ftell"),
+            (("you", "call"), "ftell"),
+            (("solid",), "ghold"),
+            (("buy", "some"), "ghold"),
+            (("we",), "mjust"),
+            (("a",), "tgreat"),
+            (("he",), "swent"),
+            (("eat", "some"), "fgood"),
+            (("within", "an"), "hyour"),
+            (("let's",), "Ghold"),
+            (("have", "the"), "rproxy"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_s[-1], "us"),
+                    string_to_keystrokes(safe_w, "us"),
+                    "us",
+                    prev_context_words=prev_s[:-1],
+                ),
+                f"False positive leading-mash ctx fix on {prev_s} + {safe_w!r}",
+            )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("poylymarket", "us"), "us")
+        )
+
+        # 4) End-to-end daemon passthrough replays
+        cfg = Config(
+            enabled=True,
+            layouts=["us", "il"],
+            min_word_length=2,
+            key_delay_ms=0.0,
+            pre_delete_settle_ms=0.0,
+            switch_settle_ms=0.0,
+            switch_timeout_ms=100.0,
+        )
+        for typed_phrase, expected in [
+            ("let's ghold for bob's cooldown", "let's hold for bob's cooldown "),
+            ("in hyour account", "in your account "),
+            ("call ftell now", "call ftell now "),
+            ("solid ghold ring", "solid ghold ring "),
+        ]:
+            desktop = SimulatedPassthroughDesktop(initial_layout="us")
+            self.det.ignore_words = set()
+            daemon = RetypeDaemon(
+                config=cfg,
+                layout_mgr=desktop,
+                detector=self.det,
+                monitor=desktop,
+                vkbd=desktop,
+            )
+            for w in typed_phrase.split(" "):
+                daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(desktop.text, expected, f"Replay mismatch for {typed_phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

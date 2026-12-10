@@ -91,13 +91,23 @@ def best_missing_space_split_zipf(word: str, lang: str, word_to_zipf: Dict[str, 
     return best
 
 
-def is_valid_morph_form(word: str, layout: str, word_to_zipf: Dict[str, float]) -> bool:
+def is_valid_morph_form(
+    word: str,
+    layout: str,
+    word_to_zipf: Dict[str, float],
+    skip_code_lead_prefix: bool = False,
+) -> bool:
     """True if `word` decomposes cleanly into a productive affix + real stem (or code/tech compound)."""
     n = len(word)
     if layout == "us":
         # Protect C/POSIX/tech single-letter-prefixed identifiers ('ctime', 'fstat', 'fclose',
         # 'fgets', 'epoll', 'rtime', 'vcode', 'ebook', 'iphone', 'uinput').
-        if 5 <= n <= 8 and word[0] in _EN_CODE_LEAD_PREFIXES and word_to_zipf.get(word[1:], 0.0) >= 3.8:
+        if (
+            not skip_code_lead_prefix
+            and 5 <= n <= 8
+            and word[0] in _EN_CODE_LEAD_PREFIXES
+            and word_to_zipf.get(word[1:], 0.0) >= 3.8
+        ):
             return True
         for pre in _EN_MORPH_PREFIXES:
             lp = len(pre)
