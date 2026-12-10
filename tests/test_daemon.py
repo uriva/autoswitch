@@ -5688,6 +5688,58 @@ class TestDaemonPassthrough(unittest.TestCase):
             exp_prefix = (" ".join(prefix_words) + " ") if prefix_words else ""
             self.assertEqual(ds.text, f"{exp_prefix}{w_typed} {nxt} ", f"False positive replay on {ds.text!r}")
 
+    def test_report2_hebrew_sofit_split_false_positive_passthrough_replay(self) -> None:
+        """Report #2 (Dec 10 21:04): after sending Hebrew prose + clicking to reset context,
+        typing 'tldr ' while stuck in IL ('אךגר ') must NOT be falsely split into 'אך גר '
+        (and stays back_correctable in word_chain); unseen Hebrew sofit-typo tokens ('בןגר ',
+        'פעםים ', 'בןקר ', 'אךשר ', 'הםקום ') also avoid false splitting, while real Hebrew
+        missing-space pairs ('שםיש ', 'איךזה ', 'איןבעיה ', 'שלוםלך ', 'שלוםעולם ') still split."""
+        # 1) Exact passthrough replay of Report #2: Hebrew sentence + click + 'tldr ' ('אךגר ')
+        d, dm = self._make_daemon("us")
+        t = 1000.0
+        for ks_word, trig in [
+            (string_to_keystrokes("kt", "us"), KEY_SPACE),
+            (string_to_keystrokes("מוזר", "il"), KEY_SPACE),
+            (string_to_keystrokes("אני", "il"), KEY_SPACE),
+            (string_to_keystrokes("יוצא", "il"), KEY_SPACE),
+            (string_to_keystrokes("עכישו", "il"), KEY_ENTER),
+        ]:
+            evs = _tap_keystrokes(d, ks_word, trailing_space=False)
+            evs.extend([d.physical_event(trig, 1), d.physical_event(trig, 0)])
+            dm.process_events(evs)
+        self.assertEqual(d.layout, "il")
+        self.assertEqual(d.text, "לא מוזר אני יוצא עכשיו\n")
+        # Pointer click resets context (word_chain empty)
+        dm.process_events([
+            RawKeyEvent(code=BTN_LEFT, value=1, timestamp=t + 13.1, device_name="mouse", is_pointer=True),
+            RawKeyEvent(code=BTN_LEFT, value=0, timestamp=t + 13.2, device_name="mouse", is_pointer=True),
+        ])
+        # Type 'tldr ' in IL ('אךגר ') — must NOT corrupt into 'אך גר '
+        dm.process_events(_tap_keystrokes(d, string_to_keystrokes("tldr", "us"), trailing_space=True))
+        self.assertEqual(d.text, "לא מוזר אני יוצא עכשיו\nאךגר ")
+        self.assertTrue(dm._word_chain and dm._word_chain[-1].back_correctable)
+
+        # 2) Unseen Hebrew sofit-typo tokens must not be falsely split on Space or punctuated idle
+        for tok in ("אךגר", "בןגר", "פעםים", "בןקר", "אךשר", "הםקום"):
+            ds, dms = self._make_daemon("il")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(tok + ".", "il"), trailing_space=False))
+            self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 1.0))
+            dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds.text, f"{tok}. ", f"False positive HE sofit split replay on {tok!r}")
+
+        # 3) Real Hebrew missing-space pairs must still split cleanly on Space in Hebrew prose
+        for merged, expected in (
+            ("שםיש", "זה שם יש "),
+            ("איךזה", "זה איך זה "),
+            ("איןבעיה", "זה אין בעיה "),
+            ("שלוםלך", "זה שלום לך "),
+            ("שלוםעולם", "זה שלום עולם "),
+        ):
+            dr, dmr = self._make_daemon("il")
+            dmr.process_events(_tap_keystrokes(dr, string_to_keystrokes("זה", "il"), trailing_space=True))
+            dmr.process_events(_tap_keystrokes(dr, string_to_keystrokes(merged, "il"), trailing_space=True))
+            self.assertEqual(dr.text, expected, f"Expected HE missing-space replay split on {merged!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

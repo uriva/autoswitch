@@ -5828,6 +5828,67 @@ class TestDetector(unittest.TestCase):
             )
         )
 
+    def test_report2_hebrew_sofit_split_rival_guard_and_safety(self) -> None:
+        """Report #2 (Dec 10 21:04): Hebrew sofit_at_split missing-space guard must not
+        falsely split low-probability Hebrew bigrams that have a competing 1-char Hebrew
+        internal-sofit typo rival ('אךגר' -> 'אתגר'/'tldr', 'בןגר' -> 'בוגר'/'cidr',
+        'אךשר' -> 'אפשר', 'אןתה' -> 'אותה', 'בןקר' -> 'בוקר', 'אךמול' -> 'אתמול',
+        'כןראה' -> 'כנראה', 'פעםים' -> 'פעמים', 'הםקום' -> 'המקום', 'הםלך' -> 'המלך',
+        'הןלך' -> 'הולך'), while preserving all real Hebrew missing-space splits
+        (including 'הםלא', 'שםיש', 'לךמה', 'ביןאדם', 'איןבעיה', 'שלוםלך', 'כןכן', 'גםיש', 'איןמה')."""
+        # 1) Must NOT falsely split low-probability sofit_at_split tokens with a strong
+        #    single-word Hebrew sofit typo rival (including Report #2's 'אךגר' / 'tldr')
+        for blocked in (
+            "אךגר",   # Report #2: 'tldr' in IL / 'אתגר' (z=4.27), lp('גר'|'אך')=-8.00
+            "בןגר",   # 'cidr' in IL / 'בוגר' (z=4.48), lp('גר'|'בן')=-8.10
+            "אןתה",   # 'אותה' (z=5.97) adj-key sofit typo -> was 'אן תה'
+            "אךשר",   # 'אפשר' (z=5.87) adj-key sofit typo -> was 'אך שר'
+            "שםנו",   # 'שלנו' (z=5.86) adj-key sofit typo -> was 'שם נו'
+            "עםיו",   # 'עליו' (z=5.74) adj-key sofit typo -> was 'עם יו'
+            "בךבד",   # 'בלבד' (z=5.55) adj-key sofit typo -> was 'בך בד'
+            "בןקר",   # 'בוקר' (z=5.23) adj-key sofit typo -> was 'בן קר'
+            "אךמול",  # 'אתמול' (z=5.20) adj-key sofit typo -> was 'אך מול'
+            "מיןחד",  # 'מיוחד' (z=5.20) adj-key sofit typo -> was 'מין חד'
+            "כןראה",  # 'כנראה' (z=5.40) medial->sofit typo -> was 'כן ראה'
+            "הםקום",  # 'המקום' (z=5.37) medial->sofit typo -> was 'הם קום'
+            "פעםים",  # 'פעמים' (z=5.37) medial->sofit typo -> was 'פעם ים'
+            "קטןים",  # 'קטנים' (z=5.08) medial->sofit typo -> was 'קטן ים'
+            "הםלך",   # 'המלך' (z=5.30) medial->sofit typo -> was 'הם לך'
+            "הןלך",   # 'הולך' (z=5.46) adj-key sofit typo -> was 'הן לך'
+        ):
+            ks = string_to_keystrokes(blocked, "il")
+            self.assertIsNotNone(ks)
+            self.assertIsNone(
+                self.det.suggest_missing_space_typo(ks, "il"),
+                f"False positive HE sofit missing-space split on {blocked!r}",
+            )
+
+        # 2) Real Hebrew missing-space pairs must still split cleanly (including pairs whose
+        #    sofit position has a real rival word but high ContextGRU bigram probability)
+        for merged, expected in (
+            ("איןבעיה", "אין בעיה"),
+            ("גםאני", "גם אני"),
+            ("איךזה", "איך זה"),
+            ("שלוםלך", "שלום לך"),
+            ("איןלי", "אין לי"),
+            ("ביןאדם", "בין אדם"),
+            ("לךמה", "לך מה"),
+            ("גםזה", "גם זה"),
+            ("איןמה", "אין מה"),
+            ("גםיש", "גם יש"),
+            ("שםיש", "שם יש"),
+            ("הםלא", "הם לא"),
+            ("כןכן", "כן כן"),
+            ("לךואז", "לך ואז"),
+            ("שלוםעולם", "שלום עולם"),
+            ("בדרךכלל", "בדרך כלל"),
+        ):
+            ks = string_to_keystrokes(merged, "il")
+            self.assertIsNotNone(ks)
+            res = self.det.suggest_missing_space_typo(ks, "il")
+            self.assertIsNotNone(res, f"Expected HE missing-space split for {merged!r}")
+            self.assertEqual(res.to_text, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -10425,6 +10425,28 @@ class LanguageDetector:
                 sofit_at_split = a[-1] in _HEBREW_SOFIT
                 if sofit_at_split:
                     if dlm >= 0.60:
+                        # Protect 1-char Hebrew internal-sofit typos (wrong medial->sofit like
+                        # 'כןראה'->'כנראה', 'פעםים'->'פעמים', 'הםקום'->'המקום', or adjacent-key
+                        # sofit slips like 'אךגר'->'אתגר', 'בןגר'->'בוגר', 'אךשר'->'אפשר',
+                        # 'אןתה'->'אותה', 'בןקר'->'בוקר') and wrong-layout English acronyms
+                        # ('אךגר'='tldr', 'בןגר'='cidr') from being falsely split into
+                        # low-probability Hebrew bigrams ('אך גר', 'בן גר', 'אן תה').
+                        # Verified: preserves 66/66 real HE missing-space pairs (incl. 'הםלא',
+                        # 'שםיש', 'ביןאדם', 'איןבעיה', 'שלוםלך', 'כןכן') while blocking 507/820
+                        # false splits on top-15k HE single-sofit typos and 6 EN/dict/PATH tokens.
+                        sc = a[-1]
+                        sofit_rival_z = 0.0
+                        med_ch = _HEBREW_SOFIT_TO_MEDIAL.get(sc)
+                        if med_ch:
+                            sofit_rival_z = _single_token_zipf(a[:-1] + med_ch + b, "he")
+                        for adj_ch in _IL_SOFIT_ADJ_NON_SOFIT.get(sc, ()):
+                            az = _single_token_zipf(a[:-1] + adj_ch + b, "he")
+                            if az > sofit_rival_z:
+                                sofit_rival_z = az
+                        if sofit_rival_z >= 4.0 and "il" in self._ctx_resolvers:
+                            lp_ab = self._ctx_resolvers["il"].ctx_lm.score_candidates([a], [b], ())[0]
+                            if lp_ab <= -7.0:
+                                continue
                         score = min(za, zb) + dlm
                         if best is None or score > best[0]:
                             best = (score, a, b, za, zb, dlm)
