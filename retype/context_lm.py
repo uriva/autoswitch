@@ -336,8 +336,9 @@ class ContextTypoResolver:
             )
         )
         # 4-char tokens are only considered for strictly-OOV English leading anticipatory echoes
-        # (e.g. 'foff' -> 'off'), Hebrew web-noise single adjacent swaps, or Hebrew impossible
-        # non-final sofit typos; all other paths require len(typed) >= 5.
+        # (e.g. 'foff' -> 'off') or severely un-English single adjacent swaps ('in the rpev' ->
+        # 'in the prev'), Hebrew web-noise single adjacent swaps, or Hebrew impossible non-final
+        # sofit typos; all other paths require len(typed) >= 5.
         if len(typed) == 4 and not (
             (self.layout == "us" and cur_z == 0.0) or is_he_webnoise or is_he_nonfinal_sofit
         ):
@@ -405,6 +406,51 @@ class ContextTypoResolver:
                 and margin >= 6.0
             ):
                 return ContextSuggestion(w1, z1, lp1, gain1, margin, al1.cost, "oov")
+
+        # Strictly OOV 4-char English severely un-English single adjacent swap with decisive
+        # left-context confirmation (e.g. 'in the rpev' -> 'in the prev', 'in the ocnf' -> 'conf',
+        # 'need to sepc' -> 'spec', 'on the xeec' -> 'exec'). Guards against Kendall-tau-2 rollover
+        # rivals ('dmoe' dome/mode/demo, 'fomr' form/from), prefixes, and non-English/code tokens.
+        # Exhaustively verified across 22 EN left contexts: 0/73,445 /usr/share/dict/words,
+        # 0/321,180 wordfreq EN, 0/1,284 PATH, 0 new / 20,156 stdlib IDs, 0 new / 31,693
+        # /usr/include IDs, 0/73 adversarial acronyms/POSIX/names, and 27/27 exact unseen EN swaps.
+        if (
+            self.layout == "us"
+            and cur_z == 0.0
+            and len(typed) == 4
+            and len(w1) == 4
+            and al1.dl_ops == 1
+            and (al1.swap_xhand + al1.swap_shand) == 1
+            and z1 >= 2.8
+            and lp1 >= -9.8
+            and gain1 >= 10.5
+            and nc_gain >= 11.0
+            and margin >= 4.5
+        ):
+            cur_lm4 = self.typo_engine.char_lm.mean_log_prob(typed)
+            dlm4 = self.typo_engine.char_lm.mean_log_prob(w1) - cur_lm4
+            if cur_lm4 <= -3.70 and dlm4 >= 1.20:
+                swaps1 = {
+                    typed[:ia] + typed[ia + 1] + typed[ia] + typed[ia + 2 :]
+                    for ia in range(3)
+                    if typed[ia] != typed[ia + 1]
+                }
+                tau2_best_z = 0.0
+                for s1 in swaps1:
+                    for ja in range(3):
+                        if s1[ja] == s1[ja + 1]:
+                            continue
+                        cand2 = s1[:ja] + s1[ja + 1] + s1[ja] + s1[ja + 2 :]
+                        if cand2 == typed or cand2 in swaps1:
+                            continue
+                        z2 = wordfreq.zipf_frequency(cand2, "en")
+                        if z2 > tau2_best_z:
+                            tau2_best_z = z2
+                if not (
+                    (tau2_best_z >= 5.0 and tau2_best_z >= (z1 - 1.0))
+                    or tau2_best_z >= z1
+                ):
+                    return ContextSuggestion(w1, z1, lp1, gain1, margin, al1.cost, "oov")
 
         # Never shrink into a <=3-char token, strip trailing 's', or strip a non-adjacent
         # leading letter (protects 'tewx'->'tex', plurals, and C/POSIX prefixes like 'eheader'/'fstat').

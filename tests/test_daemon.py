@@ -5511,6 +5511,60 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms8.process_events([ds8.physical_event(KEY_SPACE, 1), ds8.physical_event(KEY_SPACE, 0)])
             self.assertEqual(ds8.text, f"{safe8} ", f"False positive replay on {safe8!r}")
 
+    def test_report13_rpev_to_prev_passthrough_replay_and_safety(self) -> None:
+        """Report #13 (Dec 10 18:54): exact passthrough replay of 'in the rpev ' (Space trigger)
+        and idle-pause replay of 'in the rpev' must fix 'rpev' -> 'prev', generalize to unseen
+        4-char OOV swaps ('in the ocnf ', 'need to sepc '), and leave standalone 'rpev ',
+        Title/UPPER ('in the Rpev ', 'in the RPEV '), code tokens ('in the rpev.py '), and
+        ambiguous/POSIX tokens ('in the dmoe ', 'in the vdev ', 'in the rlim ') untouched."""
+        # 1) Exact Space-triggered passthrough replay of Report #13
+        d1, dm1 = self._make_daemon("us")
+        for w in ("in", "the", "rpev"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "in the prev ")
+
+        # 2) Idle-pause replay without trailing Space (same ending 'v', non-prefix)
+        d2, dm2 = self._make_daemon("us")
+        for w in ("in", "the"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("rpev", "us"), trailing_space=False))
+        self.assertEqual(d2.text, "in the rpev")
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 1.0))
+        self.assertEqual(d2.text, "in the prev")
+
+        # 3) Unseen generalization replays
+        for phrase, expected in [
+            ("in the ocnf", "in the conf "),
+            ("need to sepc", "need to spec "),
+            ("on the xeec", "on the exec "),
+        ]:
+            dg, dmg = self._make_daemon("us")
+            for w in phrase.split():
+                dmg.process_events(_tap_keystrokes(dg, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(dg.text, expected, f"Expected unseen 4-char ctx swap for {phrase!r}")
+
+        # 4) Safety replays: standalone 'rpev', Title/UPPER, code tokens, tau2 & POSIX IDs
+        for safe_phrase in (
+            "rpev",
+            "in the Rpev",
+            "in the RPEV",
+            "in the rpev.py",
+            "in the rpev_id",
+            "in the dmoe",
+            "in the fomr",
+            "in the vdev",
+            "in the rlim",
+            "in the opst",
+        ):
+            ds, dms = self._make_daemon("us")
+            words = safe_phrase.split()
+            for w in words[:-1]:
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(words[-1], "us"), trailing_space=False))
+            self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 1.0))
+            dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds.text, f"{safe_phrase} ", f"False positive replay on {safe_phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

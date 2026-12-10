@@ -5536,6 +5536,92 @@ class TestDetector(unittest.TestCase):
                 f"False positive HE internal ']' fix on {safe8!r}",
             )
 
+    def test_report13_en_4char_oov_contextual_swap_and_safety(self) -> None:
+        """Report #13 (Dec 10 18:54): 'in the rpev ' -> 'in the prev ' via Mode A
+        ContextTypoResolver.resolve_oov 4-char strictly-OOV severely un-English single
+        adjacent swap with decisive left context. Generalizes to unseen dev/prose 4-char
+        swaps while protecting standalone 'rpev', Kendall-tau-2 rollovers ('dmoe'/'fomr'),
+        real words/names, POSIX/code identifiers, Title/UPPER, and punctuated boundaries."""
+        for prev_w, typ, exp in [
+            (["in", "the"], "rpev", "prev"),
+            (["in", "the"], "rpev.", "prev."),
+            (["use", "the"], "rpev", "prev"),
+            (["check", "the"], "rpev", "prev"),
+            (["in", "the"], "ocnf", "conf"),
+            (["need", "to"], "sepc", "spec"),
+            (["on", "the"], "xeec", "exec"),
+            (["in", "the"], "ocmm", "comm"),
+            (["in", "the"], "ocnt", "cont"),
+            (["in", "the"], "rpov", "prov"),
+            (["in", "the"], "ocmb", "comb"),
+            (["in", "the"], "egrm", "germ"),
+            (["in", "the"], "hpys", "phys"),
+            (["in", "the"], "omrn", "morn"),
+        ]:
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_w[-1], "us"),
+                string_to_keystrokes(typ, "us"),
+                "us",
+                prev_context_words=tuple(prev_w[:-1]),
+            )
+            self.assertIsNotNone(res, f"Expected 4-char OOV ctx swap fix for {prev_w} + {typ!r}")
+            self.assertEqual(res[0].to_text, exp)
+            self.assertFalse(res[1])
+
+        # Safety: standalone 'rpev' (no left context) stays untouched
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("rpev", "us"), "us"))
+
+        # Safety: Title/UPPER, punctuated left context, code tokens, ambiguous tau2 rollovers,
+        # nearby real words, POSIX/stdlib/include/PATH identifiers, and names stay untouched
+        for prev_s, safe_tok in [
+            (["in", "the"], "Rpev"),
+            (["in", "the"], "RPEV"),
+            (["in", "the."], "rpev"),
+            (["in", "the,"], "rpev"),
+            (["in", "the"], "rpev.py"),
+            (["in", "the"], "rpev_id"),
+            (["in", "the"], "rpev2"),
+            (["in", "the"], "prev"),
+            (["in", "the"], "prep"),
+            (["in", "the"], "rev"),
+            (["in", "the"], "dmoe"),
+            (["use", "a"], "dmoe"),
+            (["in", "the"], "fomr"),
+            (["in", "the"], "rcae"),
+            (["in", "the"], "eflt"),
+            (["in", "the"], "eplt"),
+            (["in", "the"], "lbip"),
+            (["in", "the"], "omti"),
+            (["in", "the"], "rpod"),
+            (["in", "the"], "rseq"),
+            (["in", "the"], "pgrp"),
+            (["in", "the"], "vdev"),
+            (["in", "the"], "ptmx"),
+            (["in", "the"], "wtmp"),
+            (["in", "the"], "rlim"),
+            (["in", "the"], "spwd"),
+            (["in", "the"], "sbrk"),
+            (["in", "the"], "ohsa"),
+            (["in", "the"], "widl"),
+            (["in", "the"], "apid"),
+            (["in", "the"], "edns"),
+            (["in", "the"], "opst"),
+            (["in", "the"], "rgid"),
+            (["in", "the"], "setp"),
+            (["in", "the"], "uriv"),
+            (["in", "the"], "dvir"),
+            (["in", "the"], "tzvi"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_s[-1], "us"),
+                    string_to_keystrokes(safe_tok, "us"),
+                    "us",
+                    prev_context_words=tuple(prev_s[:-1]),
+                ),
+                f"False positive 4-char OOV ctx swap on {prev_s} + {safe_tok!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
