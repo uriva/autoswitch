@@ -82,7 +82,7 @@ from .keycodes import (
     render_keystrokes,
 )
 from .platform_factory import create_platform_backends
-from .reports import FlightRecorder, append_report
+from .reports import FlightRecorder, append_report, summarize_word_timing
 from .tray import BaseTray, TrayController, create_tray
 
 log = logging.getLogger("autoswitch")
@@ -260,6 +260,8 @@ class AutoSwitchDaemon:
         self._key_down_ts: Dict[int, float] = {}
         self._repeat_delay_s: float = _get_compositor_repeat_delay_s()
         self._word_buf: List[KeyStroke] = []
+        self._word_key_down_ts: List[float] = []
+        self._word_key_up_ts: List[Optional[float]] = []
         self._word_mash_pairs: List[Tuple[int, int]] = []
         self._word_lead_echo_arm: Optional[Tuple[int, float]] = None
         self._word_lead_echo_bounced: bool = False
@@ -371,6 +373,8 @@ class AutoSwitchDaemon:
 
     def _clear_buffer(self, clear_history: bool = True) -> None:
         self._word_buf.clear()
+        self._word_key_down_ts.clear()
+        self._word_key_up_ts.clear()
         self._word_mash_pairs.clear()
         self._word_lead_echo_arm = None
         self._word_lead_echo_bounced = False
@@ -995,6 +999,8 @@ class AutoSwitchDaemon:
                     delete_count, replay_keys, decision.to_layout
                 )
                 self._word_buf = list(cur_replay_keys)
+                self._word_key_down_ts.clear()
+                self._word_key_up_ts.clear()
                 self._word_mash_pairs.clear()
                 self._word_lead_echo_arm = None
                 self._word_lead_echo_bounced = False
@@ -1294,6 +1300,8 @@ class AutoSwitchDaemon:
                 self._word_buf = tail_keys
             else:
                 self._word_buf = list(typo.keys)
+            self._word_key_down_ts.clear()
+            self._word_key_up_ts.clear()
             self._word_mash_pairs.clear()
             self._word_lead_echo_arm = None
             self._word_lead_echo_bounced = False
@@ -1837,11 +1845,16 @@ class AutoSwitchDaemon:
     ) -> None:
         keys = list(self._word_buf)
         mash_pairs = tuple(self._word_mash_pairs)
+        word_timing = summarize_word_timing(
+            self._word_key_down_ts, self._word_key_up_ts, mash_pairs
+        )
         lead_echo_bounced = self._word_lead_echo_bounced
         word_first_key_ts = self._word_first_key_ts
         poisoned = self._buf_poisoned
         prior_chain = list(self._word_chain)
         self._word_buf.clear()
+        self._word_key_down_ts.clear()
+        self._word_key_up_ts.clear()
         self._word_mash_pairs.clear()
         self._word_lead_echo_arm = None
         self._word_lead_echo_bounced = False
@@ -2370,6 +2383,7 @@ class AutoSwitchDaemon:
                         context_words=context_words,
                         word_keys=keys,
                         trigger=trigger,
+                        timing=word_timing,
                         extra={
                             "kind": typo.kind,
                             "ok": ok_t,
@@ -2451,6 +2465,7 @@ class AutoSwitchDaemon:
                 context_words=context_words,
                 word_keys=keys,
                 trigger=trigger,
+                timing=word_timing,
             )
             self._forward(trigger.code, 1)
             if completed.back_correctable:
@@ -2575,6 +2590,7 @@ class AutoSwitchDaemon:
             context_words=context_words,
             word_keys=keys,
             trigger=trigger,
+            timing=word_timing,
             extra={
                 "ok": ok,
                 "prefix_words": [pw.text for pw, _ in prefix_words],
@@ -2838,6 +2854,9 @@ class AutoSwitchDaemon:
                 "to_text": self._last_auto.to_text,
                 "reason": self._last_auto.reason,
             }
+        buf_timing = summarize_word_timing(
+            self._word_key_down_ts, self._word_key_up_ts, self._word_mash_pairs
+        )
         state = {
             "enabled": self.enabled,
             "passthrough": self._passthrough,
@@ -2845,6 +2864,7 @@ class AutoSwitchDaemon:
             "word_mid_switched": self._word_mid_switched,
             "word_buf_keys": [[ks.code, ks.shift] for ks in self._word_buf],
             "word_buf_rendered": buf_rendered,
+            "word_buf_timing": buf_timing,
             "word_chain": word_chain_data,
             "last_auto": last_auto_data,
             "config": {
@@ -2874,6 +2894,7 @@ class AutoSwitchDaemon:
             current_layout=current_layout,
             state=state,
             score_keys_fn=_score_keys,
+            ml_trace_fn=self.detector.trace_ml_word,
             strip_trailing_key=strip_trailing_key,
         )
         saved = append_report(snapshot, path=self._reports_path)
@@ -2951,7 +2972,13 @@ class AutoSwitchDaemon:
             shift=bool(self._held_shift),
             mods=self._held_mods,
             is_pointer=ev.is_pointer,
+            device=ev.device_name,
         )
+        if val == 0 and self._word_buf and len(self._word_key_up_ts) == len(self._word_buf):
+            for idx_u in range(len(self._word_buf) - 1, -1, -1):
+                if self._word_buf[idx_u].code == code and self._word_key_up_ts[idx_u] is None:
+                    self._word_key_up_ts[idx_u] = ev.timestamp
+                    break
 
         # Mouse button press clears buffer (pointer devices are never grabbed)
         if code in MOUSE_BUTTONS:
@@ -3240,6 +3267,10 @@ class AutoSwitchDaemon:
                 return
             if self._word_buf:
                 self._word_buf.pop()
+                if self._word_key_down_ts:
+                    self._word_key_down_ts.pop()
+                if self._word_key_up_ts:
+                    self._word_key_up_ts.pop()
                 if self._word_mash_pairs:
                     buf_len = len(self._word_buf)
                     self._word_mash_pairs = [(a, b) for a, b in self._word_mash_pairs if b < buf_len]
@@ -3263,6 +3294,8 @@ class AutoSwitchDaemon:
                         if ks.code == KEY_SPACE:
                             last_space = idx
                     self._word_buf = list(prev.keys[last_space + 1 :])
+                    self._word_key_down_ts.clear()
+                    self._word_key_up_ts.clear()
                     self._word_mash_pairs.clear()
                     self._word_lead_echo_arm = None
                     self._word_lead_echo_bounced = False
@@ -3480,6 +3513,8 @@ class AutoSwitchDaemon:
                 self._forward(code, val)
                 if not self._word_buf:
                     self._word_first_key_ts = time.monotonic()
+                    self._word_key_down_ts.clear()
+                    self._word_key_up_ts.clear()
                     self._word_mash_pairs.clear()
                     self._word_lead_echo_arm = None
                     self._word_lead_echo_bounced = False
@@ -3521,6 +3556,8 @@ class AutoSwitchDaemon:
                         idx = len(self._word_buf)
                         self._word_mash_pairs.append((idx - 1, idx))
                 self._word_buf.append(ks)
+                self._word_key_down_ts.append(ev.timestamp)
+                self._word_key_up_ts.append(None)
                 self._word_idle_corrected = False
             else:
                 self._forward(code, val)

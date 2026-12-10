@@ -10958,3 +10958,99 @@ class LanguageDetector:
             )
 
         return None
+
+    def trace_ml_word(
+        self,
+        keys: List[KeyStroke],
+        layout: str,
+        prev_words: Sequence[str] = (),
+    ) -> Optional[Dict[str, object]]:
+        """Lazy diagnostic trace of Pillar 1 (TypoMLP) + Pillar 2 (ContextGRU-LM) for issue reports.
+
+        Called only on user-triggered report snapshots (zero runtime overhead during normal typing).
+        """
+        if layout not in self._typo_engines or not keys:
+            return None
+        word = render_keystrokes(keys, layout)
+        if not word:
+            return None
+        lang = LAYOUT_TO_LANG.get(layout)
+        if not lang:
+            return None
+        core = _strip_outer_punct(word, layout)
+        if not core or len(core) < 3 or not _is_clean_script_token(core, lang):
+            return None
+        low = core.lower() if layout == "us" else core
+        eng = self._typo_engines[layout]
+        cur_z = _single_token_zipf(low, lang)
+        cur_lm = eng.char_lm.mean_log_prob(low)
+        w2z = eng.index.word_to_zipf
+
+        from .typo_model import best_missing_space_split_zipf, is_valid_morph_form
+
+        gates: List[str] = []
+        if cur_z >= 2.2:
+            gates.append(f"cur_z:{cur_z:.2f}>=2.2")
+        if layout in self._common_prefixes and low in self._common_prefixes[layout]:
+            gates.append("common_prefix")
+        ms_z = best_missing_space_split_zipf(low, lang, w2z)
+        if ms_z >= 3.3:
+            gates.append(f"missing_space:{ms_z:.2f}")
+        if is_valid_morph_form(low, layout, w2z):
+            gates.append("morph")
+
+        ranked = eng.retrieve_and_align(low, top_k=8)[:3]
+        top_cands = [
+            [cw, round(cz, 2), al.dl_ops, round(al.cost, 2)]
+            for cw, cz, al in ranked
+        ]
+        trace: Dict[str, object] = {
+            "core": low,
+            "cur_zipf": round(cur_z, 2),
+            "cur_lm": round(cur_lm, 3),
+            "top_cands": top_cands,
+        }
+        if gates:
+            trace["gates"] = gates
+
+        pred = eng.predict(low, cur_zipf=cur_z)
+        if pred is not None:
+            thr = eng.scorer.threshold if eng.scorer is not None else 1.0
+            trace["mlp"] = {
+                "target": pred.target,
+                "z": round(pred.target_zipf, 2),
+                "prob": round(pred.prob, 4),
+                "thr": round(thr, 4),
+                "dl": pred.align.dl_ops,
+                "cost": round(pred.align.cost, 2),
+            }
+
+        ctx_res = self._ctx_resolvers.get(layout)
+        clean_prev = [
+            (w.lower() if layout == "us" else w)
+            for w in (_strip_outer_punct(pw, layout) for pw in prev_words)
+            if w and _is_clean_script_token(w, lang)
+        ][-4:]
+        if ctx_res is not None and clean_prev and ranked:
+            cand_words = [low] + [cw for cw, _, _ in ranked]
+            lps = ctx_res.ctx_lm.score_candidates(clean_prev, cand_words, ())
+            lp_typ = lps[0]
+            scored = sorted(
+                (
+                    (lp + 1.15 * cz - 6.5 * al.cost, lp, lp - lp_typ, cw, cz, al.cost)
+                    for (cw, cz, al), lp in zip(ranked, lps[1:])
+                ),
+                reverse=True,
+            )
+            nc1, lp1, gain1, w1, z1, c1 = scored[0]
+            margin = nc1 - (scored[1][0] if len(scored) > 1 else -99.0)
+            trace["ctx"] = {
+                "prev": clean_prev,
+                "top": w1,
+                "z": round(z1, 2),
+                "lp": round(lp1, 2),
+                "gain": round(gain1, 2),
+                "margin": round(margin, 2),
+                "cost": round(c1, 2),
+            }
+        return trace

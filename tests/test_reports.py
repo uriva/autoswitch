@@ -284,6 +284,87 @@ class TestIssueReporting(unittest.TestCase):
                 self.assertIn("Cleared 1", buf.getvalue())
                 self.assertEqual(load_reports(rpath), [])
 
+    def test_report_captures_timing_cps_device_and_ml_trace(self) -> None:
+        import dataclasses
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rpath = Path(tmp) / "reports.jsonl"
+            desktop, daemon = self._make_daemon("us", reports_file=rpath)
+
+            # Type "personal neded" with controlled timestamps and an overlap in "neded"
+            t0 = 100.0
+            evs = []
+            for ch in "personal":
+                ks = string_to_keystrokes(ch, "us")[0]
+                evs.append(dataclasses.replace(desktop.physical_event(ks.code, 1), timestamp=t0, device_name="Keychron K2"))
+                evs.append(dataclasses.replace(desktop.physical_event(ks.code, 0), timestamp=t0 + 0.05, device_name="Keychron K2"))
+                t0 += 0.10
+            evs.append(dataclasses.replace(desktop.physical_event(KEY_SPACE, 1), timestamp=t0, device_name="Keychron K2"))
+            evs.append(dataclasses.replace(desktop.physical_event(KEY_SPACE, 0), timestamp=t0 + 0.04, device_name="Keychron K2"))
+            t0 += 0.12
+            # Type "neded" with 15ms overlap between 'n' and 'e'
+            k_n, k_e, k_d = [string_to_keystrokes(c, "us")[0].code for c in "ned"]
+            evs.extend([
+                dataclasses.replace(desktop.physical_event(k_n, 1), timestamp=t0, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_e, 1), timestamp=t0 + 0.015, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_n, 0), timestamp=t0 + 0.060, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_e, 0), timestamp=t0 + 0.075, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_d, 1), timestamp=t0 + 0.110, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_d, 0), timestamp=t0 + 0.155, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_e, 1), timestamp=t0 + 0.200, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_e, 0), timestamp=t0 + 0.250, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_d, 1), timestamp=t0 + 0.300, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(k_d, 0), timestamp=t0 + 0.350, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(KEY_SPACE, 1), timestamp=t0 + 0.400, device_name="Keychron K2"),
+                dataclasses.replace(desktop.physical_event(KEY_SPACE, 0), timestamp=t0 + 0.440, device_name="Keychron K2"),
+            ])
+            # Also leave an active buffer word ("scrol") unsubmitted before capturing
+            t_buf = t0 + 0.55
+            for ch in "scrol":
+                ks = string_to_keystrokes(ch, "us")[0]
+                evs.append(dataclasses.replace(desktop.physical_event(ks.code, 1), timestamp=t_buf, device_name="Keychron K2"))
+                evs.append(dataclasses.replace(desktop.physical_event(ks.code, 0), timestamp=t_buf + 0.04, device_name="Keychron K2"))
+                t_buf += 0.08
+            daemon.process_events(evs)
+
+            # Capture via double-tap Right Ctrl
+            for _ in range(2):
+                daemon.process_events([
+                    desktop.physical_event(KEY_RIGHTCTRL, 1),
+                    desktop.physical_event(KEY_RIGHTCTRL, 0),
+                ])
+
+            reports = load_reports(rpath)
+            self.assertEqual(len(reports), 1)
+            rep = reports[0]
+            self.assertIn("capture_dt_ms", rep)
+            self.assertIsNotNone(rep["idle_since_last_event_ms"])
+            self.assertTrue(any(e.get("device") == "Keychron K2" for e in rep["events"]))
+
+            # Check timing & ml_trace on kept OOV word "neded"
+            neded_dec = next(d for d in rep["decisions"] if d["from_text"] == "neded")
+            self.assertIn("timing", neded_dec)
+            t_info = neded_dec["timing"]
+            self.assertEqual(t_info["n_keys"], 5)
+            self.assertGreater(t_info["cps"], 5.0)
+            self.assertEqual(t_info["iki_ms"][0], 15)
+            self.assertEqual(t_info["overlaps"], [[0, 1, 15]])
+            self.assertEqual(t_info["mash_pairs"], [[0, 1]])
+
+            self.assertIn("ml_trace", neded_dec)
+            tr = neded_dec["ml_trace"]
+            self.assertEqual(tr["core"], "neded")
+            self.assertIn("mlp", tr)
+            self.assertIn("ctx", tr)
+            self.assertEqual(tr["ctx"]["prev"], ["personal"])
+
+            # Active in-progress buffer must also have timing + ml_trace
+            st = rep["state"]
+            self.assertIn("word_buf_timing", st)
+            self.assertEqual(st["word_buf_timing"]["n_keys"], 5)
+            self.assertIn("word_buf_ml_trace", st)
+            self.assertEqual(st["word_buf_ml_trace"]["core"], "scrol")
+
 
 if __name__ == "__main__":
     unittest.main()

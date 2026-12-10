@@ -8,7 +8,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Set, Tuple
+from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .config import reports_path
 from .keycodes import KeyStroke, keycode_name, render_keystrokes
@@ -27,6 +27,7 @@ class RecordedEvent:
     shift: bool
     mods: Tuple[int, ...]
     is_pointer: bool = False
+    device: str = ""
 
 
 @dataclass
@@ -43,6 +44,45 @@ class RecordedDecision:
     word_keys: Optional[List[Tuple[int, bool]]] = None
     trigger: Optional[Tuple[int, bool]] = None
     extra: Optional[Dict[str, Any]] = None
+    timing: Optional[Dict[str, Any]] = None
+
+
+def summarize_word_timing(
+    down_ts: Sequence[float],
+    up_ts: Sequence[Optional[float]],
+    mash_pairs: Sequence[Tuple[int, int]] = (),
+) -> Optional[Dict[str, Any]]:
+    """Compute compact physical keystroke timing & typing-speed stats for a word buffer."""
+    n = len(down_ts)
+    if n == 0:
+        return None
+    iki_ms = [int(round((down_ts[i] - down_ts[i - 1]) * 1000.0)) for i in range(1, n)]
+    hold_ms: List[Optional[int]] = []
+    for i in range(n):
+        u = up_ts[i] if i < len(up_ts) else None
+        if u is not None and u >= down_ts[i]:
+            hold_ms.append(int(round((u - down_ts[i]) * 1000.0)))
+        else:
+            hold_ms.append(None)
+    overlaps: List[List[int]] = []
+    for i in range(1, n):
+        prev_up = up_ts[i - 1] if (i - 1) < len(up_ts) else None
+        if prev_up is None or down_ts[i] < prev_up:
+            overlaps.append([i - 1, i, int(round((down_ts[i] - down_ts[i - 1]) * 1000.0))])
+    dur_s = down_ts[-1] - down_ts[0] if n >= 2 else 0.0
+    out: Dict[str, Any] = {
+        "n_keys": n,
+        "duration_ms": int(round(max(0.0, dur_s) * 1000.0)),
+        "iki_ms": iki_ms,
+        "hold_ms": hold_ms,
+    }
+    if n >= 2 and dur_s > 0.001:
+        out["cps"] = round((n - 1) / dur_s, 2)
+    if overlaps:
+        out["overlaps"] = overlaps
+    if mash_pairs:
+        out["mash_pairs"] = [[a, b] for a, b in mash_pairs]
+    return out
 
 
 class FlightRecorder:
@@ -70,6 +110,7 @@ class FlightRecorder:
         mods: Iterable[int],
         timestamp: Optional[float] = None,
         is_pointer: bool = False,
+        device: str = "",
     ) -> None:
         ts = time.monotonic() if timestamp is None else timestamp
         self._events.append(
@@ -81,6 +122,7 @@ class FlightRecorder:
                 shift=shift,
                 mods=tuple(sorted(mods)),
                 is_pointer=is_pointer,
+                device=device,
             )
         )
 
@@ -97,6 +139,7 @@ class FlightRecorder:
         word_keys: Optional[List[KeyStroke]] = None,
         trigger: Optional[KeyStroke] = None,
         extra: Optional[Dict[str, Any]] = None,
+        timing: Optional[Dict[str, Any]] = None,
         timestamp: Optional[float] = None,
     ) -> None:
         ts = time.monotonic() if timestamp is None else timestamp
@@ -114,6 +157,7 @@ class FlightRecorder:
                 word_keys=[(ks.code, ks.shift) for ks in word_keys] if word_keys else None,
                 trigger=(trigger.code, trigger.shift) if trigger is not None else None,
                 extra=dict(extra) if extra else None,
+                timing=dict(timing) if timing else None,
             )
         )
 
@@ -125,6 +169,7 @@ class FlightRecorder:
         current_layout: Optional[str],
         state: Dict[str, Any],
         score_keys_fn: Optional[Callable[[List[KeyStroke]], Dict[str, Dict[str, Any]]]] = None,
+        ml_trace_fn: Optional[Callable[[List[KeyStroke], str, Sequence[str]], Optional[Dict[str, Any]]]] = None,
         strip_trailing_key: Optional[int] = None,
         strip_max_events: int = 4,
         now: Optional[float] = None,
@@ -171,9 +216,12 @@ class FlightRecorder:
             }
             if ev.is_pointer:
                 item["is_pointer"] = True
+            if ev.device:
+                item["device"] = ev.device
             events_out.append(item)
 
         decisions_out: List[Dict[str, Any]] = []
+        prior_words_by_layout: List[Tuple[str, str]] = []
         for dec in recent_decisions:
             d_item: Dict[str, Any] = {
                 "dt_ms": int(round((dec.timestamp - t0) * 1000.0)),
@@ -194,30 +242,76 @@ class FlightRecorder:
                 }
             if dec.word_keys:
                 d_item["word_keys"] = [[c, s] for c, s in dec.word_keys]
+                ks_list = [KeyStroke(c, s) for c, s in dec.word_keys]
+                scores = None
                 if score_keys_fn is not None:
                     try:
-                        ks_list = [KeyStroke(c, s) for c, s in dec.word_keys]
                         scores = score_keys_fn(ks_list)
                         if scores:
                             d_item["scores"] = scores
                     except Exception:
                         pass
+                if ml_trace_fn is not None and dec.from_layout:
+                    cur_sc_z = (
+                        float(scores[dec.from_layout].get("zipf", 0.0))
+                        if scores and dec.from_layout in scores
+                        else 0.0
+                    )
+                    if dec.kind in ("typo_fix", "idle_typo_fix") or (
+                        dec.kind == "keep" and cur_sc_z < 2.2
+                    ):
+                        prev_ctx = [
+                            w for lay, w in prior_words_by_layout if lay == dec.from_layout
+                        ][-4:]
+                        try:
+                            tr = ml_trace_fn(ks_list, dec.from_layout, prev_ctx)
+                            if tr:
+                                d_item["ml_trace"] = tr
+                        except Exception:
+                            pass
+            if dec.timing:
+                d_item["timing"] = dec.timing
             if dec.extra:
                 d_item["extra"] = dec.extra
             decisions_out.append(d_item)
+            if dec.to_text and dec.to_layout and dec.kind not in (
+                "shortcut_switch",
+                "double_space_fix",
+                "hebrew_comma",
+                "typo_undo",
+            ):
+                prior_words_by_layout.append((dec.to_layout, dec.to_text))
 
-        # Also score the active in-progress word buffer if present
+        # Also score (and ML-trace) the active in-progress word buffer if present
         buf_keys_raw = state.get("word_buf_keys") or []
-        if buf_keys_raw and score_keys_fn is not None:
-            try:
-                ks_buf = [KeyStroke(int(c), bool(s)) for c, s in buf_keys_raw]
-                buf_scores = score_keys_fn(ks_buf)
-                if buf_scores:
-                    state = dict(state)
-                    state["word_buf_scores"] = buf_scores
-            except Exception:
-                pass
+        if buf_keys_raw:
+            ks_buf = [KeyStroke(int(c), bool(s)) for c, s in buf_keys_raw]
+            if score_keys_fn is not None:
+                try:
+                    buf_scores = score_keys_fn(ks_buf)
+                    if buf_scores:
+                        state = dict(state)
+                        state["word_buf_scores"] = buf_scores
+                except Exception:
+                    pass
+            if ml_trace_fn is not None and current_layout:
+                try:
+                    prev_ctx_buf = [
+                        w for lay, w in prior_words_by_layout if lay == current_layout
+                    ][-4:]
+                    buf_trace = ml_trace_fn(ks_buf, current_layout, prev_ctx_buf)
+                    if buf_trace:
+                        state = dict(state)
+                        state["word_buf_ml_trace"] = buf_trace
+                except Exception:
+                    pass
 
+        capture_dt_ms = int(round((now_ts - t0) * 1000.0))
+        idle_since_last_event_ms = (
+            int(round((now_ts - recent_events[-1].timestamp) * 1000.0))
+            if recent_events
+            else None
+        )
         summary = _build_summary(decisions_out, state, current_layout)
 
         return {
@@ -228,6 +322,8 @@ class FlightRecorder:
             "initial_layout": initial_layout,
             "current_layout": current_layout,
             "window_s": self.window_s,
+            "capture_dt_ms": capture_dt_ms,
+            "idle_since_last_event_ms": idle_since_last_event_ms,
             "state": state,
             "decisions": decisions_out,
             "events": events_out,
