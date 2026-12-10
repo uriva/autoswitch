@@ -603,6 +603,42 @@ class TestMLModels(unittest.TestCase):
                 daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, lay), trailing_space=True))
             self.assertEqual(desktop.text, expected, f"Replay mismatch for {typed_phrase!r}")
 
+    def test_ml_hebrew_webnoise_single_swap_mode_a(self) -> None:
+        """Mode A Hebrew web-noise single adjacent-swap disambiguation (e.g. 'לכום' -> 'כלום')."""
+        res_he = self.det._ctx_resolvers["il"]
+        for prev, typed, exp in [
+            (["ליטרלי", "לא", "מוכן", "לעשות"], "לכום", "כלום"),
+            (["הוא", "אמר", "לי"], "אשני", "שאני"),
+            (["זה", "אמור"], "הליות", "להיות"),
+            (["כל"], "הנאשים", "האנשים"),
+            (["המצב", "השתנה"], "בעקובת", "בעקבות"),
+        ]:
+            sug = res_he.resolve_oov(prev, typed)
+            self.assertIsNotNone(sug, f"Expected Mode A HE web-noise swap for {prev} + {typed!r}")
+            self.assertEqual(sug.target, exp)
+
+        # Safety: rare real Hebrew words, gershayim/quote tokens, and other-layout words abstain
+        for prev, safe in [
+            (["זו", "הייתה"], "אמורת"),
+            (["כאב"], "שינם"),
+            (["האותיות"], "היודים"),
+            (["אנרגיה"], "צבורה"),
+            (["הבניין", "כולו"], "רושת"),
+            (["אני", "לא"], "שעיתי"),
+            (["יש", "שלט", "על", "בנין"], "גרנל"),
+            (["ששחקו", "את", "ראשי"], "הקמרים"),
+            (["הוא", "אמר"], 'אב"ל'),
+            (["הוא", "אמר"], "ש'לא"),
+        ]:
+            self.assertIsNone(
+                res_he.resolve_oov(prev, safe),
+                f"False positive Mode A HE web-noise swap on {prev} + {safe!r}",
+            )
+        # Cross-layout safety: high other_layout_zipf must abstain
+        self.assertIsNone(
+            res_he.resolve_oov(["ליטרלי", "לא", "מוכן", "לעשות"], "לכום", other_layout_zipf=3.0)
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

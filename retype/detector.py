@@ -10104,10 +10104,10 @@ class LanguageDetector:
                         ),
                         True,
                     )
-            # Pillar 2 (Mode A): Generalized Neural Context LM OOV disambiguation for Hebrew
+            # Pillar 2 (Mode A): Generalized Neural Context LM OOV/web-noise disambiguation for Hebrew
             if (
                 "il" in self._ctx_resolvers
-                and len(l2) >= 5
+                and len(l2) >= 4
                 and not w1.endswith((".", "!", "?", ";", ":", ","))
                 and _is_clean_script_token(l1, "he")
                 and _is_clean_script_token(l2, "he")

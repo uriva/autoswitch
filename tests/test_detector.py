@@ -5247,6 +5247,74 @@ class TestDetector(unittest.TestCase):
         self.assertEqual(res_sub.to_text, "להפיץ")
         self.assertEqual(res_sub.kind, "sub")
 
+    def test_report1_hebrew_webnoise_ctx_swap_and_safety(self) -> None:
+        """Report #1 (Dec 10 11:52): Hebrew low-zipf web-noise single adjacent-swap recovery
+        in Mode A ContextTypoResolver ('ליטרלי לא מוכן לעשות לכום' -> 'כלום', 'הוא אמר לי אשני' ->
+        'שאני', 'זה אמור הליות' -> 'להיות', 'כל הנאשים' -> 'האנשים', 'המצב השתנה בעקובת' ->
+        'בעקבות', 'אני לא יודע אזיה' -> 'איזה'). Protects standalone 'לכום', clause-punctuated
+        boundaries, and rare real Hebrew words/names ('אמורת', 'שינם', 'היודים', 'צבורה', 'רושת',
+        'ביעות', 'שעיתי', 'גרנל', 'הקמרים', 'בלסון', 'פעילתו', 'חסור', 'עיקב')."""
+        for prev_he, typed_he, exp_he in [
+            (["ליטרלי", "לא", "מוכן", "לעשות"], "לכום", "כלום"),
+            (["לא", "עשיתי"], "לכום", "כלום"),
+            (["לא", "קרה"], "לכום", "כלום"),
+            (["הוא", "אמר", "לי"], "אשני", "שאני"),
+            (["זה", "אמור"], "הליות", "להיות"),
+            (["כל"], "הנאשים", "האנשים"),
+            (["המצב", "השתנה"], "בעקובת", "בעקבות"),
+            (["אני", "לא", "יודע"], "אזיה", "איזה"),
+        ]:
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_he[-1], "il"),
+                string_to_keystrokes(typed_he, "il"),
+                "il",
+                prev_context_words=tuple(prev_he[:-1]),
+            )
+            self.assertIsNotNone(res, f"Expected HE web-noise ctx swap for {prev_he} + {typed_he!r}")
+            self.assertEqual(res[0].to_text, exp_he)
+            self.assertFalse(res[1])
+
+        # Safety: standalone 'לכום' without context and clause-separated 'לעשות, לכום' stay untouched
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("לכום", "il"), "il"))
+        self.assertIsNone(
+            self.det.suggest_context_typo(
+                string_to_keystrokes("לעשות,", "il"),
+                string_to_keystrokes("לכום", "il"),
+                "il",
+                prev_context_words=("ליטרלי", "לא", "מוכן"),
+            )
+        )
+
+        # Safety: rare real Hebrew words/names/construct forms in context must stay untouched
+        for prev_s, safe_he in [
+            (["זו", "הייתה"], "אמורת"),
+            (["לפי"], "אמורת"),
+            (["כאב"], "שינם"),
+            (["היגיינת"], "שינם"),
+            (["האותיות"], "היודים"),
+            (["הוא", "טס", "אל"], "אזיה"),
+            (["אנרגיה"], "צבורה"),
+            (["יש", "כאן", "עייפות"], "צבורה"),
+            (["הבניין", "כולו"], "רושת"),
+            (["הוא", "סבל", "מחלום"], "ביעות"),
+            (["אני", "לא"], "שעיתי"),
+            (["הגענו", "לרחוב"], "גרנל"),
+            (["ראינו", "את"], "הקמרים"),
+            (["הוא", "הלך", "עם"], "בלסון"),
+            (["אני", "מכיר", "את"], "פעילתו"),
+            (["יש", "בזה"], "חסור"),
+            (["הוא", "קצת"], "עיקב"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_s[-1], "il"),
+                    string_to_keystrokes(safe_he, "il"),
+                    "il",
+                    prev_context_words=tuple(prev_s[:-1]),
+                ),
+                f"False positive HE web-noise ctx swap on {prev_s} + {safe_he!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

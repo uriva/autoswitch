@@ -5263,6 +5263,37 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "il"), trailing_space=True))
             self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
 
+    def test_report1_hebrew_webnoise_ctx_swap_passthrough_replay(self) -> None:
+        """Report #1 (Dec 10 11:52): passthrough replay for 'ליטרלי לא מוכן לעשות לכום'
+        must fix 'לכום' -> 'כלום' on both idle pause (without trailing Space) and Space/Enter,
+        while keeping rare real Hebrew words in context ('זו הייתה אמורת', 'אנרגיה צבורה',
+        'הבניין כולו רושת') untouched."""
+        # 1) Idle pause replay (exact Report #1 scenario: user paused 1.78s without pressing Space)
+        d1, dm1 = self._make_daemon("il")
+        for w in ("ליטרלי", "לא", "מוכן", "לעשות"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("לכום", "il"), trailing_space=False))
+        self.assertEqual(d1.text, "ליטרלי לא מוכן לעשות לכום")
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 1.785))
+        self.assertEqual(d1.text, "ליטרלי לא מוכן לעשות כלום")
+
+        # 2) Space trigger replay
+        d2, dm2 = self._make_daemon("il")
+        for w in ("ליטרלי", "לא", "מוכן", "לעשות", "לכום"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d2.text, "ליטרלי לא מוכן לעשות כלום ")
+
+        # 3) Safety replays: rare real Hebrew words stay untouched on both idle pause and Space
+        for phrase in ("זו הייתה אמורת", "אנרגיה צבורה", "הבניין כולו רושת"):
+            ds, dms = self._make_daemon("il")
+            words = phrase.split()
+            for w in words[:-1]:
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "il"), trailing_space=True))
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(words[-1], "il"), trailing_space=False))
+            self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 1.0))
+            dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds.text, f"{phrase} ", f"False positive replay on {phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
