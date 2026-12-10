@@ -5178,6 +5178,75 @@ class TestDetector(unittest.TestCase):
             self.det.suggest_minor_typo(string_to_keystrokes("php<", "us"), "us", question_graze_lt=True)
         )
 
+    def test_report1_hebrew_same_finger_mash_and_long_internal_sofit_deletion(self) -> None:
+        """Report #1 (Dec 10 10:34):
+        1) 6+ char OOV Hebrew physical simultaneous same-finger adjacent-key mash
+           ('בקבטוצה' -> 'בקבוצה' with 5ms ט[y]+ו[u] mash, plus 'בתקטופה' -> 'בתקופה').
+        2) 7+ char OOV Hebrew single strictly-internal impossible sofit adjacent-key insertion
+           ('ההצטרפוןת' / 'ההצטרפוןת)' -> 'ההצטרפות' / 'ההצטרפות)', plus 'התארגנוןת' -> 'התארגנות').
+        """
+        # 1) Hebrew hardware same-finger adjacent-key mash
+        for typed, mp, exp in [
+            ("בקבטוצה", ((3, 4),), "בקבוצה"),
+            ("(בקבטוצה)", ((4, 5),), "(בקבוצה)"),
+            ("בשימטוש", ((4, 5),), "בשימוש"),
+            ("בעבטודה", ((3, 4),), "בעבודה"),
+        ]:
+            res = self.det.suggest_minor_typo(
+                string_to_keystrokes(typed, "il"), "il", mash_pairs=mp
+            )
+            self.assertIsNotNone(res, f"Expected IL same-finger mash fix for {typed!r}")
+            self.assertEqual(res.to_text, exp)
+            self.assertEqual(res.kind, "insert")
+
+        # Safety: untimed 'בקבטוצה'/'בשימטוש'/'בעבטודה' (no hardware mash) and OOV passive
+        # inflections / attested Hebrew words (even with mash_pairs) must stay untouched.
+        for safe_untimed in ("בקבטוצה", "בשימטוש", "בעבטודה"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_untimed, "il"), "il"),
+                f"False positive untimed IL insert on {safe_untimed!r}",
+            )
+        for safe_he, mp in [
+            ("הוטרגת", ((1, 2),)),
+            ("הוטרדת", ((1, 2),)),
+            ("הוחלפת", ((1, 2),)),
+            ("הוטבעת", ((1, 2),)),
+            ("פרחחים", ((2, 3),)),
+            ("אזוטרי", ((2, 3),)),
+            ("להגשימם", ((5, 6),)),
+            ("בקבוצה", ((2, 3),)),
+            ("הציעל", ((2, 3),)),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(safe_he, "il"), "il", mash_pairs=mp
+                ),
+                f"False positive IL mash fix on {safe_he!r}",
+            )
+
+        # 2) 7+ char Hebrew single strictly-internal impossible sofit adjacent-key insertion
+        for typed_s, exp_s in [
+            ("ההצטרפוןת", "ההצטרפות"),
+            ("ההצטרפוןת)", "ההצטרפות)"),
+            ("התארגנוןת", "התארגנות"),
+        ]:
+            res_s = self.det.suggest_minor_typo(string_to_keystrokes(typed_s, "il"), "il")
+            self.assertIsNotNone(res_s, f"Expected IL internal-sofit deletion for {typed_s!r}")
+            self.assertEqual(res_s.to_text, exp_s)
+            self.assertEqual(res_s.kind, "insert")
+
+        # Safety: missing-space pairs, mid-word pauses, wrong-sofit medial->sofit typos,
+        # trailing sofits, and internal-sofit adjacent-key substitutions must not be mis-deleted.
+        for safe_sofit in ("שלוםלך", "שלוםלב", "פעיםות", "הסתברותן", "הציעל", "ההצטרפות"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_sofit, "il"), "il"),
+                f"False positive IL internal-sofit deletion on {safe_sofit!r}",
+            )
+        res_sub = self.det.suggest_minor_typo(string_to_keystrokes("להםיץ", "il"), "il")
+        self.assertIsNotNone(res_sub)
+        self.assertEqual(res_sub.to_text, "להפיץ")
+        self.assertEqual(res_sub.kind, "sub")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

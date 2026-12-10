@@ -5197,6 +5197,72 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertFalse(dm12u._try_idle_correction(now=dm12u._last_key_time + 0.50))
         self.assertEqual(d12u.text, "they werecreated")
 
+    def test_report1_hebrew_mash_and_internal_sofit_passthrough_replay(self) -> None:
+        """End-to-end passthrough replay for Report #1 (Dec 10 10:34):
+        - 5ms same-finger Y+U mash: 'בלבל בין החברים בקבטוצה ' -> 'בלבל בין החברים בקבוצה '
+        - Slow deliberate 'בקבטוצה ' without mash stays untouched
+        - 7+ char internal impossible sofit: 'וקריטריון ההצטרפוןת)' -> 'וקריטריון ההצטרפות)'
+          on both idle pause (before and after ')') and Space
+        - Safety: 'הוטרגת', 'שלוםלך', 'פעיםות', 'הציעל' stay untouched."""
+        import dataclasses
+
+        def pe(desk: SimulatedPassthroughDesktop, code: int, val: int, ts: float) -> RawKeyEvent:
+            return dataclasses.replace(desk.physical_event(code, val), timestamp=ts)
+
+        # 1) Exact 5ms Y('ט')+U('ו') mash replay for 'בלבל בין החברים בקבטוצה '
+        d1, dm1 = self._make_daemon("il")
+        for w in ("בלבל", "בין", "החברים"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "il"), trailing_space=True))
+        t1 = time.monotonic()
+        # 'בקב' + 5ms overlapping 'טו' (KEY_Y=21, KEY_U=22) + 'צה '
+        ks_prefix = string_to_keystrokes("בקב", "il")
+        ks_suffix = string_to_keystrokes("צה", "il")
+        evs1 = []
+        for idx_k, ks in enumerate(ks_prefix):
+            evs1.append(pe(d1, ks.code, 1, t1 + idx_k * 0.10))
+            evs1.append(pe(d1, ks.code, 0, t1 + idx_k * 0.10 + 0.06))
+        t_mash = t1 + 0.35
+        evs1.extend([
+            pe(d1, 21, 1, t_mash),
+            pe(d1, 22, 1, t_mash + 0.005),
+            pe(d1, 21, 0, t_mash + 0.056),
+            pe(d1, 22, 0, t_mash + 0.061),
+        ])
+        for idx_k, ks in enumerate(ks_suffix):
+            evs1.append(pe(d1, ks.code, 1, t_mash + 0.15 + idx_k * 0.10))
+            evs1.append(pe(d1, ks.code, 0, t_mash + 0.15 + idx_k * 0.10 + 0.06))
+        evs1.extend([pe(d1, KEY_SPACE, 1, t_mash + 0.40), pe(d1, KEY_SPACE, 0, t_mash + 0.46)])
+        dm1.process_events(evs1)
+        self.assertEqual(d1.text, "בלבל בין החברים בקבוצה ")
+
+        # Slow deliberate 'בקבטוצה ' without mash overlap must stay untouched
+        d1s, dm1s = self._make_daemon("il")
+        dm1s.process_events(_tap_keystrokes(d1s, string_to_keystrokes("בקבטוצה", "il"), trailing_space=True))
+        self.assertEqual(d1s.text, "בקבטוצה ")
+
+        # 2) 'וקריטריון ההצטרפוןת)' idle pause after ')' and before ')', plus Space
+        d2, dm2 = self._make_daemon("il")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("וקריטריון", "il"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("ההצטרפוןת)", "il"), trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.50))
+        self.assertEqual(d2.text, "וקריטריון ההצטרפות)")
+
+        d2b, dm2b = self._make_daemon("il")
+        dm2b.process_events(_tap_keystrokes(d2b, string_to_keystrokes("וקריטריון", "il"), trailing_space=True))
+        dm2b.process_events(_tap_keystrokes(d2b, string_to_keystrokes("ההצטרפוןת", "il"), trailing_space=False))
+        self.assertTrue(dm2b._try_idle_correction(now=dm2b._last_key_time + 0.50))
+        self.assertEqual(d2b.text, "וקריטריון ההצטרפות")
+
+        d2sp, dm2sp = self._make_daemon("il")
+        dm2sp.process_events(_tap_keystrokes(d2sp, string_to_keystrokes("ההצטרפוןת)", "il"), trailing_space=True))
+        self.assertEqual(d2sp.text, "ההצטרפות) ")
+
+        # Safety replays: 'הוטרגת', 'פעיםות', 'הציעל' stay untouched on Space
+        for safe_w in ("הוטרגת", "פעיםות", "הציעל"):
+            ds, dms = self._make_daemon("il")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "il"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

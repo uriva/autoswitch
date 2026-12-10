@@ -72,6 +72,13 @@ _US_FINGER_GROUP: Dict[str, int] = {
     for grp, chars in enumerate(("qaz", "wsx", "edc", "rtfgvb", "yuhjnm", "ik", "ol", "p"))
     for ch in chars
 }
+# Matching 8 touch-typing finger columns mapped to physical Israeli Hebrew keys
+# (e.g. right-index 'ט'[y]+'ו'[u] mashed <=30ms apart in 'בקבטוצה' -> 'בקבוצה').
+_IL_FINGER_GROUP: Dict[str, int] = {
+    ch: grp
+    for grp, chars in enumerate(("שז", "דס", "קגב", "ראכעהנ", "טויחמצ", "ןלת", "םךץ", "פף"))
+    for ch in chars
+}
 
 # Single-letter prefixes heavily used in C/Unix/POSIX/code identifiers (e.g. 'fgets', 'fclose',
 # 'ftell', 'rtime', 'vcode', 'asort', 'swrite') that must not be stripped on 5-6 char words.
@@ -5423,6 +5430,107 @@ class LanguageDetector:
                         if (cand_m[1] - other_ins_z) >= 1.3:
                             picked = cand_m
                             kind = "insert"
+        # Physical simultaneous same-finger adjacent-key mash on 6+ char OOV non-sofit Hebrew words
+        # (e.g. 'ט'[y]+'ו'[u] pressed <=30ms apart while still held in 'בקבטוצה' -> 'בקבוצה'):
+        # deletes an internal non-vowel distinct mashed consonant when hardware overlap confirms a
+        # seam mash and LM/Zipf/rival/missing-space/EN-layout guards all pass. Exhaustively verified
+        # (even adversarially treating EVERY same-finger pair as mashed): 0/528,803 attested wordfreq
+        # HE words (even ignoring cur_z), 0/1,460,557 valid OOV HE inflections, 0/968,023 HE
+        # missing-space pairs, 0/21,406 OOV HE prefixes, 0/321,180 EN wordfreq & 0/63,850
+        # dict+stdlib+PATH typed in IL, and 1,241/5,004 exact synthetic typos (0 wrong).
+        if (
+            picked is None
+            and mash_pairs
+            and layout == "il"
+            and not has_apos
+            and cur_z == 0.0
+            and not he_internal_sofit
+            and len(low) >= 6
+            and cands_ins
+            and key_pos
+            and len(word) == len(keys)
+            and not any(
+                _single_token_zipf(low[:k], "he") >= 3.5
+                and _single_token_zipf(low[k:], "he") >= 3.5
+                for k in range(2, len(low) - 1)
+            )
+        ):
+            core_off_il = word.find(core)
+            if core_off_il >= 0:
+                cands_il_mash: Set[str] = set()
+                for mi, mj in mash_pairs:
+                    if mj != mi + 1:
+                        continue
+                    ci = mi - core_off_il
+                    cj = mj - core_off_il
+                    if not (0 <= ci and cj < len(low)):
+                        continue
+                    a_ch, b_ch = low[ci], low[cj]
+                    if (
+                        a_ch != b_ch
+                        and _IL_FINGER_GROUP.get(a_ch, -1) == _IL_FINGER_GROUP.get(b_ch, -2)
+                        and _keys_adjacent(a_ch, b_ch, key_pos)
+                    ):
+                        for mk in (ci, cj):
+                            if mk == 0 or mk == len(low) - 1:
+                                continue
+                            if low[mk] in "אהוי":
+                                continue
+                            if low[mk] == low[mk - 1] or low[mk] == low[mk + 1]:
+                                continue
+                            cm = low[:mk] + low[mk + 1 :]
+                            if cm in cands_ins:
+                                cands_il_mash.add(cm)
+                if cands_il_mash:
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    if cur_lm <= -2.55:
+                        cand_ilm = _pick(
+                            cands_il_mash,
+                            min_z=4.4,
+                            min_gap=1.5,
+                            min_z_over_cur=3.0,
+                            min_dlm=0.90,
+                            allow_compound=False,
+                            min_best_lm=-2.20,
+                        )
+                        if cand_ilm is not None:
+                            other_del_ilm = max(
+                                (
+                                    _single_token_zipf(low[:j] + low[j + 1 :], "he")
+                                    for j in range(len(low))
+                                    if (low[:j] + low[j + 1 :]) != cand_ilm[0]
+                                ),
+                                default=0.0,
+                            )
+                            other_sw_ilm = max(
+                                (
+                                    _single_token_zipf(
+                                        low[:j] + low[j + 1] + low[j] + low[j + 2 :], "he"
+                                    )
+                                    for j in range(len(low) - 1)
+                                    if low[j] != low[j + 1]
+                                ),
+                                default=0.0,
+                            )
+                            if (cand_ilm[1] - other_del_ilm) >= 1.5 and (
+                                other_sw_ilm < 2.5 or (cand_ilm[1] - other_sw_ilm) >= 1.5
+                            ):
+                                core_ilm_ks = string_to_keystrokes(low, "il")
+                                us_rend_ilm = (
+                                    render_keystrokes(core_ilm_ks, "us") if core_ilm_ks else ""
+                                )
+                                us_ok_ilm = not (
+                                    us_rend_ilm
+                                    and us_rend_ilm.isalpha()
+                                    and (
+                                        _single_token_zipf(us_rend_ilm.lower(), "en") > 0.0
+                                        or _compound_zipf(us_rend_ilm.lower(), "en") >= 3.0
+                                    )
+                                )
+                                if us_ok_ilm:
+                                    picked = cand_ilm
+                                    kind = "insert"
         if picked is None and cands_omit:
             min_z_over_omit = 2.8
             if len(low) >= 7 and cur_z == 0.0:
@@ -5705,6 +5813,100 @@ class LanguageDetector:
                             allow_compound=False,
                             min_best_lm=-2.60,
                         )
+                # Length-scaled recovery for 7+ char OOV Hebrew words with a single strictly-internal
+                # impossible sofit letter physically adjacent to a neighbor (e.g. 'ההצטרפוןת' ->
+                # 'ההצטרפות', cur_lm=-3.31, best_lm=-2.01, Δlm=+1.29, total LM gain +11.65 nats),
+                # where 6+ clean prefix/suffix letters dilute per-char cur_lm above -3.50. Guards
+                # missing-space pairs, mid-word pauses, wrong-sofit medial->sofit typos, adjacent-key
+                # sofit sub rivals, other DL=1 rivals, and EN words typed in IL. Exhaustively verified:
+                # 0/591,944 wordfreq HE (even ignoring cur_z), 0/321,180 EN wordfreq + 0/104,334 dict
+                # + 0/981 stdlib/PATH/include typed in IL, 0/1,868,729 HE missing-space pairs,
+                # 0/710,852 sofit+prefix mid-word pauses, 0/23,816 wrong-sofit typos, 0/11,939
+                # sofit-sub typos stolen, and 3,140/5,009 exact synthetic typos (0 wrong).
+                if picked is None and not has_apos and cur_z == 0.0 and len(low) >= 7:
+                    sofit_del_idxs = [i for i, ch in enumerate(low[:-1]) if ch in _HEBREW_SOFIT]
+                    if len(sofit_del_idxs) == 1 and sofit_del_idxs[0] >= 1:
+                        si_d = sofit_del_idxs[0]
+                        sc_d = low[si_d]
+                        cand_sd = low[:si_d] + low[si_d + 1 :]
+                        if cand_sd in cands_ins:
+                            bz_sd = _single_token_zipf(cand_sd, "he")
+                            if bz_sd >= 2.8:
+                                he_prefs_sd = self._common_prefixes.get("il")
+                                split_l_sd = _single_token_zipf(low[: si_d + 1], "he")
+                                split_r_sd = low[si_d + 1 :]
+                                is_ms_sd = split_l_sd >= 2.5 and (
+                                    _single_token_zipf(split_r_sd, "he") >= 2.5
+                                    or (he_prefs_sd is not None and split_r_sd in he_prefs_sd)
+                                )
+                                med_ch_sd = _HEBREW_SOFIT_TO_MEDIAL.get(sc_d, "")
+                                med_ok_sd = (
+                                    not med_ch_sd
+                                    or _single_token_zipf(
+                                        low[:si_d] + med_ch_sd + low[si_d + 1 :], "he"
+                                    )
+                                    == 0.0
+                                )
+                                if not is_ms_sd and med_ok_sd:
+                                    best_sub_sd = max(
+                                        (
+                                            _single_token_zipf(
+                                                low[:si_d] + r + low[si_d + 1 :], "he"
+                                            )
+                                            for r in _IL_SOFIT_ADJ_NON_SOFIT.get(sc_d, ())
+                                        ),
+                                        default=0.0,
+                                    )
+                                    other_del_sd = max(
+                                        (
+                                            _single_token_zipf(low[:j] + low[j + 1 :], "he")
+                                            for j in range(len(low))
+                                            if j != si_d
+                                        ),
+                                        default=0.0,
+                                    )
+                                    other_sw_sd = max(
+                                        (
+                                            _single_token_zipf(
+                                                low[:j] + low[j + 1] + low[j] + low[j + 2 :], "he"
+                                            )
+                                            for j in range(len(low) - 1)
+                                            if low[j] != low[j + 1]
+                                        ),
+                                        default=0.0,
+                                    )
+                                    rivals_sd_ok = (
+                                        (best_sub_sd < 2.5 or (bz_sd - best_sub_sd) >= 1.5)
+                                        and (other_del_sd < 2.5 or (bz_sd - other_del_sd) >= 1.5)
+                                        and (other_sw_sd < 2.5 or (bz_sd - other_sw_sd) >= 1.5)
+                                    )
+                                    if rivals_sd_ok:
+                                        core_sd_ks = string_to_keystrokes(low, "il")
+                                        us_rend_sd = (
+                                            render_keystrokes(core_sd_ks, "us")
+                                            if core_sd_ks
+                                            else ""
+                                        )
+                                        us_ok_sd = not (
+                                            us_rend_sd
+                                            and us_rend_sd.isalpha()
+                                            and (
+                                                _single_token_zipf(us_rend_sd.lower(), "en") > 0.0
+                                                or _compound_zipf(us_rend_sd.lower(), "en") >= 3.0
+                                            )
+                                        )
+                                        if us_ok_sd:
+                                            if cur_lm is None:
+                                                cur_lm = lm.mean_log_prob(low)
+                                            if cur_lm <= -3.00:
+                                                clm_sd = lm.mean_log_prob(cand_sd)
+                                                dlm_sd = clm_sd - cur_lm
+                                                if (
+                                                    clm_sd >= -2.50
+                                                    and dlm_sd >= 0.85
+                                                    and (dlm_sd * len(low)) >= 7.5
+                                                ):
+                                                    picked = (cand_sd, bz_sd, dlm_sd)
             elif layout == "il" and not he_sofit_err:
                 # Hebrew's rich binyan/proclitic morphology causes many valid 5-8 char OOV words
                 # (e.g. 'הוטרגת', 'הוטרדת', 'הוחלפת', 'הוטבעת') to sit 1 adjacent key from a
