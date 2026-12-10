@@ -53,7 +53,7 @@
     />
     <meta
       name="twitter:description"
-      content="Type in English or Hebrew without touching your layout key. Detects wrong-layout typing mid-word in 0.5ms locally, fixes Hebrew Ctrl shortcuts, and handles bilingual sentences. Open source for Linux, macOS, and Windows."
+      content="Type in English or Hebrew without touching your layout key. Detects wrong-layout typing mid-word in 0.5ms locally, fixes Hebrew Ctrl shortcuts, and cleans up typos with local neural & contextual models. Open source for Linux, macOS, and Windows."
     />
     <meta name="twitter:image" content="https://retype.uriv.me/og.png?v=3" />
     <meta
@@ -70,6 +70,7 @@
       :root {
         --bg: #ffffff;
         --surface: #ffffff;
+        --surface-subtle: #fafafa;
         --surface-hover: #fafafa;
         --pill-subtle-bg: #f5f5f5;
         --text: #0a0a0a;
@@ -80,7 +81,7 @@
         --text-code: #404040;
         --text-cmd: #171717;
         --border: #e5e5e5;
-        --border-subtle: #f5f5f5;
+        --border-subtle: #f2f2f2;
         --border-hover: #a3a3a3;
         --invert-bg: #0a0a0a;
         --invert-bg-hover: #262626;
@@ -94,6 +95,7 @@
       html.dark {
         --bg: #0a0a0a;
         --surface: #111111;
+        --surface-subtle: #141414;
         --surface-hover: #1c1c1c;
         --pill-subtle-bg: #1c1c1c;
         --text: #f5f5f5;
@@ -104,7 +106,7 @@
         --text-code: #d4d4d4;
         --text-cmd: #e5e5e5;
         --border: #262626;
-        --border-subtle: rgba(38, 38, 38, 0.8);
+        --border-subtle: rgba(38, 38, 38, 0.85);
         --border-hover: #525252;
         --invert-bg: #ffffff;
         --invert-bg-hover: #e5e5e5;
@@ -132,12 +134,25 @@
         -moz-osx-font-smoothing: grayscale;
       }
 
+      html.theme-switching *,
+      html.theme-switching *::before,
+      html.theme-switching *::after {
+        transition: none !important;
+      }
+
+      button:focus-visible,
+      a:focus-visible {
+        outline: 2px solid var(--invert-bg);
+        outline-offset: 2px;
+      }
+
       .mono {
         font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
       }
 
       .page {
         min-height: 100vh;
+        min-height: 100svh;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
@@ -145,14 +160,14 @@
 
       .wrap {
         width: 100%;
-        max-width: 36rem;
+        max-width: 38rem;
         margin: 0 auto;
         padding-left: 1.5rem;
         padding-right: 1.5rem;
       }
 
       header.wrap {
-        padding-top: 2rem;
+        padding-top: 1.5rem;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -216,32 +231,52 @@
         display: none;
       }
 
+      /* Mobile / tablet default: single column in optimal reading order */
       main.wrap {
-        padding-top: 2.75rem;
-        padding-bottom: 2.75rem;
+        flex: 1;
+        padding-top: 2rem;
+        padding-bottom: 2rem;
         display: flex;
         flex-direction: column;
-        gap: 2.25rem;
+        gap: 1.5rem;
+      }
+
+      .col-left,
+      .col-right {
+        display: contents;
       }
 
       .hero {
+        order: 1;
         display: flex;
         flex-direction: column;
-        gap: 1.25rem;
+        gap: 1.1rem;
+      }
+
+      .card {
+        order: 2;
+      }
+
+      .install-card {
+        order: 3;
+      }
+
+      .highlights {
+        order: 4;
       }
 
       h1 {
         margin: 0;
-        font-size: clamp(2.15rem, 6vw, 3rem);
+        font-size: clamp(2.1rem, 6vw, 2.85rem);
         font-weight: 600;
         letter-spacing: -0.03em;
-        line-height: 1.08;
+        line-height: 1.07;
         color: var(--heading);
       }
 
       .sub {
         margin: 0;
-        font-size: 0.97rem;
+        font-size: 0.95rem;
         line-height: 1.55;
         color: var(--text-sub);
         max-width: 32rem;
@@ -250,16 +285,16 @@
       .actions {
         display: flex;
         align-items: center;
-        gap: 0.75rem;
+        gap: 0.7rem;
         flex-wrap: wrap;
-        padding-top: 0.25rem;
+        padding-top: 0.2rem;
       }
 
       .btn-primary {
         display: inline-flex;
         align-items: center;
         gap: 0.5rem;
-        padding: 0.72rem 1.4rem;
+        padding: 0.68rem 1.35rem;
         border-radius: 9999px;
         background: var(--invert-bg);
         color: var(--invert-text);
@@ -277,7 +312,7 @@
         display: inline-flex;
         align-items: center;
         gap: 0.4rem;
-        padding: 0.72rem 1.15rem;
+        padding: 0.68rem 1.15rem;
         border-radius: 9999px;
         border: 1px solid var(--border);
         background: var(--surface);
@@ -294,7 +329,113 @@
         background: var(--surface-hover);
       }
 
-      /* Demo card matching Crush aesthetic */
+      /* Progressive disclosure: interactive highlights */
+      .highlights {
+        display: flex;
+        flex-direction: column;
+      }
+
+      .feat-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 0.5rem;
+      }
+
+      @media (max-width: 480px) {
+        .feat-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .feat-chip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        width: 100%;
+        text-align: left;
+        padding: 0.55rem 0.8rem;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        font-family: inherit;
+        font-size: 0.78rem;
+        font-weight: 500;
+        letter-spacing: -0.01em;
+        cursor: pointer;
+        transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+      }
+
+      .feat-chip:hover {
+        border-color: var(--border-hover);
+        background: var(--surface-hover);
+      }
+
+      .feat-chip[aria-expanded="true"] {
+        border-color: var(--invert-bg);
+        background: var(--invert-bg);
+        color: var(--invert-text);
+      }
+
+      .feat-chip-icon {
+        flex-shrink: 0;
+        color: var(--text-faint);
+        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.15s ease;
+      }
+
+      .feat-chip:hover .feat-chip-icon {
+        color: var(--text-muted);
+      }
+
+      .feat-chip[aria-expanded="true"] .feat-chip-icon {
+        color: var(--invert-text);
+        transform: rotate(45deg);
+      }
+
+      .collapse {
+        display: grid;
+        grid-template-rows: 0fr;
+        opacity: 0;
+        transition:
+          grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+          opacity 0.18s ease,
+          margin-top 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .collapse.open {
+        grid-template-rows: 1fr;
+        opacity: 1;
+      }
+
+      #feat-panel.open {
+        margin-top: 0.6rem;
+      }
+
+      .collapse-inner {
+        overflow: hidden;
+      }
+
+      .feat-panel-box {
+        border: 1px solid var(--border);
+        border-radius: 10px;
+        padding: 0.75rem 0.9rem;
+        background: var(--surface-subtle);
+        font-size: 0.78rem;
+        line-height: 1.55;
+        color: var(--text-sub);
+      }
+
+      .feat-panel-box code {
+        color: var(--text-code);
+        font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+        font-size: 0.72rem;
+        background: var(--pill-subtle-bg);
+        padding: 0.05rem 0.22rem;
+        border-radius: 4px;
+      }
+
+      /* Demo card */
       .card {
         border: 1px solid var(--border);
         border-radius: 1rem;
@@ -303,7 +444,7 @@
       }
 
       .card-head {
-        padding: 0.625rem 1rem;
+        padding: 0.58rem 1rem;
         border-bottom: 1px solid var(--border-subtle);
         display: flex;
         align-items: center;
@@ -360,27 +501,27 @@
       }
 
       .demo-body {
-        padding: 1.4rem 1.25rem 1.25rem;
-        min-height: 11.5rem;
+        padding: 1.15rem 1.2rem 1rem;
+        min-height: 9.75rem;
         display: flex;
         flex-direction: column;
         justify-content: space-between;
-        gap: 1.25rem;
+        gap: 0.9rem;
       }
 
       .editor-text {
-        font-size: 1.15rem;
-        line-height: 1.65;
+        font-size: 1.08rem;
+        line-height: 1.6;
         letter-spacing: -0.01em;
         color: var(--text);
         word-break: break-word;
-        min-height: 4.2rem;
+        min-height: 3.6rem;
       }
 
       .caret {
         display: inline-block;
         width: 2px;
-        height: 1.18em;
+        height: 1.15em;
         background: var(--text);
         vertical-align: -0.18em;
         margin-left: 1px;
@@ -404,15 +545,15 @@
       }
 
       .trace-bar {
-        padding-top: 0.75rem;
+        padding-top: 0.65rem;
         border-top: 1px solid var(--border-subtle);
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 0.5rem;
-        font-size: 0.72rem;
+        font-size: 0.7rem;
         color: var(--text-muted);
-        min-height: 1.8rem;
+        min-height: 1.65rem;
       }
 
       .trace-event {
@@ -423,6 +564,7 @@
       }
 
       .trace-pill {
+        flex-shrink: 0;
         color: var(--text);
         background: var(--pill-subtle-bg);
         padding: 0.12rem 0.45rem;
@@ -448,7 +590,7 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 0.5rem 0.75rem;
+        padding: 0.48rem 0.75rem;
         border-bottom: 1px solid var(--border-subtle);
         gap: 0.5rem;
       }
@@ -465,7 +607,7 @@
         font-family: inherit;
         font-size: 0.75rem;
         font-weight: 500;
-        padding: 0.3rem 0.65rem;
+        padding: 0.28rem 0.65rem;
         border-radius: 9999px;
         cursor: pointer;
         transition: background 0.15s ease, color 0.15s ease;
@@ -487,7 +629,7 @@
         font-family: inherit;
         font-size: 0.75rem;
         cursor: pointer;
-        padding: 0.25rem 0.5rem;
+        padding: 0.24rem 0.5rem;
         border-radius: 6px;
         transition: color 0.15s ease, background 0.15s ease;
       }
@@ -499,34 +641,75 @@
 
       .cmd-pre {
         margin: 0;
-        padding: 0.9rem 1rem;
-        font-size: 0.78rem;
-        line-height: 1.6;
+        padding: 0.85rem 1rem;
+        font-size: 0.76rem;
+        line-height: 1.58;
         color: var(--text-cmd);
         overflow-x: auto;
         white-space: pre;
       }
 
-      .os-note {
-        padding: 0 1rem 0.65rem;
-        font-size: 0.75rem;
+      /* Progressive disclosure inside install card */
+      .details-toggle {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.52rem 1rem;
+        border: 0;
+        border-top: 1px solid var(--border-subtle);
+        background: transparent;
         color: var(--text-muted);
-        line-height: 1.45;
+        font-family: inherit;
+        font-size: 0.73rem;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background 0.15s ease, color 0.15s ease;
+      }
+
+      .details-toggle:hover {
+        background: var(--surface-hover);
+        color: var(--heading);
+      }
+
+      .details-chevron {
+        flex-shrink: 0;
+        color: var(--text-faint);
+        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), color 0.15s ease;
+      }
+
+      .details-toggle:hover .details-chevron {
+        color: var(--heading);
+      }
+
+      .details-toggle[aria-expanded="true"] .details-chevron {
+        transform: rotate(180deg);
+      }
+
+      .os-note {
+        padding: 0.55rem 1rem 0.65rem;
+        border-top: 1px solid var(--border-subtle);
+        font-size: 0.73rem;
+        color: var(--text-muted);
+        line-height: 1.48;
+        background: var(--surface-subtle);
       }
 
       .os-meta-row {
-        padding: 0.55rem 1rem;
+        padding: 0.5rem 1rem;
         border-top: 1px solid var(--border-subtle);
-        font-size: 0.72rem;
+        font-size: 0.71rem;
         color: var(--text-muted);
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 0.5rem;
+        background: var(--surface-subtle);
       }
 
       .os-meta-row:last-child {
-        padding-bottom: 0.7rem;
+        padding-bottom: 0.65rem;
       }
 
       .os-meta-left {
@@ -566,51 +749,9 @@
         background: var(--pill-subtle-bg);
       }
 
-      .features {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 0.75rem;
-      }
-
-      @media (max-width: 540px) {
-        .features {
-          grid-template-columns: 1fr;
-        }
-      }
-
-      .feat {
-        border: 1px solid var(--border);
-        border-radius: 12px;
-        padding: 0.85rem 0.95rem;
-        background: var(--surface);
-        display: flex;
-        flex-direction: column;
-        gap: 0.25rem;
-      }
-
-      .feat-title {
-        font-size: 0.82rem;
-        font-weight: 500;
-        color: var(--text);
-        letter-spacing: -0.01em;
-      }
-
-      .feat-desc {
-        margin: 0;
-        font-size: 0.76rem;
-        line-height: 1.5;
-        color: var(--text-muted);
-      }
-
-      .feat-desc code {
-        color: var(--text-code);
-        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-        font-size: 0.72rem;
-      }
-
       footer.wrap {
-        padding-bottom: 2rem;
-        font-size: 0.75rem;
+        padding-bottom: 1.5rem;
+        font-size: 0.74rem;
         color: var(--text-faint);
         display: flex;
         align-items: center;
@@ -628,6 +769,75 @@
 
       footer a:hover {
         color: var(--footer-link-hover);
+      }
+
+      /* Large desktop screens: balanced 2-column viewport-fit stage with zero scroll */
+      @media (min-width: 960px) {
+        .wrap {
+          max-width: 66rem;
+          padding-left: 2.25rem;
+          padding-right: 2.25rem;
+        }
+
+        header.wrap {
+          padding-top: 1.75rem;
+        }
+
+        main.wrap {
+          padding-top: clamp(1.5rem, 13vh, 10.5rem);
+          padding-bottom: 1.5rem;
+          display: grid;
+          grid-template-columns: minmax(0, 1.04fr) minmax(0, 1fr);
+          column-gap: clamp(2.25rem, 4.5vw, 4.25rem);
+          align-items: start;
+        }
+
+        .col-left {
+          display: flex;
+          flex-direction: column;
+          gap: 1.65rem;
+        }
+
+        .col-right {
+          display: flex;
+          flex-direction: column;
+          gap: 1rem;
+        }
+
+        .hero,
+        .card,
+        .install-card,
+        .highlights {
+          order: unset;
+        }
+
+        h1 {
+          font-size: clamp(2.35rem, 3.6vw, 3rem);
+        }
+
+        .sub {
+          font-size: 0.97rem;
+          max-width: 30rem;
+        }
+
+        footer.wrap {
+          padding-bottom: 1.65rem;
+        }
+      }
+
+      @media (min-width: 960px) and (max-height: 760px) {
+        header.wrap {
+          padding-top: 1.25rem;
+        }
+
+        main.wrap {
+          padding-top: clamp(1rem, 4vh, 2.25rem);
+          padding-bottom: 1rem;
+        }
+
+        footer.wrap {
+          padding-bottom: 1.15rem;
+        }
       }
     </style>
   </head>
@@ -685,110 +895,141 @@
       </header>
 
       <main class="wrap">
-        <section class="hero">
-          <h1>Never switch your keyboard language again.</h1>
-          <p class="sub">
-            Type in English or Hebrew without touching your layout key. When you're on the wrong layout, retype catches it mid-word locally, switches layouts, and replays what you meant — while also fixing Hebrew Ctrl shortcuts and zero-false-positive typos in context.
-          </p>
-          <div class="actions">
-            <a
-              class="btn-primary"
-              href="https://github.com/uriva/retype"
-              target="_blank"
-              rel="noopener noreferrer"
+        <div class="col-left">
+          <section class="hero">
+            <h1>Never switch your keyboard language again.</h1>
+            <p class="sub">
+              Type in English or Hebrew without touching your layout key. Retype catches wrong-layout typing mid-word locally, switches layouts, and replays what you meant — while fixing Hebrew Ctrl shortcuts and zero-false-positive typos in context.
+            </p>
+            <div class="actions">
+              <a
+                class="btn-primary"
+                href="https://github.com/uriva/retype"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                <span>View on GitHub</span>
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M7 17 17 7" />
+                  <path d="M7 7h10v10" />
+                </svg>
+              </a>
+              <button id="hero-copy-btn" class="btn-secondary" type="button">
+                <span id="hero-copy-label">Copy install</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="highlights" aria-label="Highlights">
+            <div class="feat-grid">
+              <button class="feat-chip" type="button" data-feat="midword" aria-expanded="false" aria-controls="feat-panel">
+                <span>Live mid-word &amp; bilingual</span>
+                <svg class="feat-chip-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </svg>
+              </button>
+              <button class="feat-chip" type="button" data-feat="shortcuts" aria-expanded="false" aria-controls="feat-panel">
+                <span>Hebrew Ctrl shortcuts</span>
+                <svg class="feat-chip-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </svg>
+              </button>
+              <button class="feat-chip" type="button" data-feat="typos" aria-expanded="false" aria-controls="feat-panel">
+                <span>Local neural typo fixes</span>
+                <svg class="feat-chip-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </svg>
+              </button>
+              <button class="feat-chip" type="button" data-feat="taskbar" aria-expanded="false" aria-controls="feat-panel">
+                <span>Taskbar &amp; custom toggle</span>
+                <svg class="feat-chip-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </svg>
+              </button>
+            </div>
+            <div id="feat-panel" class="collapse" aria-live="polite">
+              <div class="collapse-inner">
+                <div id="feat-panel-box" class="feat-panel-box"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <div class="col-right">
+          <section class="card" aria-label="Live typing demo">
+            <div class="card-head">
+              <div class="head-left">
+                <span id="layout-pill" class="layout-pill mono">EN</span>
+                <span id="head-status" class="head-status">typing…</span>
+              </div>
+              <button id="replay-btn" class="replay-btn" type="button" aria-label="Replay demo">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+                  <path d="M3 3v5h5" />
+                </svg>
+                <span>Replay</span>
+              </button>
+            </div>
+
+            <div class="demo-body">
+              <div class="editor-text" aria-live="polite">
+                <span id="demo-text"></span><span id="caret" class="caret"></span>
+              </div>
+
+              <div class="trace-bar mono">
+                <span id="trace-event" class="trace-event">CharGRU-LM · TypoMLP · ContextGRU-LM · 100% local</span>
+                <span id="trace-badge" class="trace-pill" style="display: none"></span>
+              </div>
+            </div>
+          </section>
+
+          <section id="install" class="install-card" aria-label="Install instructions">
+            <div class="os-tabs">
+              <div class="tab-group" role="tablist">
+                <button class="os-tab active" data-os="linux" role="tab" aria-selected="true" type="button">Linux</button>
+                <button class="os-tab" data-os="mac" role="tab" aria-selected="false" type="button">macOS</button>
+                <button class="os-tab" data-os="windows" role="tab" aria-selected="false" type="button">Windows</button>
+              </div>
+              <button id="copy-btn" class="copy-btn" type="button">Copy</button>
+            </div>
+            <pre id="install-cmd" class="cmd-pre mono"></pre>
+            <button
+              id="install-details-btn"
+              class="details-toggle"
+              type="button"
+              aria-expanded="false"
+              aria-controls="install-details"
             >
-              <span>View on GitHub</span>
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M7 17 17 7" />
-                <path d="M7 7h10v10" />
+              <span id="install-details-label">Linux notes, update &amp; uninstall</span>
+              <svg class="details-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m6 9 6 6 6-6" />
               </svg>
-            </a>
-            <button id="hero-copy-btn" class="btn-secondary" type="button">
-              <span id="hero-copy-label">Copy install</span>
             </button>
-          </div>
-        </section>
-
-        <section class="card" aria-label="Live typing demo">
-          <div class="card-head">
-            <div class="head-left">
-              <span id="layout-pill" class="layout-pill mono">EN</span>
-              <span id="head-status" class="head-status">typing…</span>
+            <div id="install-details" class="collapse">
+              <div class="collapse-inner">
+                <div id="install-note" class="os-note"></div>
+                <div class="os-meta-row">
+                  <div class="os-meta-left">
+                    <span class="os-meta-label">Update</span>
+                    <code id="install-update" class="mono"></code>
+                  </div>
+                  <button id="copy-update-btn" class="mini-copy-btn" type="button">Copy</button>
+                </div>
+                <div class="os-meta-row">
+                  <div class="os-meta-left">
+                    <span class="os-meta-label">Uninstall</span>
+                    <code id="install-uninstall" class="mono"></code>
+                  </div>
+                  <button id="copy-uninstall-btn" class="mini-copy-btn" type="button">Copy</button>
+                </div>
+              </div>
             </div>
-            <button id="replay-btn" class="replay-btn" type="button" aria-label="Replay demo">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-                <path d="M3 3v5h5" />
-              </svg>
-              <span>Replay</span>
-            </button>
-          </div>
-
-          <div class="demo-body">
-            <div class="editor-text" aria-live="polite">
-              <span id="demo-text"></span><span id="caret" class="caret"></span>
-            </div>
-
-            <div class="trace-bar mono">
-              <span id="trace-event" class="trace-event">CharGRU-LM · TypoMLP · ContextGRU-LM · 100% local</span>
-              <span id="trace-badge" class="trace-pill" style="display: none"></span>
-            </div>
-          </div>
-        </section>
-
-        <section class="features" aria-label="Highlights">
-          <div class="feat">
-            <div class="feat-title">Live mid-word &amp; bilingual</div>
-            <p class="feat-desc">
-              Switches mid-word before Space, fixes <code>Enter</code>-sent chat messages, handles <code>@mentions</code>, and keeps Hebrew prefixes like <code>ש-worker</code> intact.
-            </p>
-          </div>
-          <div class="feat">
-            <div class="feat-title">Keyboard shortcuts in Hebrew</div>
-            <p class="feat-desc">
-              <code>Ctrl+c</code>, <code>Ctrl+v</code>, <code>Ctrl+x l</code>, and <code>Alt</code> chords automatically switch to Latin before the app receives them.
-            </p>
-          </div>
-          <div class="feat">
-            <div class="feat-title">Local neural typo fixes (opt-out)</div>
-            <p class="feat-desc">
-              Physical keyboard alignment + bilingual context LM catch rollovers (<code>wroks</code>), omissions (<code>assitance</code>), and real-word slips (<code>where ware you</code>) while staying silent on code.
-            </p>
-          </div>
-          <div class="feat">
-            <div class="feat-title">Taskbar &amp; customizable toggle</div>
-            <p class="feat-desc">
-              Lives in your Linux, macOS, or Windows taskbar to pause, toggle typo fixes, pick a keyboard-only toggle key, or quit cleanly.
-            </p>
-          </div>
-        </section>
-
-        <section id="install" class="install-card" aria-label="Install instructions">
-          <div class="os-tabs">
-            <div class="tab-group" role="tablist">
-              <button class="os-tab active" data-os="linux" role="tab" aria-selected="true" type="button">Linux</button>
-              <button class="os-tab" data-os="mac" role="tab" aria-selected="false" type="button">macOS</button>
-              <button class="os-tab" data-os="windows" role="tab" aria-selected="false" type="button">Windows</button>
-            </div>
-            <button id="copy-btn" class="copy-btn" type="button">Copy</button>
-          </div>
-          <pre id="install-cmd" class="cmd-pre mono"></pre>
-          <div id="install-note" class="os-note"></div>
-          <div class="os-meta-row">
-            <div class="os-meta-left">
-              <span class="os-meta-label">Update</span>
-              <code id="install-update" class="mono"></code>
-            </div>
-            <button id="copy-update-btn" class="mini-copy-btn" type="button">Copy</button>
-          </div>
-          <div class="os-meta-row">
-            <div class="os-meta-left">
-              <span class="os-meta-label">Uninstall</span>
-              <code id="install-uninstall" class="mono"></code>
-            </div>
-            <button id="copy-uninstall-btn" class="mini-copy-btn" type="button">Copy</button>
-          </div>
-        </section>
+          </section>
+        </div>
       </main>
 
       <footer class="wrap">
@@ -812,7 +1053,10 @@
         return document.documentElement.classList.contains("dark") ? "dark" : "light";
       }
 
-      function applyTheme(theme) {
+      function applyTheme(theme, disableTransitions = false) {
+        if (disableTransitions) {
+          document.documentElement.classList.add("theme-switching");
+        }
         const isDark = theme === "dark";
         document.documentElement.classList.toggle("dark", isDark);
         document.documentElement.style.colorScheme = theme;
@@ -822,13 +1066,17 @@
         const label = isDark ? "Switch to light mode" : "Switch to dark mode";
         themeToggleBtn.setAttribute("aria-label", label);
         themeToggleBtn.setAttribute("title", label);
+        if (disableTransitions) {
+          void document.documentElement.offsetHeight;
+          document.documentElement.classList.remove("theme-switching");
+        }
       }
 
       applyTheme(getCurrentTheme());
 
       themeToggleBtn.addEventListener("click", () => {
         const next = getCurrentTheme() === "dark" ? "light" : "dark";
-        applyTheme(next);
+        applyTheme(next, true);
         try {
           localStorage.setItem(THEME_STORAGE_KEY, next);
         } catch {}
@@ -841,25 +1089,63 @@
             const saved = localStorage.getItem(THEME_STORAGE_KEY);
             if (saved === "light" || saved === "dark") return;
           } catch {}
-          applyTheme(e.matches ? "dark" : "light");
+          applyTheme(e.matches ? "dark" : "light", true);
         });
       }
+
+      // Progressive disclosure: interactive highlights
+      const FEATURE_DETAILS = {
+        midword:
+          'Switches mid-word before Space, fixes <code>Enter</code>-sent chat messages, handles <code>@mentions</code>, and keeps Hebrew prefixes like <code>ש-worker</code> intact.',
+        shortcuts:
+          '<code>Ctrl+c</code>, <code>Ctrl+v</code>, <code>Ctrl+x l</code>, and <code>Alt</code> chords automatically switch to Latin before the app receives them.',
+        typos:
+          'Physical keyboard alignment + bilingual <code>ContextGRU-LM</code> catch rollovers (<code>wroks</code>), omissions (<code>assitance</code>), and real-word slips (<code>where ware you</code>) while staying silent on code. Opt-out anytime.',
+        taskbar:
+          'Lives in your Linux, macOS, or Windows taskbar to pause, toggle typo fixes, pick a keyboard-only toggle key (default: double-tap <code>Right Shift</code>), or quit cleanly.',
+      };
+
+      const featChips = document.querySelectorAll(".feat-chip");
+      const featPanel = document.getElementById("feat-panel");
+      const featPanelBox = document.getElementById("feat-panel-box");
+      let activeFeat = null;
+
+      function setActiveFeat(key) {
+        const next = activeFeat === key ? null : key;
+        activeFeat = next;
+        featChips.forEach((chip) => {
+          chip.setAttribute("aria-expanded", String(chip.dataset.feat === next));
+        });
+        if (next) {
+          featPanelBox.innerHTML = FEATURE_DETAILS[next];
+          featPanel.classList.add("open");
+        } else {
+          featPanel.classList.remove("open");
+        }
+      }
+
+      featChips.forEach((chip) => {
+        chip.addEventListener("click", () => setActiveFeat(chip.dataset.feat));
+      });
 
       const INSTALL_COMMANDS = {
         linux: {
           cmd: "git clone https://github.com/uriva/retype.git\ncd retype && ./install.sh",
+          detailsLabel: "Linux notes, update & uninstall",
           note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Installs systemd user service and udev rule, no logout needed.",
           update: "retype update",
           uninstall: "cd retype && ./uninstall.sh --purge",
         },
         mac: {
           cmd: "git clone https://github.com/uriva/retype.git\ncd retype && ./install.sh\nretype run",
+          detailsLabel: "Accessibility setup, update & uninstall",
           note: "Native CoreGraphics + Carbon TIS. Grant Accessibility to Terminal, click Quit & Reopen if prompted, then run `retype run` again (keep Terminal open/minimized).",
           update: "retype update",
           uninstall: "cd retype && ./uninstall.sh --purge",
         },
         windows: {
           cmd: "git clone https://github.com/uriva/retype.git\ncd retype\npip install numpy wordfreq\npython -m retype run",
+          detailsLabel: "Windows notes, update & uninstall",
           note: "Native Win32 hook + SendInput + direct HKL layout switch. No admin privileges required.",
           update: "cd retype && python -m retype update",
           uninstall: "rmdir /s /q retype",
@@ -870,6 +1156,9 @@
       const noteEl = document.getElementById("install-note");
       const updateEl = document.getElementById("install-update");
       const uninstallEl = document.getElementById("install-uninstall");
+      const detailsBtn = document.getElementById("install-details-btn");
+      const detailsLabelEl = document.getElementById("install-details-label");
+      const detailsPanel = document.getElementById("install-details");
       const copyBtn = document.getElementById("copy-btn");
       const copyUpdateBtn = document.getElementById("copy-update-btn");
       const copyUninstallBtn = document.getElementById("copy-uninstall-btn");
@@ -878,6 +1167,25 @@
       const installCard = document.getElementById("install");
       const tabs = document.querySelectorAll(".os-tab");
       let activeOs = "linux";
+
+      function setInstallDetailsOpen(open) {
+        detailsBtn.setAttribute("aria-expanded", String(open));
+        detailsPanel.classList.toggle("open", open);
+      }
+
+      detailsBtn.addEventListener("click", () => {
+        const isOpen = detailsBtn.getAttribute("aria-expanded") === "true";
+        setInstallDetailsOpen(!isOpen);
+      });
+
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          if (activeFeat) setActiveFeat(null);
+          if (detailsBtn.getAttribute("aria-expanded") === "true") {
+            setInstallDetailsOpen(false);
+          }
+        }
+      });
 
       function detectOs() {
         const ua = navigator.userAgent || "";
@@ -894,6 +1202,7 @@
           t.setAttribute("aria-selected", String(on));
         });
         cmdEl.textContent = INSTALL_COMMANDS[os].cmd;
+        detailsLabelEl.textContent = INSTALL_COMMANDS[os].detailsLabel;
         noteEl.textContent = INSTALL_COMMANDS[os].note;
         updateEl.textContent = INSTALL_COMMANDS[os].update;
         uninstallEl.textContent = INSTALL_COMMANDS[os].uninstall;
@@ -921,7 +1230,11 @@
         heroCopyLabel.textContent = "Copied ✓";
         installCard.classList.add("highlight");
         if (fromHero) {
-          installCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          const rect = installCard.getBoundingClientRect();
+          const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
+          if (!inView) {
+            installCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
         }
         setTimeout(() => {
           copyBtn.textContent = "Copy";
