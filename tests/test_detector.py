@@ -5358,6 +5358,66 @@ class TestDetector(unittest.TestCase):
                 f"False positive detector fix on {safe!r}",
             )
 
+    def test_report4_four_char_same_finger_internal_mash_and_safety(self) -> None:
+        """Report #4 (Dec 10 17:22): hardware-proven <=30ms overlapping same-finger
+        adjacent-key internal mash on 4-char lowercase OOV English words fixes
+        'yues' -> 'yes' (5ms right-index y+u overlap) and generalizes to unseen
+        4-char same-finger internal mashes ('thde' -> 'the', 'byut' -> 'but',
+        'yhou' -> 'you', 'geft' -> 'get', 'njow' -> 'now', 'yues!' -> 'yes!',
+        '(yues)' -> '(yes)'), while keeping untimed typing, non-mashed pairs,
+        Title/UPPER variants, nearby real words, deep prefixes, and ambiguous
+        omit/Hebrew rivals untouched."""
+        for typ, mp, exp in [
+            ("yues", ((0, 1),), "yes"),
+            ("yues!", ((0, 1),), "yes!"),
+            ("(yues)", ((1, 2),), "(yes)"),
+            ("thde", ((2, 3),), "the"),
+            ("byut", ((1, 2),), "but"),
+            ("yhou", ((0, 1),), "you"),
+            ("geft", ((2, 3),), "get"),
+            ("njow", ((0, 1),), "now"),
+            ("ouft", ((2, 3),), "out"),
+            ("sdee", ((1, 2),), "see"),
+            ("waws", ((2, 3),), "was"),
+        ]:
+            res = self.det.suggest_minor_typo(
+                string_to_keystrokes(typ, "us"), "us", mash_pairs=mp
+            )
+            self.assertIsNotNone(res, f"Expected same-finger mash fix for {typ!r} mash={mp}")
+            self.assertEqual(res.to_text, exp)
+            self.assertEqual(res.kind, "insert")
+
+        # Safety: untimed typing, mismatched/different-finger mash pair, Title/UPPER,
+        # nearby real words, deep prefixes ('aglo' -> 'aglow'), omit rivals ('truy' -> 'truly'),
+        # and code tokens
+        for safe, mp in [
+            ("yues", None),
+            ("yues", ((1, 2),)),
+            ("yues", ((2, 3),)),
+            ("sdee", ((0, 1),)),
+            ("Yues", ((0, 1),)),
+            ("YUES", ((0, 1),)),
+            ("Thde", ((2, 3),)),
+            ("BYUT", ((1, 2),)),
+            ("hues", ((0, 1),)),
+            ("tues", ((0, 1),)),
+            ("dues", ((0, 1),)),
+            ("cues", ((0, 1),)),
+            ("rues", ((0, 1),)),
+            ("sues", ((0, 1),)),
+            ("truy", ((2, 3),)),
+            ("aglo", ((2, 3),)),
+            ("yues_id", ((0, 1),)),
+            ("yues.py", ((0, 1),)),
+            ("yues2", ((0, 1),)),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_minor_typo(
+                    string_to_keystrokes(safe, "us"), "us", mash_pairs=mp
+                ),
+                f"False positive 4-char mash fix on {safe!r} mash={mp}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

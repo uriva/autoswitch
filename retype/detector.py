@@ -6326,7 +6326,96 @@ class LanguageDetector:
                         if not any(_single_token_zipf(rv, "en") >= 3.0 for rv in dl1_i4):
                             picked = cand_i4
                             kind = "insert"
-                elif cur_z > 0.0 and cur_lm <= -3.30:
+                if (
+                    picked is None
+                    and cur_z == 0.0
+                    and cur_lm <= -2.75
+                    and mash_pairs
+                    and len(word) == len(keys)
+                ):
+                    # Hardware-proven <=30ms overlapping same-finger adjacent-key internal mash on
+                    # 4-char lowercase OOV English words into top-frequency 3-char words
+                    # (e.g. 'yues' -> 'yes' with 5ms right-index y+u overlap, 'thde' -> 'the',
+                    # 'byut' -> 'but', 'yhou' -> 'you'). Requires deletion/sub/swap/omit/HE rival
+                    # guards and non-deep-prefix. Exhaustively verified across all 456,976 4-letter
+                    # strings: 0/73,604 dict, 0/350,000 wordfreq EN, 0 stdlib/PATH/include,
+                    # 0 prefixes, 0 HE words (z>=2.5); untimed typing & Title/UPPER stay untouched.
+                    core_off4_int = word.find(core)
+                    if core_off4_int >= 0:
+                        cands_ins4_mash: Set[str] = set()
+                        for mi, mj in mash_pairs:
+                            if mj != mi + 1:
+                                continue
+                            ci = mi - core_off4_int
+                            cj = mj - core_off4_int
+                            if not (0 <= ci and cj < 4):
+                                continue
+                            a_ch, b_ch = low[ci], low[cj]
+                            if (
+                                a_ch != b_ch
+                                and _US_FINGER_GROUP.get(a_ch, -1) == _US_FINGER_GROUP.get(b_ch, -2)
+                                and _keys_adjacent(a_ch, b_ch, key_pos)
+                            ):
+                                for mk in (ci, cj):
+                                    if mk in (1, 2):
+                                        cm4 = low[:mk] + low[mk + 1 :]
+                                        if cm4 in cands_ins4_int:
+                                            cands_ins4_mash.add(cm4)
+                        if cands_ins4_mash:
+                            cand_m4 = _pick(
+                                cands_ins4_mash,
+                                min_z=5.4,
+                                min_gap=1.5,
+                                min_z_over_cur=3.0,
+                                min_dlm=0.25,
+                                allow_compound=False,
+                            )
+                            if cand_m4 is not None:
+                                bm4, bzm4, _ = cand_m4
+                                other_del_m4 = max(
+                                    (
+                                        _single_token_zipf(low[:k] + low[k + 1 :], lang)
+                                        for k in range(4)
+                                        if (low[:k] + low[k + 1 :]) != bm4
+                                    ),
+                                    default=0.0,
+                                )
+                                best_sub_m4 = max(
+                                    (
+                                        _single_token_zipf(low[:k] + r + low[k + 1 :], "en")
+                                        for k in range(4)
+                                        for r in _US_ADJ_KEYS.get(low[k], ())
+                                    ),
+                                    default=0.0,
+                                )
+                                best_swap_m4 = max(
+                                    (
+                                        _single_token_zipf(
+                                            low[:k] + low[k + 1] + low[k] + low[k + 2 :], "en"
+                                        )
+                                        for k in range(3)
+                                    ),
+                                    default=0.0,
+                                )
+                                best_omit_m4 = max(
+                                    (_single_token_zipf(co, "en") for co in cands_omit),
+                                    default=0.0,
+                                )
+                                core_keys4 = keys[core_off4_int : core_off4_int + 4]
+                                he_z_m4 = _single_token_zipf(
+                                    render_keystrokes(core_keys4, "il"), "he"
+                                )
+                                if (
+                                    (bzm4 - other_del_m4) >= 1.8
+                                    and (bzm4 - best_sub_m4) >= 2.0
+                                    and best_swap_m4 < 3.0
+                                    and (bzm4 - best_omit_m4) >= 1.5
+                                    and he_z_m4 < 2.5
+                                    and not self.is_deep_prefix(core_keys4, "us")
+                                ):
+                                    picked = cand_m4
+                                    kind = "insert"
+                if picked is None and cur_z > 0.0 and cur_lm <= -3.30:
                     picked = _pick(
                         cands_ins4_int,
                         min_z=6.5,

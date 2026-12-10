@@ -5329,6 +5329,130 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
             self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
 
+    def test_report4_yues_same_finger_mash_passthrough_replay(self) -> None:
+        """Report #4 (Dec 10 17:22): exact passthrough replay of 'yues' with 5ms
+        overlapping right-index y+u mash must fix 'yues' -> 'yes' on idle pause
+        (without trailing Space) and on Space/Enter, generalize to unseen 4-char
+        same-finger internal mashes ('byut' -> 'but'), and stay untouched without
+        overlap, with slow (>30ms) overlap, on Title/UPPER 'Yues'/'YUES', and on
+        nearby real words ('hues', 'tues', 'dues')."""
+        import dataclasses
+
+        def _build_yues_events(
+            desk: SimulatedPassthroughDesktop,
+            yu_gap_s: float = 0.005,
+            overlap: bool = True,
+            capitalized: bool = False,
+            all_caps: bool = False,
+            trailing_space: bool = False,
+        ) -> List[RawKeyEvent]:
+            y_c = string_to_keystrokes("y", "us")[0].code
+            u_c = string_to_keystrokes("u", "us")[0].code
+            e_c = string_to_keystrokes("e", "us")[0].code
+            s_c = string_to_keystrokes("s", "us")[0].code
+
+            def pe(code: int, val: int, ts: float) -> RawKeyEvent:
+                return dataclasses.replace(desk.physical_event(code, val), timestamp=ts)
+
+            evs: List[RawKeyEvent] = []
+            ts = 1000.0
+            if capitalized or all_caps:
+                evs.append(pe(KEY_LEFTSHIFT, 1, ts - 0.005))
+            evs.append(pe(y_c, 1, ts))
+            if capitalized and not all_caps:
+                evs.append(pe(KEY_LEFTSHIFT, 0, ts + 0.002))
+            if overlap:
+                evs.append(pe(u_c, 1, ts + yu_gap_s))
+                evs.append(pe(e_c, 1, ts + 0.070))
+                evs.append(pe(y_c, 0, ts + 0.077))
+                evs.append(pe(u_c, 0, ts + 0.082))
+                evs.append(pe(s_c, 1, ts + 0.146))
+                evs.append(pe(e_c, 0, ts + 0.237))
+                evs.append(pe(s_c, 0, ts + 0.284))
+            else:
+                evs.append(pe(y_c, 0, ts + 0.050))
+                evs.append(pe(u_c, 1, ts + 0.080))
+                evs.append(pe(u_c, 0, ts + 0.130))
+                evs.append(pe(e_c, 1, ts + 0.180))
+                evs.append(pe(e_c, 0, ts + 0.230))
+                evs.append(pe(s_c, 1, ts + 0.280))
+                evs.append(pe(s_c, 0, ts + 0.330))
+            if all_caps:
+                evs.append(pe(KEY_LEFTSHIFT, 0, ts + 0.340))
+            if trailing_space:
+                evs.append(pe(KEY_SPACE, 1, ts + 0.360))
+                evs.append(pe(KEY_SPACE, 0, ts + 0.420))
+            return evs
+
+        # 1) Exact Report #4 idle-pause replay (5ms y+u overlap, no Space)
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(_build_yues_events(d1, yu_gap_s=0.005, overlap=True, trailing_space=False))
+        self.assertEqual(d1.text, "yues")
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 1.487))
+        self.assertEqual(d1.text, "yes")
+
+        # 2) Space-boundary replay (5ms y+u overlap + Space)
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_build_yues_events(d2, yu_gap_s=0.005, overlap=True, trailing_space=True))
+        self.assertEqual(d2.text, "yes ")
+
+        # 3) Unseen generalization replay: 'byut' with 8ms overlapping right-index y+u mash
+        d3, dm3 = self._make_daemon("us")
+        b_c = string_to_keystrokes("b", "us")[0].code
+        y_c = string_to_keystrokes("y", "us")[0].code
+        u_c = string_to_keystrokes("u", "us")[0].code
+        t_c = string_to_keystrokes("t", "us")[0].code
+        t3 = 1200.0
+        evs3 = [
+            dataclasses.replace(d3.physical_event(b_c, 1), timestamp=t3),
+            dataclasses.replace(d3.physical_event(b_c, 0), timestamp=t3 + 0.050),
+            dataclasses.replace(d3.physical_event(y_c, 1), timestamp=t3 + 0.100),
+            dataclasses.replace(d3.physical_event(u_c, 1), timestamp=t3 + 0.108),
+            dataclasses.replace(d3.physical_event(y_c, 0), timestamp=t3 + 0.170),
+            dataclasses.replace(d3.physical_event(u_c, 0), timestamp=t3 + 0.180),
+            dataclasses.replace(d3.physical_event(t_c, 1), timestamp=t3 + 0.240),
+            dataclasses.replace(d3.physical_event(t_c, 0), timestamp=t3 + 0.300),
+            dataclasses.replace(d3.physical_event(KEY_SPACE, 1), timestamp=t3 + 0.340),
+            dataclasses.replace(d3.physical_event(KEY_SPACE, 0), timestamp=t3 + 0.390),
+        ]
+        dm3.process_events(evs3)
+        self.assertEqual(d3.text, "but ")
+
+        # 4) Safety replays: no overlap, slow (>30ms) overlap, Title/UPPER stay untouched
+        for kwargs_y, exp_y in [
+            ({"overlap": False, "trailing_space": False}, "yues"),
+            ({"yu_gap_s": 0.045, "overlap": True, "trailing_space": False}, "yues"),
+            ({"yu_gap_s": 0.005, "overlap": True, "capitalized": True, "trailing_space": False}, "Yues"),
+            ({"yu_gap_s": 0.005, "overlap": True, "all_caps": True, "trailing_space": False}, "YUES"),
+        ]:
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_build_yues_events(ds, **kwargs_y))
+            self.assertFalse(
+                dms._try_idle_correction(now=dms._last_key_time + 1.0),
+                f"False positive idle replay for {kwargs_y}",
+            )
+            dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds.text, f"{exp_y} ", f"False positive Space replay for {kwargs_y}")
+
+        # 5) Safety: nearby real words with simultaneous overlap stay untouched
+        for safe_w in ("hues", "tues", "dues"):
+            ds2, dms2 = self._make_daemon("us")
+            c0, c1, c2, c3 = [ks.code for ks in string_to_keystrokes(safe_w, "us")]
+            ts2 = 1300.0
+            dms2.process_events([
+                dataclasses.replace(ds2.physical_event(c0, 1), timestamp=ts2),
+                dataclasses.replace(ds2.physical_event(c1, 1), timestamp=ts2 + 0.005),
+                dataclasses.replace(ds2.physical_event(c0, 0), timestamp=ts2 + 0.070),
+                dataclasses.replace(ds2.physical_event(c1, 0), timestamp=ts2 + 0.080),
+                dataclasses.replace(ds2.physical_event(c2, 1), timestamp=ts2 + 0.140),
+                dataclasses.replace(ds2.physical_event(c2, 0), timestamp=ts2 + 0.200),
+                dataclasses.replace(ds2.physical_event(c3, 1), timestamp=ts2 + 0.250),
+                dataclasses.replace(ds2.physical_event(c3, 0), timestamp=ts2 + 0.310),
+            ])
+            self.assertFalse(dms2._try_idle_correction(now=dms2._last_key_time + 1.0))
+            dms2.process_events([ds2.physical_event(KEY_SPACE, 1), ds2.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds2.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
