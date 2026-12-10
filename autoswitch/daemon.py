@@ -272,6 +272,7 @@ class AutoSwitchDaemon:
         self._last_bs_time = 0.0
         self._last_key_time = 0.0
         self._last_printable_ts = 0.0
+        self._last_printable_code = -1
         self._word_first_key_ts = 0.0
         self._just_selected_all = False
         self._last_unshifted_sym: Optional[Tuple[int, float]] = None
@@ -1063,7 +1064,11 @@ class AutoSwitchDaemon:
             # - Final-2-char transposition on an 8+ char exact-anagram rollover (e.g. 'susbcirtiopsn' -> 'subscriptions')
             #   that is not a prefix of any attested word.
             closed_punct = rendered[-1] in '.,!?;:)]}"\''
-            min_idle_z = 3.8 if len(rendered) <= 6 else (3.5 if len(rendered) <= 8 else 3.0)
+            min_idle_z = (
+                3.8
+                if len(rendered) <= 6
+                else (3.5 if len(rendered) <= 8 else (2.6 if closed_punct else 3.0))
+            )
             final_char_ok = bool(typo.to_text) and (
                 typo.to_text[-1].lower() == rendered[-1].lower()
                 or (
@@ -1116,6 +1121,19 @@ class AutoSwitchDaemon:
         else:
             was_deferred_omit = False
 
+        # Missing-space split on idle pause only when the word is explicitly closed with
+        # punctuation (e.g. 'they werecreated.' -> 'they were created.'): unfinished tokens
+        # without closing punctuation stay untouched until Space so partial typing never splits.
+        if (
+            typo is None
+            and not is_prefix
+            and rendered[-1] in '.,!?;:)]}"\''
+            and len(rendered) >= 5
+        ):
+            ms_idle = self.detector.suggest_missing_space_typo(keys, current_layout)
+            if ms_idle is not None and ms_idle.to_text and ms_idle.to_text[-1] == rendered[-1]:
+                typo = ms_idle
+
         if (
             (typo is None or typo.kind in ("omit", "repeat", "insert"))
             and prior_chain
@@ -1136,10 +1154,22 @@ class AutoSwitchDaemon:
                         if not replaces_prev and ctx_typo.to_text:
                             # Never fire a neural-oov fix on idle pause if a single-word omission
                             # was intentionally deferred to Space (e.g. 'hormone secrtion' -> 'secretion')
-                            # or if neural-oov itself expands length.
+                            # or if a short neural-oov expands length. Allow 9+ char non-prefix
+                            # contextual omissions when the user already typed >=2 chars past the
+                            # missing letter (e.g. 'personal assitance' -> 'personal assistance').
                             neural_omit_idle = (
                                 "neural-oov" in ctx_typo.reason
-                                and (was_deferred_omit or len(ctx_typo.to_text) > len(rendered))
+                                and (
+                                    was_deferred_omit
+                                    or (
+                                        len(ctx_typo.to_text) > len(rendered)
+                                        and not (
+                                            len(rendered) >= 9
+                                            and ctx_typo.to_text[-2:].lower() == rendered[-2:].lower()
+                                            and not self.detector.is_deep_prefix(keys, current_layout)
+                                        )
+                                    )
+                                )
                             )
                             same_end_ctx = (
                                 not is_prefix
@@ -1840,6 +1870,14 @@ class AutoSwitchDaemon:
             and self._last_printable_ts > 0.0
             and 0.0 <= (trigger_ts - self._last_printable_ts) <= 0.15
         )
+        question_graze_lt = (
+            trigger == KeyStroke(KEY_SLASH, True)
+            and bool(keys)
+            and keys[-1] == KeyStroke(KEY_DOT, True)
+            and trigger_ts is not None
+            and self._last_printable_ts > 0.0
+            and 0.0 <= (trigger_ts - self._last_printable_ts) <= 0.045
+        )
 
         if poisoned or not keys:
             now = time.monotonic()
@@ -2152,6 +2190,7 @@ class AutoSwitchDaemon:
                         open_single_quote=was_open_single_quote,
                         enter_graze_apos=enter_graze_apos,
                         question_graze_colon=question_graze_colon,
+                        question_graze_lt=question_graze_lt,
                         clause_end=is_enter,
                         mash_pairs=mash_pairs,
                     )
@@ -3292,8 +3331,16 @@ class AutoSwitchDaemon:
                         return
 
             ks = KeyStroke(code, shift)
+            is_same_key_chatter = False
             if val == 1:
+                if (
+                    code == self._last_printable_code
+                    and self._last_printable_ts > 0.0
+                    and 0.0 <= (ev.timestamp - self._last_printable_ts) <= 0.035
+                ):
+                    is_same_key_chatter = True
                 self._last_printable_ts = ev.timestamp
+                self._last_printable_code = code
             if val == 1 and self._extra_space_at > 0.0:
                 extra_at = self._extra_space_at
                 self._reset_space_tracking()
@@ -3364,6 +3411,61 @@ class AutoSwitchDaemon:
                 return
 
             if not self._buf_poisoned and len(self._word_buf) < 48:
+                # Hebrew post-'?' right-pinky graze: Shift+. ('<' on il) mashed within <=45ms
+                # while Shift+/ ('?') is still physically held down right after a Hebrew word
+                # (e.g. 'אני חושב שהגיעו לא?<' -> 'אני חושב שהגיעו לא?'). Strictly il-only so
+                # US '?>' PHP/XML closing tags are never touched.
+                if (
+                    val == 1
+                    and not self._word_buf
+                    and code == KEY_DOT
+                    and shift
+                    and self.enabled
+                    and self.config.minor_typo_correction
+                    and not self.monitor.is_capslock_on()
+                    and KEY_SLASH in self._held_keys
+                    and self._word_chain
+                    and self._word_chain[-1].layout == "il"
+                    and self._word_chain[-1].trigger == KeyStroke(KEY_SLASH, True)
+                    and not self._word_chain[-1].extra_triggers
+                ):
+                    slash_down_ts = self._key_down_ts.get(KEY_SLASH)
+                    cur_lay_qg = self._last_observed_layout or self.layout_mgr.get_current_layout()
+                    if (
+                        cur_lay_qg == "il"
+                        and slash_down_ts is not None
+                        and 0.0 <= (ev.timestamp - slash_down_ts) <= 0.045
+                    ):
+                        if self._passthrough:
+                            self._forward(code, val)
+                            ok_qg = self._perform_idle_typo_replace_passthrough(1, [])
+                        else:
+                            ok_qg, _ = self._perform_typo_replace_passive(
+                                1, [], None, pending_batch=pending_batch
+                            )
+                        self._flight_recorder.record_decision(
+                            "typo_fix",
+                            "il",
+                            "il",
+                            "?<",
+                            "?",
+                            "typo:insert(il-question-graze-lt)",
+                            word_keys=[ks],
+                            extra={"ok": ok_qg, "delete_count": 1},
+                        )
+                        if ok_qg:
+                            self._switch_count += 1
+                            self._recent_switches.appendleft(
+                                {
+                                    "time": time.strftime("%H:%M:%S"),
+                                    "from": "il",
+                                    "to": "il",
+                                    "from_text": "?<",
+                                    "to_text": "?",
+                                    "reason": "typo:insert(il-question-graze-lt)",
+                                }
+                            )
+                        return
                 if (
                     val == 1
                     and self._passthrough
@@ -3400,6 +3502,15 @@ class AutoSwitchDaemon:
                             and 0.0 <= (ev.timestamp - space_down_ts) <= 0.25
                         ):
                             self._word_lead_echo_arm = (code, ev.timestamp)
+                elif (
+                    val == 1
+                    and is_same_key_chatter
+                    and len(self._word_buf) >= 2
+                    and self._word_buf[-1] == ks
+                    and self._word_buf[-2] == ks
+                ):
+                    idx = len(self._word_buf)
+                    self._word_mash_pairs.append((idx - 1, idx))
                 elif (
                     val == 1
                     and self._word_buf[-1].code != code

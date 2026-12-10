@@ -5083,6 +5083,101 @@ class TestDetector(unittest.TestCase):
         finally:
             self.det.ignore_words = orig_ignore
 
+    def test_reports1_to_8_generalized_rules_and_safety(self) -> None:
+        """Reports #1-#8 (Dec 10 04:55-05:50):
+        - #1: 9+ char OOV echoed insertion ('publicicze)' -> 'publicize)')
+        - #2: 2-swap OOV compound recovery ('autosiwthc' -> 'autoswitch', 'backgorudn' -> 'background')
+        - #3a: trailing single '-' on strictly-OOV alphabetic word ('proceeses-' -> 'processes-')
+        - #3b: hardware-mashed leading adjacent char ('hjudgement' with (0,1) mash -> 'judgement')
+        - #4: shifted-double xxy<->xyy ('scrool,' -> 'scroll,', 'strret' -> 'street', 'shooping' -> 'shopping')
+        - #6: hardware-chatter triple repeat ('willl' with (3,4) chatter -> 'will')
+        - #8: Hebrew pre-'?' '<' graze ('לא<' + question_graze_lt -> 'לא')"""
+        # #1: 9+ char echoed insertion
+        for typed, exp in [("publicicze)", "publicize)"), ("publicicze", "publicize"), ("Publicicze", "Publicize")]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected echoed-insert fix for {typed!r}")
+            self.assertEqual(res.to_text, exp)
+
+        # #2: 2-swap compound recovery
+        for typed, exp in [
+            ("autosiwthc", "autoswitch"),
+            ("backgorudn", "background"),
+            ("wrokflwo", "workflow"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected compound 2-swap fix for {typed!r}")
+            self.assertEqual(res.to_text, exp)
+        for safe_c2 in ("Autosiwthc", "AUTOSIWTHC", "autoswitch", "background", "workflow"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_c2, "us"), "us"),
+                f"False positive compound 2-swap on {safe_c2!r}",
+            )
+
+        # #3a: trailing single '-' on OOV alphabetic word
+        res_hy = self.det.suggest_minor_typo(string_to_keystrokes("proceeses-", "us"), "us")
+        self.assertIsNotNone(res_hy)
+        self.assertEqual(res_hy.to_text, "processes-")
+        for safe_hy in ("-proceeses-", "proceeses--", "processes-", "pseudo-", "micro-", "multi-", "foo-"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_hy, "us"), "us"),
+                f"False positive trailing-hyphen fix on {safe_hy!r}",
+            )
+
+        # #3b: hardware-mashed leading adjacent char
+        res_la = self.det.suggest_minor_typo(
+            string_to_keystrokes("hjudgement", "us"), "us", mash_pairs=((0, 1),)
+        )
+        self.assertIsNotNone(res_la)
+        self.assertEqual(res_la.to_text, "judgement")
+        # Untimed, Title/UPPER, and C headers without mash must stay untouched
+        for safe_la in ("hjudgement", "Hjudgement", "HJUDGEMENT", "fclose", "xdigit", "tgamma"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_la, "us"), "us"),
+                f"False positive untimed leading-mash fix on {safe_la!r}",
+            )
+
+        # #4: shifted-double xxy <-> xyy
+        for typed_sd, exp_sd in [
+            ("scrool,", "scroll,"),
+            ("scrool", "scroll"),
+            ("strret", "street"),
+            ("shooping", "shopping"),
+        ]:
+            res_sd = self.det.suggest_minor_typo(string_to_keystrokes(typed_sd, "us"), "us")
+            self.assertIsNotNone(res_sd, f"Expected shifted-double fix for {typed_sd!r}")
+            self.assertEqual(res_sd.to_text, exp_sd)
+        for safe_sd in ("scroll", "school", "street", "shopping", "SCROOL", "scrool_y"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_sd, "us"), "us"),
+                f"False positive shifted-double fix on {safe_sd!r}",
+            )
+
+        # #6: hardware-chatter triple repeat ('willl' with (3,4) chatter -> 'will')
+        res_tr = self.det.suggest_minor_typo(
+            string_to_keystrokes("willl", "us"), "us", mash_pairs=((3, 4),)
+        )
+        self.assertIsNotNone(res_tr)
+        self.assertEqual(res_tr.to_text, "will")
+        # Untimed deliberate elongations & acronyms stay untouched
+        for safe_tr in ("willl", "welll", "soooo", "noooo", "ooops", "ifttt", "xlviii"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_tr, "us"), "us"),
+                f"False positive untimed triple-repeat fix on {safe_tr!r}",
+            )
+
+        # #8: Hebrew pre-'?' '<' graze (strictly il-only)
+        res_ql = self.det.suggest_minor_typo(
+            string_to_keystrokes("לא<", "il"), "il", question_graze_lt=True
+        )
+        self.assertIsNotNone(res_ql)
+        self.assertEqual(res_ql.to_text, "לא")
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("לא<", "il"), "il", question_graze_lt=False)
+        )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(string_to_keystrokes("php<", "us"), "us", question_graze_lt=True)
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

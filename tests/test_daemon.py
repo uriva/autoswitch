@@ -5008,6 +5008,195 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
             self.assertEqual(ds.text, f"(a {safe_tok} ", f"False positive Space replay on {safe_tok!r}")
 
+    def test_reports1_to_8_passthrough_replays_and_safety(self) -> None:
+        """End-to-end passthrough replays for Reports #1-#8 (Dec 10 04:55-05:50):
+        - #1: idle pause on closed-punct 'don't publicicze)' -> 'don't publicize)'
+        - #2: 'from the autosiwthc ' -> 'from the autoswitch '
+        - #3: 'engineering proceeses- ' -> 'engineering processes- ', and 5ms h+j mash 'apply hjudgement ' -> 'apply judgement '
+        - #4: 'beneath the scrool, ' -> 'beneath the scroll, '
+        - #5: 'איזה מגניב זה מבאמת ' -> 'איזה מגניב זה באמת '
+        - #6: 29ms hardware switch-chatter 'willl ' -> 'will ' (untimed 'willl ' stays untouched)
+        - #7: idle pause & Space on 'or for personal assitance' -> 'or for personal assistance'
+        - #8: Hebrew 24ms post-'?' graze 'אני חושב שהגיעו לא?<' -> 'אני חושב שהגיעו לא?' (slow 'לא?<' and US 'php?>' untouched)."""
+        import dataclasses
+        from autoswitch.keycodes import KEY_DOT
+
+        def kc(ch: str) -> int:
+            return string_to_keystrokes(ch, "us")[0].code
+
+        def pe(desktop, code: int, val: int, ts: float) -> RawKeyEvent:
+            return dataclasses.replace(desktop.physical_event(code, val), timestamp=ts)
+
+        # #1 idle pause on closed-punct 'publicicze)'
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("don't", "us"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("publicicze)", "us"), trailing_space=False))
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 0.50))
+        self.assertEqual(d1.text, "don't publicize)")
+
+        # #2 compound 2-swap 'autosiwthc' -> 'autoswitch'
+        d2, dm2 = self._make_daemon("us")
+        for w in ("from", "the", "autosiwthc"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d2.text, "from the autoswitch ")
+
+        # #3a trailing hyphen 'proceeses-' -> 'processes-'
+        d3a, dm3a = self._make_daemon("us")
+        for w in ("engineering", "proceeses-"):
+            dm3a.process_events(_tap_keystrokes(d3a, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d3a.text, "engineering processes- ")
+
+        # #3b 5ms hardware H+J overlap mash: 'apply hjudgement ' -> 'apply judgement '
+        d3b, dm3b = self._make_daemon("us")
+        dm3b.process_events(_tap_keystrokes(d3b, string_to_keystrokes("apply", "us"), trailing_space=True))
+        t3 = time.monotonic()
+        evs3 = [
+            pe(d3b, kc("h"), 1, t3),
+            pe(d3b, kc("j"), 1, t3 + 0.005),
+            pe(d3b, kc("u"), 1, t3 + 0.010),
+            pe(d3b, kc("h"), 0, t3 + 0.055),
+            pe(d3b, kc("u"), 0, t3 + 0.070),
+            pe(d3b, kc("j"), 0, t3 + 0.080),
+        ]
+        for ks in string_to_keystrokes("dgement", "us"):
+            t3 += 0.1
+            evs3.append(pe(d3b, ks.code, 1, t3))
+            evs3.append(pe(d3b, ks.code, 0, t3 + 0.05))
+        t3 += 0.1
+        evs3.extend([pe(d3b, KEY_SPACE, 1, t3), pe(d3b, KEY_SPACE, 0, t3 + 0.05)])
+        dm3b.process_events(evs3)
+        self.assertEqual(d3b.text, "apply judgement ")
+
+        # #4 shifted double: 'beneath the scrool, ' -> 'beneath the scroll, '
+        d4, dm4 = self._make_daemon("us")
+        for w in ("beneath", "the", "scrool,"):
+            dm4.process_events(_tap_keystrokes(d4, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d4.text, "beneath the scroll, ")
+
+        # #5 Hebrew anticipatory echo: 'איזה מגניב זה מבאמת ' -> 'איזה מגניב זה באמת '
+        d5, dm5 = self._make_daemon("il")
+        for w in ("איזה", "מגניב", "זה", "מבאמת"):
+            dm5.process_events(_tap_keystrokes(d5, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d5.text, "איזה מגניב זה באמת ")
+
+        # #6 hardware switch-chatter 'willl ' (29ms bounce) -> 'will ', while deliberate slow 'willl ' stays
+        d6, dm6 = self._make_daemon("us")
+        t6 = time.monotonic()
+        evs6 = []
+        for code, d_dt, u_dt in [
+            (kc("w"), 0.0, 0.05),
+            (kc("i"), 0.12, 0.17),
+            (kc("l"), 0.16, 0.21),
+            (kc("l"), 0.26, 0.262),
+            (kc("l"), 0.289, 0.35),
+            (KEY_SPACE, 0.36, 0.41),
+        ]:
+            evs6.append(pe(d6, code, 1, t6 + d_dt))
+            evs6.append(pe(d6, code, 0, t6 + u_dt))
+        dm6.process_events(evs6)
+        self.assertEqual(d6.text, "will ")
+
+        d6s, dm6s = self._make_daemon("us")
+        t6s = time.monotonic()
+        evs6s = []
+        for idx_k, ch_k in enumerate("willl"):
+            evs6s.append(pe(d6s, kc(ch_k), 1, t6s + idx_k * 0.12))
+            evs6s.append(pe(d6s, kc(ch_k), 0, t6s + idx_k * 0.12 + 0.05))
+        evs6s.extend([pe(d6s, KEY_SPACE, 1, t6s + 0.72), pe(d6s, KEY_SPACE, 0, t6s + 0.77)])
+        dm6s.process_events(evs6s)
+        self.assertEqual(d6s.text, "willl ")
+
+        # #7 idle pause & Space on web-noise omission 'or for personal assitance' -> 'assistance'
+        d7, dm7 = self._make_daemon("us")
+        for w in ("or", "for", "personal"):
+            dm7.process_events(_tap_keystrokes(d7, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm7.process_events(_tap_keystrokes(d7, string_to_keystrokes("assitance", "us"), trailing_space=False))
+        self.assertTrue(dm7._try_idle_correction(now=dm7._last_key_time + 0.50))
+        self.assertEqual(d7.text, "or for personal assistance")
+
+        # #8 Hebrew 24ms post-'?' graze: 'אני חושב שהגיעו לא?<' -> 'אני חושב שהגיעו לא?'
+        d8, dm8 = self._make_daemon("il")
+        for w in ("אני", "חושב", "שהגיעו"):
+            dm8.process_events(_tap_keystrokes(d8, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm8.process_events(_tap_keystrokes(d8, string_to_keystrokes("לא", "il"), trailing_space=False))
+        t8 = time.monotonic()
+        for ev in [
+            pe(d8, KEY_RIGHTSHIFT, 1, t8),
+            pe(d8, KEY_SLASH, 1, t8 + 0.046),
+            pe(d8, KEY_DOT, 1, t8 + 0.070),
+            pe(d8, KEY_DOT, 0, t8 + 0.161),
+            pe(d8, KEY_SLASH, 0, t8 + 0.166),
+            pe(d8, KEY_RIGHTSHIFT, 0, t8 + 0.347),
+        ]:
+            dm8.process_events([ev])
+        self.assertEqual(d8.text, "אני חושב שהגיעו לא?")
+
+        # #8 mirror pre-'?' graze: 'אני חושב שהגיעו לא<?' -> 'אני חושב שהגיעו לא?'
+        d8m, dm8m = self._make_daemon("il")
+        for w in ("אני", "חושב", "שהגיעו"):
+            dm8m.process_events(_tap_keystrokes(d8m, string_to_keystrokes(w, "il"), trailing_space=True))
+        dm8m.process_events(_tap_keystrokes(d8m, string_to_keystrokes("לא", "il"), trailing_space=False))
+        t8m = time.monotonic()
+        for ev in [
+            pe(d8m, KEY_RIGHTSHIFT, 1, t8m),
+            pe(d8m, KEY_DOT, 1, t8m + 0.046),
+            pe(d8m, KEY_SLASH, 1, t8m + 0.070),
+            pe(d8m, KEY_DOT, 0, t8m + 0.161),
+            pe(d8m, KEY_SLASH, 0, t8m + 0.166),
+            pe(d8m, KEY_RIGHTSHIFT, 0, t8m + 0.347),
+        ]:
+            dm8m.process_events([ev])
+        self.assertEqual(d8m.text, "אני חושב שהגיעו לא?")
+
+        # #8 safety: slow deliberate Hebrew 'לא?<' and US PHP 'php?>' must stay untouched
+        d8s, dm8s = self._make_daemon("il")
+        dm8s.process_events(_tap_keystrokes(d8s, string_to_keystrokes("לא", "il"), trailing_space=False))
+        t8s = time.monotonic()
+        for ev in [
+            pe(d8s, KEY_RIGHTSHIFT, 1, t8s),
+            pe(d8s, KEY_SLASH, 1, t8s + 0.046),
+            pe(d8s, KEY_SLASH, 0, t8s + 0.100),
+            pe(d8s, KEY_DOT, 1, t8s + 0.180),
+            pe(d8s, KEY_DOT, 0, t8s + 0.240),
+            pe(d8s, KEY_RIGHTSHIFT, 0, t8s + 0.300),
+        ]:
+            dm8s.process_events([ev])
+        self.assertEqual(d8s.text, "לא?<")
+
+        d8u, dm8u = self._make_daemon("us")
+        dm8u.process_events(_tap_keystrokes(d8u, string_to_keystrokes("php", "us"), trailing_space=False))
+        t8u = time.monotonic()
+        for ev in [
+            pe(d8u, KEY_RIGHTSHIFT, 1, t8u),
+            pe(d8u, KEY_SLASH, 1, t8u + 0.046),
+            pe(d8u, KEY_DOT, 1, t8u + 0.070),
+            pe(d8u, KEY_DOT, 0, t8u + 0.161),
+            pe(d8u, KEY_SLASH, 0, t8u + 0.166),
+            pe(d8u, KEY_RIGHTSHIFT, 0, t8u + 0.347),
+        ]:
+            dm8u.process_events([ev])
+        self.assertEqual(d8u.text, "php?>")
+
+        # #9 Mode B trigram omission: 'that humans shoud be ' -> 'that humans should be '
+        d9, dm9 = self._make_daemon("us")
+        for w in ("that", "humans", "shoud", "be"):
+            dm9.process_events(_tap_keystrokes(d9, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d9.text, "that humans should be ")
+
+        # #12 closed-punct missing-space split on idle pause: 'they werecreated.' -> 'they were created.'
+        d12, dm12 = self._make_daemon("us")
+        dm12.process_events(_tap_keystrokes(d12, string_to_keystrokes("they", "us"), trailing_space=True))
+        dm12.process_events(_tap_keystrokes(d12, string_to_keystrokes("werecreated.", "us"), trailing_space=False))
+        self.assertTrue(dm12._try_idle_correction(now=dm12._last_key_time + 0.50))
+        self.assertEqual(d12.text, "they were created.")
+
+        # #12 safety: unclosed 'they werecreated' without punctuation stays untouched on idle pause
+        d12u, dm12u = self._make_daemon("us")
+        dm12u.process_events(_tap_keystrokes(d12u, string_to_keystrokes("they", "us"), trailing_space=True))
+        dm12u.process_events(_tap_keystrokes(d12u, string_to_keystrokes("werecreated", "us"), trailing_space=False))
+        self.assertFalse(dm12u._try_idle_correction(now=dm12u._last_key_time + 0.50))
+        self.assertEqual(d12u.text, "they werecreated")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

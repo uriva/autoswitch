@@ -155,6 +155,8 @@ def keyboard_align(typed: str, target: str, layout: str) -> AlignResult:
             c, op = 0.45, _OP_INS_ECHO
         elif m > 0 and dist_tbl.get((ch, target[0]), 9.9) <= 1.45:
             c, op = 0.58, _OP_INS_ADJ
+        elif i == 1 and m >= 2 and ch in target[1 : min(m, 4)]:
+            c, op = 0.68, _OP_INS_ECHO
         else:
             c, op = 1.55, _OP_INS_FAR
         dp[i][0] = dp[i - 1][0] + c

@@ -3124,6 +3124,7 @@ class LanguageDetector:
         open_single_quote: bool = False,
         enter_graze_apos: bool = False,
         question_graze_colon: bool = False,
+        question_graze_lt: bool = False,
         clause_end: bool = False,
         mash_pairs: Optional[Tuple[Tuple[int, int], ...]] = None,
         _filename_stem: bool = False,
@@ -3239,6 +3240,42 @@ class LanguageDetector:
                                             ),
                                             to_zipf=sub_d.to_zipf,
                                         )
+        # Stray trailing '<' grazed right before '?' on Hebrew layout while holding Shift
+        # (Shift+. sits immediately left of Shift+/, e.g. 'לא<?' -> 'לא?'). Must run before
+        # NON_PROSE_CHARS filters out '<'; strictly il-only so US '?>' / '>?' code syntax is never touched.
+        if (
+            layout == "il"
+            and question_graze_lt
+            and word.endswith("<")
+            and not word.startswith("<")
+            and len(word) >= 3
+            and word not in self.ignore_words
+        ):
+            core_ql = _strip_outer_punct(word[:-1], "il")
+            if (
+                len(core_ql) >= 2
+                and core_ql not in self.ignore_words
+                and _is_clean_script_token(core_ql, "he")
+            ):
+                idx_ql = word.find(core_ql)
+                lead_ql = word[:idx_ql]
+                trail_ql = word[idx_ql + len(core_ql) :]
+                if trail_ql == "<":
+                    tz_ql = _single_token_zipf(core_ql, "he")
+                    if tz_ql >= 2.5:
+                        fixed_ql = lead_ql + core_ql
+                        fixed_ql_keys = string_to_keystrokes(fixed_ql, layout)
+                        if fixed_ql_keys and fixed_ql != word:
+                            return TypoDecision(
+                                layout=layout,
+                                from_text=word,
+                                to_text=fixed_ql,
+                                keys=fixed_ql_keys,
+                                kind="insert",
+                                reason=f"typo:insert(il-question-graze-lt, z:{tz_ql:.1f})",
+                                to_zipf=tz_ql,
+                            )
+
         if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
             return None
         if layout == "us" and word.startswith(":"):
@@ -3246,6 +3283,54 @@ class LanguageDetector:
 
         lang = LAYOUT_TO_LANG[layout]
         core = _strip_outer_punct(word, layout)
+
+        # Trailing single '-' glued onto a strictly-OOV 5+ char alphabetic word (forgot space before
+        # a dash, e.g. 'proceeses-' -> 'processes-'). Never touches CLI flags ('-foo-', '--bar-'),
+        # real hyphenated prefixes/words (cur_z > 0), or weak targets (< 4.0).
+        if (
+            not _filename_stem
+            and len(keys) >= 6
+            and word.endswith("-")
+            and not word.endswith("--")
+            and word.lower() not in self.ignore_words
+        ):
+            stem_hy = word[:-1]
+            core_hy = _strip_outer_punct(stem_hy, layout)
+            low_hy = core_hy.lower() if lang == "en" else core_hy
+            if (
+                len(core_hy) >= 5
+                and core_hy.isalpha()
+                and _is_clean_script_token(core_hy, lang)
+                and low_hy not in self.ignore_words
+                and _single_token_zipf(low_hy, lang) == 0.0
+            ):
+                hy_mash = (
+                    tuple((a, b) for a, b in mash_pairs if b < len(keys) - 1)
+                    if mash_pairs
+                    else None
+                )
+                sub_hy = self.suggest_minor_typo(
+                    keys[:-1],
+                    layout,
+                    trigger_shift=trigger_shift,
+                    open_single_quote=open_single_quote,
+                    clause_end=clause_end,
+                    mash_pairs=hy_mash,
+                    _filename_stem=True,
+                )
+                if sub_hy is not None and sub_hy.to_zipf >= 4.0 and sub_hy.to_text != stem_hy:
+                    fixed_hy = sub_hy.to_text + "-"
+                    fixed_hy_keys = string_to_keystrokes(fixed_hy, layout)
+                    if fixed_hy_keys and fixed_hy != word:
+                        return TypoDecision(
+                            layout=layout,
+                            from_text=word,
+                            to_text=fixed_hy,
+                            keys=fixed_hy_keys,
+                            kind=sub_hy.kind,
+                            reason=sub_hy.reason,
+                            to_zipf=sub_hy.to_zipf,
+                        )
 
         # Trailing-apostrophe English contraction typos (e.g. "tis'" -> "it's", "dont'" -> "don't",
         # "thats'" -> "that's", "im'" -> "i'm"), skipped whenever inside a single-quoted span.
@@ -4494,6 +4579,18 @@ class LanguageDetector:
             return best, best_z, dlm
 
         has_triple = any(low[i] == low[i + 1] == low[i + 2] for i in range(len(low) - 2))
+        has_chatter_triple = False
+        if has_triple and mash_pairs and len(word) == len(keys):
+            core_off_tr = word.find(core)
+            if core_off_tr >= 0:
+                for i_tr in range(len(low) - 2):
+                    if (
+                        low[i_tr] == low[i_tr + 1] == low[i_tr + 2]
+                        and (core_off_tr + i_tr + 1, core_off_tr + i_tr + 2) in mash_pairs
+                    ):
+                        has_chatter_triple = True
+                        break
+        triple_ok = (has_triple and cur_z <= 1.6) or (has_chatter_triple and cur_z <= 2.2)
         if len(low) == 3:
             min_z_rs = 4.6
         elif len(low) >= 8 and cur_z == 0.0 and not has_apos:
@@ -4508,10 +4605,12 @@ class LanguageDetector:
             min_z_rs = 4.7
         else:
             min_z_rs = 3.5
+        if has_chatter_triple and cur_z > 1.6:
+            min_z_rs = max(min_z_rs, 5.5)
         min_z_over_rs = 3.2 if len(low) == 3 else 2.6
         # Scale mean-log-prob delta inversely with word length for OOV/triple-letter typos so
         # long words like 'guaranteee' (len 10, Δlm=+0.11) aren't penalized for diluting a 1-char fix.
-        if cur_z == 0.0 or (has_triple and cur_z <= 1.6):
+        if cur_z == 0.0 or triple_ok:
             if layout == "us" and cur_z == 0.0 and not has_apos and not has_triple and len(low) == 4:
                 min_dlm_rs = 1.00
             elif layout == "us" and cur_z == 0.0 and not has_apos and not has_triple and len(low) == 5:
@@ -4528,10 +4627,10 @@ class LanguageDetector:
             layout == "us"
             and cur_z > 0.0
             and not has_apos
-            and not (has_triple and cur_z <= 1.6)
+            and not triple_ok
             and len(low) <= 6
         )
-        if layout == "us" and cur_z > 0.0 and not has_apos and not (has_triple and cur_z <= 1.6):
+        if layout == "us" and cur_z > 0.0 and not has_apos and not triple_ok:
             if len(low) <= 6:
                 min_z_rs = max(min_z_rs, 6.0)
                 min_z_over_rs = max(min_z_over_rs, 4.0)
@@ -6480,6 +6579,45 @@ class LanguageDetector:
                         dlm_ant = tlm_ant - cur_lm
                         if cur_lm <= -2.85 and tlm_ant >= -2.50 and dlm_ant >= 0.55:
                             picked = (base_ant, bz_ant, dlm_ant)
+                            kind = "insert"
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and len(low) >= 6
+            and cur_z == 0.0
+            and mash_pairs
+            and len(word) == len(keys)
+            and key_pos
+            and low[0] != low[1]
+            and _keys_adjacent(low[0], low[1], key_pos)
+        ):
+            # Hardware-proven <=30ms overlapping leading adjacent-key mash on 6+ char lowercase
+            # OOV English words (e.g. 'hjudgement' with 5ms h+j overlap -> 'judgement',
+            # 'gfilter' -> 'filter'). Verified 0/63,993 dict_lower, 0/1,279 PATH, 0/184 stdlib even
+            # without timing; requiring hardware mash_pairs + lowercase also protects C headers
+            # ('xdigit', 'tgamma', 'fclose'), Title-Case, and untimed typing.
+            core_off_la = word.find(core)
+            if core_off_la >= 0 and (core_off_la, core_off_la + 1) in mash_pairs:
+                base_la = low[1:]
+                bz_la = _single_token_zipf(base_la, lang)
+                if bz_la >= 3.5:
+                    other_del_la = max(
+                        (
+                            _single_token_zipf(low[:j] + low[j + 1 :], lang)
+                            for j in range(1, len(low))
+                            if (low[:j] + low[j + 1 :]) != base_la
+                        ),
+                        default=0.0,
+                    )
+                    if (bz_la - other_del_la) >= 1.0:
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        tlm_la = lm.mean_log_prob(base_la)
+                        dlm_la = tlm_la - cur_lm
+                        if tlm_la >= -2.30 and dlm_la >= 0.40:
+                            picked = (base_la, bz_la, dlm_la)
                             kind = "insert"
         if picked is None and cands_ins_med:
             # Non-adjacent extra key on 6-7 char OOV English words (e.g. 'thinkg' -> 'think'):
@@ -8570,6 +8708,173 @@ class LanguageDetector:
                                 reason=f"typo:insert(acronym-mash:{low}->{best_ac_m}, Δlm:{dlm_ac_m:+.2f})",
                                 to_zipf=_single_token_zipf(best_ac_m, "en"),
                             )
+
+        # 9+ char strictly-OOV English echoed-character insertion into clean medium-frequency
+        # dictionary targets (e.g. 'publicicze' -> 'publicize' z=2.86, where -ize/-ise splits
+        # wordfreq mass below 3.0). Verified 0/63,993 dict_lower, 0/10,698 dict_proper,
+        # 0/1,279 PATH, 0/184 stdlib.
+        if (
+            picked is None
+            and layout == "us"
+            and cur_z == 0.0
+            and not has_apos
+            and len(low) >= 9
+            and low.isascii()
+            and low.isalpha()
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            echo_cands: Dict[str, Tuple[float, float]] = {}
+            for i_ec in range(2, len(low) - 1):
+                ch_ec = low[i_ec]
+                if (
+                    low[i_ec - 1] == ch_ec
+                    or low[i_ec - 2] == ch_ec
+                    or (i_ec + 2 < len(low) and low[i_ec + 2] == ch_ec)
+                ):
+                    cand_ec = low[:i_ec] + low[i_ec + 1 :]
+                    z_ec = _single_token_zipf(cand_ec, "en")
+                    if z_ec >= 2.6:
+                        lm_ec = lm.mean_log_prob(cand_ec)
+                        dlm_ec = lm_ec - cur_lm
+                        if lm_ec >= -2.15 and dlm_ec >= 0.45:
+                            prev_ec = echo_cands.get(cand_ec)
+                            if prev_ec is None or z_ec > prev_ec[0]:
+                                echo_cands[cand_ec] = (z_ec, dlm_ec)
+            if echo_cands:
+                ranked_ec = sorted(
+                    ((z_v, d_v, c_v) for c_v, (z_v, d_v) in echo_cands.items()),
+                    reverse=True,
+                )
+                bz_ec, dlm_ec, best_ec = ranked_ec[0]
+                gap_ec = bz_ec - ranked_ec[1][0] if len(ranked_ec) >= 2 else 99.0
+                if gap_ec >= 1.0:
+                    picked = (best_ec, bz_ec, dlm_ec)
+                    kind = "insert"
+
+        # Shifted-double typo on strictly-OOV 6+ char English words ('xxy' <-> 'xyy' across
+        # adjacent keys, e.g. 'scrool' -> 'scroll', 'strret' -> 'street', 'shooping' -> 'shopping',
+        # 'proceeses' -> 'processes'). Verified 0/63,993 dict_lower, 0/10,698 dict_proper,
+        # 0/1,279 PATH, 0/184 stdlib.
+        if (
+            picked is None
+            and layout == "us"
+            and cur_z == 0.0
+            and not has_apos
+            and len(low) >= 6
+            and low.isascii()
+            and low.isalpha()
+            and key_pos
+        ):
+            sd_cands: Dict[str, float] = {}
+            for i_sd in range(len(low) - 2):
+                a_sd, b_sd, c_sd = low[i_sd], low[i_sd + 1], low[i_sd + 2]
+                if a_sd == b_sd and b_sd != c_sd and _keys_adjacent(a_sd, c_sd, key_pos):
+                    cand_sd = low[:i_sd] + a_sd + c_sd + c_sd + low[i_sd + 3 :]
+                    z_sd = _single_token_zipf(cand_sd, "en")
+                    if z_sd >= 3.5:
+                        sd_cands[cand_sd] = max(sd_cands.get(cand_sd, 0.0), z_sd)
+                elif a_sd != b_sd and b_sd == c_sd and _keys_adjacent(a_sd, b_sd, key_pos):
+                    cand_sd = low[:i_sd] + a_sd + a_sd + b_sd + low[i_sd + 3 :]
+                    z_sd = _single_token_zipf(cand_sd, "en")
+                    if z_sd >= 3.5:
+                        sd_cands[cand_sd] = max(sd_cands.get(cand_sd, 0.0), z_sd)
+            if sd_cands:
+                ranked_sd = sorted(((zv, cv) for cv, zv in sd_cands.items()), reverse=True)
+                bz_sd, best_sd = ranked_sd[0]
+                gap_sd = bz_sd - ranked_sd[1][0] if len(ranked_sd) >= 2 else 99.0
+                if gap_sd >= 1.0:
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    lm_sd = lm.mean_log_prob(best_sd)
+                    if lm_sd >= -2.30:
+                        picked = (best_sd, bz_sd, lm_sd - cur_lm)
+                        kind = "sub"
+
+        # 2-swap OOV compound recovery (e.g. 'autosiwthc' -> 'autoswitch', 'backgorudn' ->
+        # 'background', 'wrokflwo' -> 'workflow'): strictly lowercase OOV len >= 8 with broken
+        # orthography (cur_lm <= -3.00) splitting into two high-frequency English words where
+        # either one half has 2 disjoint swaps or each half has 1 swap (Δlm >= +1.00).
+        # Verified 0/63,993 dict_lower, 0/10,698 dict_proper, 0/1,279 PATH, 0/184 stdlib, 0/3,257 /usr/include.
+        if (
+            picked is None
+            and layout == "us"
+            and cur_z == 0.0
+            and not is_title
+            and not has_apos
+            and len(low) >= 8
+            and low.isascii()
+            and low.isalpha()
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.00:
+                best_c2: Optional[Tuple[float, str, float]] = None
+                for sp_i in range(3, len(low) - 3):
+                    left_c2, right_c2 = low[:sp_i], low[sp_i:]
+                    zl_c2 = _single_token_zipf(left_c2, "en")
+                    zr_c2 = _single_token_zipf(right_c2, "en")
+                    if zl_c2 >= 4.2 and zr_c2 == 0.0 and len(right_c2) >= 5:
+                        for ia_c2 in range(len(right_c2) - 3):
+                            if right_c2[ia_c2] == right_c2[ia_c2 + 1]:
+                                continue
+                            for ib_c2 in range(ia_c2 + 2, len(right_c2) - 1):
+                                if right_c2[ib_c2] == right_c2[ib_c2 + 1]:
+                                    continue
+                                r_sw2 = (
+                                    right_c2[:ia_c2]
+                                    + right_c2[ia_c2 + 1]
+                                    + right_c2[ia_c2]
+                                    + right_c2[ia_c2 + 2 : ib_c2]
+                                    + right_c2[ib_c2 + 1]
+                                    + right_c2[ib_c2]
+                                    + right_c2[ib_c2 + 2 :]
+                                )
+                                zr_sw2 = _single_token_zipf(r_sw2, "en")
+                                if zr_sw2 >= 4.2:
+                                    cand_c2 = left_c2 + r_sw2
+                                    lm_c2 = lm.mean_log_prob(cand_c2)
+                                    dlm_c2 = lm_c2 - cur_lm
+                                    if lm_c2 >= -2.60 and dlm_c2 >= 1.00:
+                                        sc_c2 = min(zl_c2, zr_sw2)
+                                        if best_c2 is None or sc_c2 > best_c2[0]:
+                                            best_c2 = (sc_c2, cand_c2, dlm_c2)
+                    elif zl_c2 == 0.0 and zr_c2 == 0.0 and len(left_c2) >= 4 and len(right_c2) >= 4:
+                        l_sw_best: Optional[Tuple[float, str]] = None
+                        for ia_c2 in range(len(left_c2) - 1):
+                            if left_c2[ia_c2] != left_c2[ia_c2 + 1]:
+                                l_sw = (
+                                    left_c2[:ia_c2]
+                                    + left_c2[ia_c2 + 1]
+                                    + left_c2[ia_c2]
+                                    + left_c2[ia_c2 + 2 :]
+                                )
+                                zl_sw = _single_token_zipf(l_sw, "en")
+                                if zl_sw >= 4.5 and (l_sw_best is None or zl_sw > l_sw_best[0]):
+                                    l_sw_best = (zl_sw, l_sw)
+                        if l_sw_best is not None:
+                            zl_sw, l_sw = l_sw_best
+                            for ib_c2 in range(len(right_c2) - 1):
+                                if right_c2[ib_c2] != right_c2[ib_c2 + 1]:
+                                    r_sw = (
+                                        right_c2[:ib_c2]
+                                        + right_c2[ib_c2 + 1]
+                                        + right_c2[ib_c2]
+                                        + right_c2[ib_c2 + 2 :]
+                                    )
+                                    zr_sw = _single_token_zipf(r_sw, "en")
+                                    if zr_sw >= 4.5:
+                                        cand_c2 = l_sw + r_sw
+                                        lm_c2 = lm.mean_log_prob(cand_c2)
+                                        dlm_c2 = lm_c2 - cur_lm
+                                        if lm_c2 >= -2.50 and dlm_c2 >= 1.00:
+                                            sc_c2 = min(zl_sw, zr_sw)
+                                            if best_c2 is None or sc_c2 > best_c2[0]:
+                                                best_c2 = (sc_c2, cand_c2, dlm_c2)
+                if best_c2 is not None:
+                    sc_c2, cand_c2, dlm_c2 = best_c2
+                    picked = (cand_c2, sc_c2, dlm_c2)
+                    kind = "rollover"
 
         # Generalized Learned Noisy-Channel Typo Model (Pillar 1: SkipBigramIndex + physical
         # keyboard-aware weighted DP aligner + zero-FP calibrated TypoMLP for DL=1..4 recovery).

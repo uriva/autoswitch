@@ -51,9 +51,11 @@ def best_missing_space_split_zipf(word: str, lang: str, word_to_zipf: Dict[str, 
     best = 0.0
     for k in range(2, n - 1):
         za = word_to_zipf.get(word[:k], 0.0)
-        if za <= best:
+        if za <= best or (k == 2 and za < 4.6):
             continue
         zb = word_to_zipf.get(word[k:], 0.0)
+        if (n - k) == 2 and zb < 4.6:
+            continue
         m = za if za < zb else zb
         if m > best:
             best = m
@@ -87,6 +89,18 @@ def is_valid_morph_form(word: str, layout: str, word_to_zipf: Dict[str, float]) 
         for pre in _HE_PROCLITICS:
             lp = len(pre)
             if n - lp >= 3 and word.startswith(pre):
+                # Do not treat an OOV double-proclitic 'מ' + high-freq 'ב'+word (e.g. 'מבאמת' =
+                # 'מ'+'ב'+'אמת') as productive morphology: all 12 real Hebrew 'מב*' forms over
+                # high-freq 'ב*' words ('מבחוץ', 'מבעבר', 'מבדרך', 'מביום', 'מבסדר') are already
+                # attested in wordfreq, whereas OOV 'מבאמת' is an anticipatory-echo typo for 'באמת'.
+                if (
+                    pre == "מ"
+                    and n >= 5
+                    and word[1] == "ב"
+                    and word_to_zipf.get(word[1:], 0.0) >= 5.0
+                    and word_to_zipf.get(word[2:], 0.0) >= 4.5
+                ):
+                    continue
                 if word_to_zipf.get(word[lp:], 0.0) >= 2.6:
                     return True
     return False
