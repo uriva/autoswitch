@@ -4924,6 +4924,49 @@ class TestDetector(unittest.TestCase):
                 f"False positive 7+ char swap fix on {safe_w!r}",
             )
 
+    def test_report2_5char_oov_internal_omit_unque_and_safety(self) -> None:
+        """Report #2 (Dec 10 04:06): 5-char lowercase OOV internal-omission typos into
+        unambiguous 6-char English words just below the 4.80 bar ('unque' -> 'unique',
+        'deide' -> 'decide', 'usful' -> 'useful', 'lbour' -> 'labour'), while protecting
+        Title/UPPER variants, filenames/code identifiers, '-s' plurals of attested 4-char
+        stems ('awads'), real OOV dict/tech/proper tokens ('deice', 'wrier', 'stdio',
+        'vitim'), nearby real words, and ambiguous DL=1 rival tokens."""
+        for typed_w, exp_w in [
+            ("unque", "unique"),
+            ("unque,", "unique,"),
+            ("unque.", "unique."),
+            ("(unque)", "(unique)"),
+            ("deide", "decide"),
+            ("usful", "useful"),
+            ("lbour", "labour"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed_w, "us"), "us")
+            self.assertIsNotNone(res, f"Expected 5-char OOV internal omit fix for {typed_w!r}")
+            self.assertEqual(res.kind, "omit")
+            self.assertEqual(res.to_text, exp_w)
+
+        for safe_w in (
+            "Unque", "UNQUE", "Deide", "DEIDE", "Usful", "USFUL", "Lbour", "LBOUR",
+            "unque.py", "unque_id", "unque2", "my_unque",
+            "awads", "deice", "wrier", "stdio", "vitim",
+            "unique", "undue", "deque",
+            "buing", "chrit", "hoest", "huses", "houss",
+            "joind", "movis", "offes", "piecs", "powes", "tward", "vieos",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_w, "us"), "us"),
+                f"False positive 5-char OOV omit fix on {safe_w!r}",
+            )
+
+        orig_ignore = self.det.ignore_words
+        try:
+            self.det.ignore_words = {"unque"}
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes("unque", "us"), "us")
+            )
+        finally:
+            self.det.ignore_words = orig_ignore
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

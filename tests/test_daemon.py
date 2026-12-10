@@ -4904,6 +4904,41 @@ class TestDaemonPassthrough(unittest.TestCase):
                 dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
             self.assertEqual(ds.text, " ".join(phrase) + " ", f"False positive replay on {phrase!r}")
 
+    def test_report2_unque_to_unique_passthrough_replay_and_safety(self) -> None:
+        """End-to-end passthrough replay for Report #2 (Dec 10 04:06):
+        - 'e.g. agents in groups or other unque ' -> 'e.g. agents in groups or other unique '
+        - Enter boundary ('other unque\\n' -> 'other unique\\n')
+        - Idle-pause safety: pausing on 'unque' without Space stays untouched (protects
+          prefixes like 'unquestionable'/'unquestioned'/'unquenchable').
+        - Safety replays: Title/UPPER, code/filename, '-s' stem plural, and real OOV
+          dict/tech tokens stay untouched."""
+        # 1) Exact Report #2 Space-boundary replay
+        d1, dm1 = self._make_daemon("us")
+        for w in ("e.g.", "agents", "in", "groups", "or", "other", "unque"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "e.g. agents in groups or other unique ")
+
+        # 2) Enter-boundary replay
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("other", "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("unque", "us"), trailing_space=False))
+        dm2.process_events([d2.physical_event(KEY_ENTER, 1), d2.physical_event(KEY_ENTER, 0)])
+        self.assertEqual(d2.text, "other unique\n")
+
+        # 3) Idle-pause safety: never rewrite unfinished 'unque' (prefix of 'unquestionable')
+        d3, dm3 = self._make_daemon("us")
+        dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes("other", "us"), trailing_space=True))
+        dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes("unque", "us"), trailing_space=False))
+        self.assertFalse(dm3._try_idle_correction(now=dm3._last_key_time + 0.45))
+        self.assertEqual(d3.text, "other unque")
+
+        # 4) Safety replays on Space boundary
+        for safe_tok in ("Unque", "UNQUE", "awads", "deice", "wrier", "stdio", "unque.py", "unque_id"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes("other", "us"), trailing_space=True))
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_tok, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"other {safe_tok} ", f"False positive replay on {safe_tok!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

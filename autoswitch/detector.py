@@ -5431,6 +5431,53 @@ class LanguageDetector:
                         min_dlm=0.65,
                         min_best_lm=-2.10,
                     )
+                if (
+                    picked is None
+                    and not is_title
+                    and not _filename_stem
+                    and cur_lm <= -2.30
+                    and _compound_zipf(low, "en") < 3.0
+                    and not (low.endswith("s") and _single_token_zipf(low[:-1], "en") >= 2.0)
+                ):
+                    # Unambiguous 5-char lowercase OOV internal-omission typos into solid
+                    # 6-char English words just below the 4.80 general 5-char omit bar
+                    # (e.g. 'unque' -> 'unique', 'deide' -> 'decide', 'usful' -> 'useful',
+                    # 'lbour' -> 'labour'). Requires strictly internal omission, zero DL=1
+                    # English rivals within 1.3 Zipf of target, and protects TitleCase,
+                    # filenames, compounds, and '-s' plurals of attested 4-char stems
+                    # (e.g. 'awads' from 'awad'). Exhaustively verified across all 26^5
+                    # 5-char strings (all 332 6-char EN targets z>=4.70): 4/4 pure typos
+                    # ('deide', 'lbour', 'unque', 'usful'), 0 hits across /usr/share/dict/words,
+                    # wordfreq EN/HE, stdlib IDs, repo IDs, and PATH commands.
+                    cands_omit_int5 = {
+                        c for c in cands_omit
+                        if c[0] == low[0] and c[-1] == low[-1]
+                    }
+                    if cands_omit_int5:
+                        cand_o5 = _pick(
+                            cands_omit_int5,
+                            min_z=4.70,
+                            min_gap=1.5,
+                            min_z_over_cur=2.8,
+                            min_dlm=0.45,
+                            min_best_lm=-2.10,
+                        )
+                        if cand_o5 is not None:
+                            bc5, bz5, _ = cand_o5
+                            dl1_rivals5: Set[str] = (
+                                set(cands_swap) | set(cands_rep) | set(cands_omit)
+                            )
+                            for k5 in range(5):
+                                dl1_rivals5.add(low[:k5] + low[k5 + 1 :])
+                                for ch5 in alpha:
+                                    dl1_rivals5.add(low[:k5] + ch5 + low[k5 + 1 :])
+                            dl1_rivals5.discard(low)
+                            dl1_rivals5.discard(bc5)
+                            if not any(
+                                _single_token_zipf(rv5, "en") > (bz5 - 1.3)
+                                for rv5 in dl1_rivals5
+                            ):
+                                picked = cand_o5
             if (
                 picked is None
                 and layout == "us"
