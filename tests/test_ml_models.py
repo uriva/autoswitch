@@ -460,6 +460,149 @@ class TestMLModels(unittest.TestCase):
                 daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
             self.assertEqual(desktop.text, expected, f"Replay mismatch for {typed_phrase!r}")
 
+    def test_ml_post_swap_graze_webnoise_trigram_he_sofit_and_il_us_switch(self) -> None:
+        # 1) Post-swap physical adjacency in keyboard_align ('עכישדו' -> 'עכשיו':
+        #    'יש'<->'שי' rollover + adjacent 'ד' graze next to 'ש', not ins_far)
+        al_ach = keyboard_align("עכישדו", "עכשיו", "il")
+        self.assertEqual(al_ach.dl_ops, 2)
+        self.assertEqual(al_ach.swap_xhand, 1)
+        self.assertEqual(al_ach.ins_adj, 1)
+        self.assertEqual(al_ach.ins_far, 0)
+        self.assertLessEqual(al_ach.cost, 1.05)
+
+        # HE Mode A 2-edit swap + adjacent graze recovery
+        res_ach = self.det.suggest_context_typo(
+            string_to_keystrokes("חברים", "il"),
+            string_to_keystrokes("עכישדו", "il"),
+            "il",
+            prev_context_words=("היי",),
+        )
+        self.assertIsNotNone(res_ach)
+        self.assertEqual(res_ach[0].to_text, "עכשיו")
+        self.assertFalse(res_ach[1])
+
+        # 2) SkipBigramIndex balanced retrieval: low-zipf DL=1 neighbors must not starve high-zipf DL=2
+        cands_vene = [w for w, _ in self.det._typo_engines["us"].index.retrieve("vene", top_k=14)]
+        self.assertIn("even", cands_vene)
+
+        # 3) Mode B bilingual web-noise trigram: EN 2-swap anagram ('vene'->'even') & HE graze ('שלתא'->'שלא')
+        res_vene = self.det.suggest_trigram_context_typo(
+            string_to_keystrokes("shortcuts", "us"),
+            string_to_keystrokes("vene", "us"),
+            string_to_keystrokes("if", "us"),
+            "us",
+            prev_context_words=("you", "hit", "keyboard"),
+        )
+        self.assertIsNotNone(res_vene)
+        self.assertEqual(res_vene[0].to_text, "even if")
+        self.assertEqual(res_vene[1], 1)
+
+        res_shelo = self.det.suggest_trigram_context_typo(
+            string_to_keystrokes("לך", "il"),
+            string_to_keystrokes("שלתא", "il"),
+            string_to_keystrokes("תהיה", "il"),
+            "il",
+            prev_context_words=("מטומטם", "אמרתי"),
+        )
+        self.assertIsNotNone(res_shelo)
+        self.assertEqual(res_shelo[0].to_text, "שלא תהיה")
+        self.assertEqual(res_shelo[1], 1)
+
+        # Safety: Title/punctuated/non-matching contexts stay untouched
+        for prev_s, p0, p1, p2 in [
+            (("you", "hit", "keyboard"), "shortcuts", "Vene", "if"),
+            (("you", "hit", "keyboard"), "shortcuts,", "vene", "if"),
+            (("visited", "the"), "city", "vene", "in"),
+            (("glass",), "ceramic", "frits", "are"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(p0, "us"),
+                    string_to_keystrokes(p1, "us"),
+                    string_to_keystrokes(p2, "us"),
+                    "us",
+                    prev_context_words=prev_s,
+                ),
+                f"False positive EN trigram on {prev_s} {p0!r} {p1!r} {p2!r}",
+            )
+
+        for prev_h, p0, p1, p2 in [
+            (("מטומטם", "אמרתי"), "לך,", "שלתא", "תהיה"),
+            (("היא", "כתבה"), "על", "דלתא", "גדולה"),
+            (("היא", "אמרה"), "שזה", "מלתא", "טובה"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(p0, "il"),
+                    string_to_keystrokes(p1, "il"),
+                    string_to_keystrokes(p2, "il"),
+                    "il",
+                    prev_context_words=prev_h,
+                ),
+                f"False positive HE trigram on {prev_h} {p0!r} {p1!r} {p2!r}",
+            )
+
+        # 4) Hebrew accidental space before standalone final-form sofit letter ('מתק ן' -> 'מתקן')
+        for a, b, exp in [("מתק", "ן", "מתקן"), ("שלו", "ם", "שלום"), ("כא", "ן", "כאן"), ("דר", "ך", "דרך")]:
+            res_sf = self.det.suggest_space_shift_typo(
+                string_to_keystrokes(a, "il"),
+                string_to_keystrokes(b, "il"),
+                "il",
+            )
+            self.assertIsNotNone(res_sf, f"Expected HE sofit merge on {a!r} {b!r}")
+            self.assertEqual(res_sf.to_text, exp)
+
+        for a, b in [("האות", "ן"), ("האות", "ם"), ("שלום", "ם"), ("כאן", "ן"), ("מתק", "ה")]:
+            self.assertIsNone(
+                self.det.suggest_space_shift_typo(
+                    string_to_keystrokes(a, "il"),
+                    string_to_keystrokes(b, "il"),
+                    "il",
+                ),
+                f"False positive HE sofit merge on {a!r} {b!r}",
+            )
+
+        # 5) Mid-Hebrew IL -> US switch for clean 6+ char English words ('רקאטפק' -> 'retype', 'שואםד\'ןאבי' -> 'autoswitch')
+        for il_raw, en_exp in [("רקאטפק", "retype"), ("שואםד'ןאבי", "autoswitch")]:
+            dec = self.det.detect(string_to_keystrokes(il_raw, "il"), "il", ["us", "il"], context_words=2)
+            self.assertIsNotNone(dec, f"Expected mid-sentence IL->US switch on {il_raw!r} -> {en_exp!r}")
+            self.assertEqual(dec.to_layout, "us")
+            self.assertEqual(dec.to_text, en_exp)
+        # Safety: valid Hebrew words & plausible OOV Hebrew typos must not switch mid-sentence
+        for he_safe in ("חברים", "שגיאות", "וטעויות", "הקלדה", "הקרעק"):
+            self.assertIsNone(
+                self.det.detect(string_to_keystrokes(he_safe, "il"), "il", ["us", "il"], context_words=2),
+                f"False positive mid-sentence IL->US switch on {he_safe!r}",
+            )
+
+        # 6) End-to-end daemon passthrough replays of reports #13, #14, #15
+        for lay, typed_phrase, expected in [
+            ("il", "היי חברים עכישדו מתק ן שגיאות", "היי חברים עכשיו מתקן שגיאות "),
+            ("us", "you hit keyboard shortcuts vene if youre on hebrew", "you hit keyboard shortcuts even if youre on hebrew "),
+            ("il", "מטומטם אמרתי לך שלתא תהיה בעיה", "מטומטם אמרתי לך שלא תהיה בעיה "),
+        ]:
+            desktop = SimulatedPassthroughDesktop(initial_layout=lay)
+            cfg = Config(
+                enabled=True,
+                layouts=["us", "il"],
+                min_word_length=2,
+                key_delay_ms=0.0,
+                pre_delete_settle_ms=0.0,
+                switch_settle_ms=0.0,
+                switch_timeout_ms=100.0,
+            )
+            self.det.ignore_words = set()
+            daemon = RetypeDaemon(
+                config=cfg,
+                layout_mgr=desktop,
+                detector=self.det,
+                monitor=desktop,
+                vkbd=desktop,
+            )
+            for w in typed_phrase.split(" "):
+                daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, lay), trailing_space=True))
+            self.assertEqual(desktop.text, expected, f"Replay mismatch for {typed_phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

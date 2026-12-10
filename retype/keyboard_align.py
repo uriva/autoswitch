@@ -167,6 +167,7 @@ def keyboard_align(typed: str, target: str, layout: str) -> AlignResult:
         dp_i = dp[i]
         dp_im1 = dp[i - 1]
         bp_i = bp[i]
+        bp_im1 = bp[i - 1]
         for j in range(1, m + 1):
             wc = target[j - 1]
 
@@ -190,15 +191,23 @@ def keyboard_align(typed: str, target: str, layout: str) -> AlignResult:
                 best = dp_im1[j - 1] + sub_c
                 best_op = sub_op
 
-            # 2) Insertion (extra typed char tc sitting between target[j-1] and target[j])
-            d_prev = dist_tbl.get((tc, target[j - 1]), 9.9)
+            # 2) Insertion (extra typed char tc sitting between the physically preceding key and target[j]).
+            # If the immediately preceding DP op was a transposition, the finger just pressed
+            # typed[i-2] (== target[j-2]), not target[j-1] (e.g. HE 'עכישדו' -> 'עכשיו':
+            # 'יש'<->'שי' swap followed by a 6ms adjacent graze 'ד' next to 'ש').
+            prev_phys = (
+                typed[i - 2]
+                if (i >= 2 and bp_im1[j] in (_OP_SWAP_XH, _OP_SWAP_SH))
+                else target[j - 1]
+            )
+            d_prev = dist_tbl.get((tc, prev_phys), 9.9)
             d_next = dist_tbl.get((tc, target[j]), 9.9) if j < m else 9.9
             if (
                 j < m
-                and target[j - 1] != target[j]
+                and prev_phys != target[j]
                 and d_prev <= 1.45
                 and d_next <= 1.45
-                and tc != target[j - 1]
+                and tc != prev_phys
                 and tc != target[j]
             ):
                 ins_c, ins_op = 0.38, _OP_INS_DBL
@@ -489,13 +498,18 @@ class SkipBigramIndex:
         words = self.words
         zipfs = self.zipfs
 
-        scored: List[Tuple[float, str, float]] = []
-        seen: Set[str] = set()
-        for c in exact_dl1:
-            if c != typed:
-                seen.add(c)
-                scored.append((100.0 + self.word_to_zipf[c], c, self.word_to_zipf[c]))
+        # Reserve slots for top skip-bigram hits (DL>=2) so short words with 20+ low-zipf
+        # DL=1 neighbors (e.g. 'vene' -> 'sene'/'lene'/...) never starve high-frequency
+        # DL=2 targets (e.g. 'even', z=5.99, matching 8/9 skip-grams).
+        dl1_ranked = sorted(
+            ((self.word_to_zipf[c], c) for c in exact_dl1 if c != typed),
+            reverse=True,
+        )
+        dl1_cap = max(top_k - 6, (top_k * 3) // 4) if top_k >= 8 else top_k
+        out: List[Tuple[str, float]] = [(c, z) for z, c in dl1_ranked[:dl1_cap]]
+        seen: Set[str] = {c for c, _ in out}
 
+        sb_scored: List[Tuple[float, str, float]] = []
         if len(hit_idxs) > 0:
             h_cnt = counts[hit_idxs].astype(np.float32)
             h_scores = (h_cnt * 2.0) / (n + self._word_lens[hit_idxs]) + self._word_zipfs[hit_idxs] * 0.08
@@ -508,7 +522,20 @@ class SkipBigramIndex:
                 w = words[idx]
                 if w == typed or w in seen:
                     continue
-                scored.append((float(h_scores[pos]), w, zipfs[idx]))
+                sb_scored.append((float(h_scores[pos]), w, zipfs[idx]))
 
-        scored.sort(key=lambda x: x[0], reverse=True)
-        return [(w, z) for _, w, z in scored[:top_k]]
+        sb_scored.sort(key=lambda x: x[0], reverse=True)
+        for _, w, z in sb_scored:
+            if len(out) >= top_k:
+                break
+            out.append((w, z))
+            seen.add(w)
+        # Backfill any remaining slots with overflow DL=1 neighbors if skip-bigram hits were sparse
+        if len(out) < top_k:
+            for z, c in dl1_ranked[dl1_cap:]:
+                if len(out) >= top_k:
+                    break
+                if c not in seen:
+                    out.append((c, z))
+                    seen.add(c)
+        return out

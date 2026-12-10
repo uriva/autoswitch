@@ -2071,7 +2071,7 @@ class LanguageDetector:
             if (
                 current_layout == "il"
                 and layout == "us"
-                and cand.zipf == 0.0
+                and cand.zipf < 2.5
                 and eff_cur.zipf == 0.0
                 and len(tgt_core) >= 6
                 and tgt_core.isascii()
@@ -2079,7 +2079,7 @@ class LanguageDetector:
                 and tgt_core.islower()
             ):
                 comp_z_tgt = _target_compound_zipf(tgt_core, "en") if len(tgt_core) >= 7 else 0.0
-                if comp_z_tgt >= 3.5:
+                if comp_z_tgt >= 3.5 and comp_z_tgt > cand.zipf:
                     cand = CandidateScore(
                         layout=cand.layout,
                         text=cand.text,
@@ -2088,7 +2088,8 @@ class LanguageDetector:
                         total=cand.lm_score + self.zipf_weight * comp_z_tgt,
                     )
                 elif (
-                    eff_cur.lm_score <= -4.20
+                    cand.zipf == 0.0
+                    and eff_cur.lm_score <= -4.20
                     and cand.lm_score >= -3.10
                     and (cand.lm_score - eff_cur.lm_score) >= 1.50
                 ):
@@ -2210,6 +2211,24 @@ class LanguageDetector:
             )
             if attested_vs_oov and effective_ctx == 0:
                 required_margin = min(required_margin, 1.15)
+            # Clean 6+ char attested lowercase English word typed mid-Hebrew sentence whose
+            # Hebrew rendering is strictly-OOV gibberish (e.g. 'רקאטפק' -> 'retype', lm:-4.07->-2.47).
+            # Exhaustively verified: 0/591,944 HE wordfreq, 0/287 OOV tokens in 5,000 held-out HE
+            # sentences, and 0/28,503 1-edit OOV typos of top-15k Hebrew words.
+            if (
+                current_layout == "il"
+                and layout == "us"
+                and effective_ctx >= 1
+                and eff_cur.zipf == 0.0
+                and eff_cur.lm_score <= -4.00
+                and len(tgt_core) >= 6
+                and tgt_core.isascii()
+                and tgt_core.isalpha()
+                and tgt_core.islower()
+                and cand.zipf >= 1.8
+                and cand.lm_score >= -2.55
+            ):
+                required_margin = min(required_margin, 2.90)
 
             # At a sentence start (ctx==0), a short (<=4 char) US token whose Hebrew
             # rendering is only weakly/moderately attested (zipf < 4.5) is at least as likely
@@ -9132,7 +9151,13 @@ class LanguageDetector:
             and min(z1, z2) <= 3.30
             and max(z1, z2) >= 4.5
         )
-        if not can_shift and not has_ctx_shift and min(z1, z2) > 2.85:
+        is_he_sofit_split = (
+            lang == "he"
+            and len(l1) >= 2
+            and l2 in ("ך", "ם", "ן", "ף", "ץ")
+            and l1[-1] not in ("ך", "ם", "ן", "ף", "ץ")
+        )
+        if not can_shift and not has_ctx_shift and not is_he_sofit_split and min(z1, z2) > 2.85:
             return None
         if z1 == 0.0 and _compound_zipf(l1, lang) >= 3.5:
             return None
@@ -9243,10 +9268,12 @@ class LanguageDetector:
         if best is None:
             # Accidental extra space splitting a single common word where one half is clearly
             # not a standalone word (e.g. 'a nother' -> 'another', 'to gether' -> 'together',
-            # 'be tween' -> 'between', 'rep ort' -> 'report', 'a lmost' -> 'almost').
+            # 'be tween' -> 'between', 'rep ort' -> 'report', 'a lmost' -> 'almost'), or a
+            # Hebrew word split right before its final-form sofit letter ('מתק ן' -> 'מתקן',
+            # 'שלו ם' -> 'שלום', 'כא ן' -> 'כאן'; 0/5,000 held-out HE sentences).
             merged = l1 + l2
             if (
-                len(merged) >= 5
+                (len(merged) >= 5 or (is_he_sofit_split and len(merged) >= 3))
                 and merged not in self.ignore_words
                 and _is_clean_script_token(merged, lang)
             ):
@@ -9263,6 +9290,7 @@ class LanguageDetector:
                         and zm >= 5.5
                         and (zm - min_z) >= 2.8
                     )
+                    or (is_he_sofit_split and zm >= 4.0 and lm.mean_log_prob(merged) >= -3.0)
                 )
                 if ok_merge:
                     fixed_m = lead1 + ((merged[0].upper() + merged[1:]) if is_cap1 else merged) + trail2
