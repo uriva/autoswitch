@@ -5453,6 +5453,64 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms2.process_events([ds2.physical_event(KEY_SPACE, 1), ds2.physical_event(KEY_SPACE, 0)])
             self.assertEqual(ds2.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
 
+    def test_reports6_to_8_hebrew_parlamentim_pashut_sofit_and_bracket_passthrough_replays(self) -> None:
+        """End-to-end passthrough replays for Reports #6-#8 (Dec 10 18:06-18:07):
+        - #6: 'יש פרלמהטים ' -> 'יש פרלמנטים ' on Space boundary
+        - #7: 'אני םשוט ' -> 'אני פשוט ' on Space boundary AND idle pause without Space,
+          while standalone 'םשוט ' and medial-rival 'הסירה בלי םשוט ' stay untouched
+        - #8: 'פ]שוט ' -> 'פשוט ' on Space boundary AND idle pause without Space,
+          while '[פ]שוט ', 'פ]שוט[ ', 'שלום]פשוט ', and 'פ]רק ' ('p[re') stay untouched."""
+        # #6: Space-boundary replay of 'יש פרלמהטים ' -> 'יש פרלמנטים '
+        d6, dm6 = self._make_daemon("il")
+        for w in ("יש", "פרלמהטים"):
+            dm6.process_events(_tap_keystrokes(d6, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d6.text, "יש פרלמנטים ")
+
+        # #7a: Space-boundary replay of Report #7 context ('שהולכים מכות גם אני םשוט ')
+        d7, dm7 = self._make_daemon("il")
+        for w in ("שהולכים", "מכות", "גם", "אני", "םשוט"):
+            dm7.process_events(_tap_keystrokes(d7, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d7.text, "שהולכים מכות גם אני פשוט ")
+
+        # #7b: Idle-pause replay of 'אני םשוט' without trailing Space
+        d7i, dm7i = self._make_daemon("il")
+        dm7i.process_events(_tap_keystrokes(d7i, string_to_keystrokes("אני", "il"), trailing_space=True))
+        dm7i.process_events(_tap_keystrokes(d7i, string_to_keystrokes("םשוט", "il"), trailing_space=False))
+        self.assertEqual(d7i.text, "אני םשוט")
+        self.assertTrue(dm7i._try_idle_correction(now=dm7i._last_key_time + 1.0))
+        self.assertEqual(d7i.text, "אני פשוט")
+
+        # #7c: Safety replays (standalone 'םשוט', medial rival, stretched slang, missing-space)
+        for safe_seq in (["םשוט"], ["הסירה", "בלי", "םשוט"], ["אני", "כןןן"]):
+            ds7, dms7 = self._make_daemon("il")
+            for w in safe_seq[:-1]:
+                dms7.process_events(_tap_keystrokes(ds7, string_to_keystrokes(w, "il"), trailing_space=True))
+            dms7.process_events(_tap_keystrokes(ds7, string_to_keystrokes(safe_seq[-1], "il"), trailing_space=False))
+            self.assertFalse(dms7._try_idle_correction(now=dms7._last_key_time + 1.0))
+            dms7.process_events([ds7.physical_event(KEY_SPACE, 1), ds7.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds7.text, " ".join(safe_seq) + " ", f"False positive replay on {safe_seq!r}")
+
+        # #8a: Space-boundary replay of 'פ]שוט ' -> 'פשוט ' and generalization 'לפ]ני אפ]שר '
+        d8, dm8 = self._make_daemon("il")
+        for w in ("פ]שוט", "לפ]ני", "אפ]שר"):
+            dm8.process_events(_tap_keystrokes(d8, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d8.text, "פשוט לפני אפשר ")
+
+        # #8b: Idle-pause replay of 'פ]שוט' without trailing Space
+        d8i, dm8i = self._make_daemon("il")
+        dm8i.process_events(_tap_keystrokes(d8i, string_to_keystrokes("פ]שוט", "il"), trailing_space=False))
+        self.assertEqual(d8i.text, "פ]שוט")
+        self.assertTrue(dm8i._try_idle_correction(now=dm8i._last_key_time + 1.0))
+        self.assertEqual(d8i.text, "פשוט")
+
+        # #8c: Safety replays: matched brackets, edge brackets, non-adjacent ']', and EN 'p[re'
+        for safe8 in ("[פ]שוט", "פ]שוט[", "]פשוט", "פשוט]", "שלום]פשוט", "פ]רק"):
+            ds8, dms8 = self._make_daemon("il")
+            dms8.process_events(_tap_keystrokes(ds8, string_to_keystrokes(safe8, "il"), trailing_space=False))
+            self.assertFalse(dms8._try_idle_correction(now=dms8._last_key_time + 1.0))
+            dms8.process_events([ds8.physical_event(KEY_SPACE, 1), ds8.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds8.text, f"{safe8} ", f"False positive replay on {safe8!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

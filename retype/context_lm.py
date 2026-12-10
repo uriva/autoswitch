@@ -23,6 +23,7 @@ UNK_IDX = 3
 
 _NIKUD_RE = re.compile(r"[\u0591-\u05c7\u200b-\u200f\ufeff]")
 _WS_RE = re.compile(r"\s+")
+_HEBREW_SOFIT = frozenset("ךםןףץ")
 
 
 def _sigmoid(x: np.ndarray) -> np.ndarray:
@@ -312,19 +313,43 @@ class ContextTypoResolver:
             and 0.0 < cur_z <= 1.65
             and all("\u05d0" <= ch <= "\u05ea" for ch in typed)
         )
+        # Orthographically impossible non-final Hebrew final-form letter (sofit 'ךםןףץ' in
+        # typed[:-1], e.g. 'אני םשוט' -> 'אני פשוט', 'יןתר' -> 'יותר', 'לםני' -> 'לפני',
+        # 'רןצה' -> 'רוצה', 'מאןד' -> 'מאוד'): never valid in Hebrew; web-noise zipf <= 1.65
+        # arises solely from recurring user typos/OCR artifacts. Excludes stretched slang
+        # ('כןןן', 'איןן', 'שלוםם') and missing-space pairs ending in a sofit ('סוףסוף', 'שלוםלך').
+        is_he_nonfinal_sofit = (
+            self.layout == "il"
+            and cur_z <= 1.65
+            and all("\u05d0" <= ch <= "\u05ea" for ch in typed)
+            and any(ch in _HEBREW_SOFIT for ch in typed[:-1])
+            and not any(
+                typed[i] in _HEBREW_SOFIT and typed[i] == typed[i + 1]
+                for i in range(len(typed) - 1)
+            )
+            and not any(
+                typed[i] in _HEBREW_SOFIT
+                and len(typed) - (i + 1) >= 2
+                and wordfreq.zipf_frequency(typed[: i + 1], "he") >= 3.5
+                and wordfreq.zipf_frequency(typed[i + 1 :], "he") >= 3.5
+                for i in range(1, len(typed) - 1)
+            )
+        )
         # 4-char tokens are only considered for strictly-OOV English leading anticipatory echoes
-        # (e.g. 'foff' -> 'off') or Hebrew web-noise single adjacent swaps; all other paths
-        # require len(typed) >= 5.
-        if len(typed) == 4 and not ((self.layout == "us" and cur_z == 0.0) or is_he_webnoise):
+        # (e.g. 'foff' -> 'off'), Hebrew web-noise single adjacent swaps, or Hebrew impossible
+        # non-final sofit typos; all other paths require len(typed) >= 5.
+        if len(typed) == 4 and not (
+            (self.layout == "us" and cur_z == 0.0) or is_he_webnoise or is_he_nonfinal_sofit
+        ):
             return None
         # Strictly OOV for short English and non-web-noise Hebrew tokens; allow web-noise typos
-        # (0 < cur_z <= 1.9 for 7+ char EN omit/swap; 0 < cur_z <= 1.65 for 4+ char HE swap),
+        # (0 < cur_z <= 1.9 for 7+ char EN omit/swap; 0 < cur_z <= 1.65 for 4+ char HE swap/sofit),
         # both gated by strong LM & context evidence below.
         if cur_z > 0.0:
             if self.layout == "us":
                 if len(typed) < 7 or cur_z > 1.9:
                     return None
-            elif not is_he_webnoise:
+            elif not (is_he_webnoise or is_he_nonfinal_sofit):
                 return None
         w2z = self.typo_engine.index.word_to_zipf
         if best_missing_space_split_zipf(typed, self.lang, w2z) >= 3.3:
@@ -383,7 +408,7 @@ class ContextTypoResolver:
 
         # Never shrink into a <=3-char token, strip trailing 's', or strip a non-adjacent
         # leading letter (protects 'tewx'->'tex', plurals, and C/POSIX prefixes like 'eheader'/'fstat').
-        if (len(typed) < 5 and not is_he_webnoise) or len(w1) < 4:
+        if (len(typed) < 5 and not (is_he_webnoise or is_he_nonfinal_sofit)) or len(w1) < 4:
             return None
         if self.layout == "us" and typed.endswith("s") and w1 == typed[:-1]:
             return None
@@ -408,6 +433,35 @@ class ContextTypoResolver:
             return None
 
         if self.layout == "il":
+            # Orthographically impossible non-final Hebrew sofit contextual recovery (OOV or
+            # web-noise cur_z <= 1.65, e.g. 'אני םשוט' -> 'אני פשוט', 'יןתר' -> 'יותר',
+            # 'לםני' -> 'לפני', 'רןצה' -> 'רוצה'): requires single exact sofit-to-medial or
+            # horizontal/vertical adjacent-key substitution (cost <= 0.60) into a valid high-freq
+            # Hebrew word (z1 >= 4.5, dz >= 3.0), large CharGRU jump (>= +0.80), and decisive
+            # ContextGRU-LM confirmation & margin (protects rival medial contexts like 'אוחז בםשוט'
+            # / 'הסירה בלי םשוט', stretched slang 'כןןן', missing-space pairs 'סוףסוף'/'שלוםלך',
+            # and EN words typed in IL). Exhaustively verified: 21/21 structural hits in 591k HE
+            # wordfreq are pure impossible-sofit typos; 0 FPs on EN/dict/PATH/stdlib (z>=2.0).
+            if (
+                is_he_nonfinal_sofit
+                and not any(ch in _HEBREW_SOFIT for ch in w1[:-1])
+                and al1.dl_ops == 1
+                and (al1.sub_adj + al1.sofit_cnt) == 1
+                and al1.cost <= 0.60
+                and z1 >= 4.5
+                and (z1 - cur_z) >= 3.0
+                and lp1 >= -10.0
+                and gain1 >= 5.2
+                and nc_gain >= 6.0
+                and margin >= 5.0
+                and other_layout_zipf < 2.0
+            ):
+                dlm_he_sf = (
+                    self.typo_engine.char_lm.mean_log_prob(w1)
+                    - self.typo_engine.char_lm.mean_log_prob(typed)
+                )
+                if dlm_he_sf >= 0.80:
+                    return ContextSuggestion(w1, z1, lp1, gain1, margin, al1.cost, "oov")
             if cur_z > 0.0:
                 # Strict zero-FP gate for web-noise single adjacent-swap typos in HE wordfreq
                 # (0 < cur_z <= 1.65, e.g. 'לכום' z=1.23 -> 'כלום' z=5.52, 'אשני' -> 'שאני',

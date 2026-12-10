@@ -5418,6 +5418,124 @@ class TestDetector(unittest.TestCase):
                 f"False positive 4-char mash fix on {safe!r} mash={mp}",
             )
 
+    def test_reports6_to_8_hebrew_deep_sub_sofit_ctx_and_bracket_graze(self) -> None:
+        """Reports #6-#8 (Dec 10 18:06-18:07):
+        - #6: 8+ char OOV non-sofit Hebrew deep-internal adjacent-key substitution
+          ('פרלמהטים' -> 'פרלמנטים', 'סטטיסטעקה' -> 'סטטיסטיקה'), while protecting
+          proclitic-position words ('כקלאסיקה'), attested words, OOV inflections,
+          missing-space pairs, and English words typed in IL.
+        - #7: Hebrew impossible non-final sofit contextual recovery in Mode A
+          ('שהולכים מכות גם אני םשוט' -> 'פשוט', 'אני ףשוט' -> 'פשוט',
+          'זה טוב מאןד' -> 'מאוד', 'לא יכול לעשןת' -> 'לעשות', 'הוא תמיד םניח' -> 'מניח'),
+          while protecting standalone 'םשוט', medial-rival contexts ('אוחז ב םשוט',
+          'הסירה בלי םשוט'), stretched slang ('כןןן', 'איןן', 'שלוםםם'), and missing-space
+          sofit pairs ('סוףסוף', 'בןאדם', 'שלוםלך').
+        - #8: Hebrew stray unmatched internal ']' (KEY_LEFTBRACE) grazed beside 'פ' (KEY_P)
+          ('פ]שוט' -> 'פשוט', 'לפ]ני' -> 'לפני', 'אפ]שר' -> 'אפשר', 'מ]פני' -> 'מפני',
+          'פ]רויקט' -> 'פרויקט', 'פ]שוט.' -> 'פשוט.'), while protecting matched/edge
+          brackets ('[פ]שוט', 'פ]שוט[', ']פשוט', 'פשוט]'), non-adjacent ']', and English
+          'p[...' words typed while stuck in Hebrew layout ('פ]שט'='p[ay', 'פ]רק'='p[re',
+          'פ]ורק'='p[ure', 'פ]ומבי'='p[unch')."""
+        # #6: 8+ char OOV non-sofit Hebrew deep-internal adjacent-key substitution
+        for typ6, exp6 in [
+            ("פרלמהטים", "פרלמנטים"),
+            ("פרלמהטים.", "פרלמנטים."),
+            ("(פרלמהטים)", "(פרלמנטים)"),
+            ("סטטיסטעקה", "סטטיסטיקה"),
+        ]:
+            res6 = self.det.suggest_minor_typo(string_to_keystrokes(typ6, "il"), "il")
+            self.assertIsNotNone(res6, f"Expected HE deep-internal adj-sub fix for {typ6!r}")
+            self.assertEqual(res6.to_text, exp6)
+            self.assertEqual(res6.kind, "sub")
+
+        for safe6 in ("פרלמנטים", "כקלאסיקה", "הקלאסיקה", "סטטיסטיקה", "שלוםלכולם"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe6, "il"), "il"),
+                f"False positive HE deep-internal adj-sub on {safe6!r}",
+            )
+
+        # #7: Hebrew impossible non-final sofit contextual disambiguation
+        for prev7, typ7, exp7 in [
+            (["שהולכים", "מכות", "גם", "אני"], "םשוט", "פשוט"),
+            (["אני"], "םשוט", "פשוט"),
+            (["אני"], "ףשוט", "פשוט"),
+            (["זה", "טוב"], "מאןד", "מאוד"),
+            (["לא", "יכול"], "לעשןת", "לעשות"),
+            (["הוא", "תמיד"], "םניח", "מניח"),
+        ]:
+            res7 = self.det.suggest_context_typo(
+                string_to_keystrokes(prev7[-1], "il"),
+                string_to_keystrokes(typ7, "il"),
+                "il",
+                prev_context_words=tuple(prev7[:-1]),
+            )
+            self.assertIsNotNone(res7, f"Expected HE non-final sofit ctx fix for {prev7} + {typ7!r}")
+            self.assertEqual(res7[0].to_text, exp7)
+            self.assertFalse(res7[1])
+
+        # Safety for #7: standalone 'םשוט' (medial rival 'משוט'), medial-rival contexts,
+        # clause boundary, stretched slang, and missing-space pairs stay untouched
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("םשוט", "il"), "il"))
+        for prev7_s, safe7 in [
+            (["אוחז", "ב"], "םשוט"),
+            (["הסירה", "בלי"], "םשוט"),
+            (["אני,"], "םשוט"),
+            (["אני"], "כןןן"),
+            (["זה"], "איןן"),
+            (["תגיד"], "שלוםםם"),
+            (["זה"], "סוףסוף"),
+            (["אני"], "בןאדם"),
+            (["תודה"], "שלוםלך"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev7_s[-1], "il"),
+                    string_to_keystrokes(safe7, "il"),
+                    "il",
+                    prev_context_words=tuple(prev7_s[:-1]),
+                ),
+                f"False positive HE non-final sofit ctx fix on {prev7_s} + {safe7!r}",
+            )
+
+        # #8: Hebrew stray internal ']' grazed immediately beside 'פ'
+        for typ8, exp8 in [
+            ("פ]שוט", "פשוט"),
+            ("פ]שוט.", "פשוט."),
+            ("(פ]שוט)", "(פשוט)"),
+            ("לפ]ני", "לפני"),
+            ("אפ]שר", "אפשר"),
+            ("בפ]ני", "בפני"),
+            ("מ]פני", "מפני"),
+            ("ל]פני", "לפני"),
+            ("ספ]ר", "ספר"),
+            ("פ]רויקט", "פרויקט"),
+            ("פ]תאום", "פתאום"),
+        ]:
+            res8 = self.det.suggest_minor_typo(string_to_keystrokes(typ8, "il"), "il")
+            self.assertIsNotNone(res8, f"Expected HE internal ']' graze fix for {typ8!r}")
+            self.assertEqual(res8.to_text, exp8)
+            self.assertEqual(res8.kind, "insert")
+
+        for safe8 in (
+            "[פ]שוט",
+            "פ]שוט[",
+            "]פשוט",
+            "פשוט]",
+            "מה]פשוט",
+            "של]פשוט",
+            "שלום]פשוט",
+            "פ]ש",
+            "פ]123",
+            "פ]שט",
+            "פ]רק",
+            "פ]ורק",
+            "פ]ומבי",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe8, "il"), "il"),
+                f"False positive HE internal ']' fix on {safe8!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
