@@ -25,7 +25,7 @@
     <link rel="canonical" href="https://retype.uriv.me/" />
     <meta
       name="description"
-      content="Local English and Hebrew keyboard layout switcher for Linux, macOS, and Windows. Switches mid-word in 0.5ms, fixes Ctrl shortcuts in Hebrew, cleans up small typos, and runs offline."
+      content="Local English and Hebrew keyboard layout switcher and neural typo fixer for Linux, macOS, and Windows. Switches mid-word in 0.5ms, fixes Ctrl shortcuts in Hebrew, catches rollovers & contextual typos, and runs 100% offline."
     />
     <meta property="og:type" content="website" />
     <meta property="og:url" content="https://retype.uriv.me/" />
@@ -36,7 +36,7 @@
     />
     <meta
       property="og:description"
-      content="Type in English or Hebrew without touching your layout key. Detects wrong-layout typing mid-word in 0.5ms locally, fixes Hebrew Ctrl shortcuts, and handles bilingual sentences. Open source for Linux, macOS, and Windows."
+      content="Type in English or Hebrew without touching your layout key. Detects wrong-layout typing mid-word in 0.5ms locally, fixes Hebrew Ctrl shortcuts, and cleans up typos with local neural & contextual models. Open source for Linux, macOS, and Windows."
     />
     <meta property="og:image" content="https://retype.uriv.me/og.png?v=3" />
     <meta property="og:image:type" content="image/png" />
@@ -688,7 +688,7 @@
         <section class="hero">
           <h1>Never switch your keyboard language again.</h1>
           <p class="sub">
-            Type in English or Hebrew without touching your layout key. When you're on the wrong layout, retype catches it mid-word in 0.5ms locally, switches layouts, and replays what you meant. Works mid-sentence and fixes Hebrew Ctrl shortcuts too.
+            Type in English or Hebrew without touching your layout key. When you're on the wrong layout, retype catches it mid-word locally, switches layouts, and replays what you meant — while also fixing Hebrew Ctrl shortcuts and zero-false-positive typos in context.
           </p>
           <div class="actions">
             <a
@@ -730,7 +730,7 @@
             </div>
 
             <div class="trace-bar mono">
-              <span id="trace-event" class="trace-event">CharGRU-LM · 100% local · 0.5ms</span>
+              <span id="trace-event" class="trace-event">CharGRU-LM · TypoMLP · ContextGRU-LM · 100% local</span>
               <span id="trace-badge" class="trace-pill" style="display: none"></span>
             </div>
           </div>
@@ -750,9 +750,9 @@
             </p>
           </div>
           <div class="feat">
-            <div class="feat-title">Minimal typo fixes (opt-out)</div>
+            <div class="feat-title">Local neural typo fixes (opt-out)</div>
             <p class="feat-desc">
-              Quietly cleans up obvious single-char repetitions (<code>helllo</code>), swaps (<code>swtich</code>), and omissions (<code>uninstal</code>). Toggle off anytime.
+              Physical keyboard alignment + bilingual context LM catch rollovers (<code>wroks</code>), omissions (<code>assitance</code>), and real-word slips (<code>where ware you</code>) while staying silent on code.
             </p>
           </div>
           <div class="feat">
@@ -948,14 +948,17 @@
 
       const SCRIPT = [
         { type: "layout", to: "EN" },
-        { type: "type", text: "akuo " },
-        { type: "switch", del: 5, to: "HE", retype: "שלום ", trace: "'akuo' → 'שלום'", badge: "Δ +6.4" },
-        { type: "type", text: "בוא נבדוק " },
+        { type: "type", text: "akuo" },
+        { type: "switch", del: 4, to: "HE", retype: "שלום", trace: "'akuo' → 'שלום'", badge: "mid-word · +6.5", status: "mid-word → HE" },
+        { type: "type", text: " בוא נבדוק " },
         { type: "type", text: "ןא " },
-        { type: "switch", del: 3, to: "EN", retype: "it ", trace: "'ןא' → 'it'", badge: "Δ +6.5" },
-        { type: "type", text: "works mid-sentence " },
+        { type: "switch", del: 3, to: "EN", retype: "it ", trace: "'ןא' → 'it'", badge: "HE→EN · +6.5" },
+        { type: "type", text: "wroks " },
+        { type: "fix", del: 6, retype: "works ", trace: "'wroks' → 'works'", badge: "typo · swap", status: "fixed typo" },
+        { type: "type", text: "mid-sentence, where ware you " },
+        { type: "fix", del: 9, retype: "are you ", trace: "'where ware you' → 'where are you'", badge: "ContextGRU-LM · +12.4", status: "fixed in context" },
         { type: "type", text: "tbh " },
-        { type: "switch", del: 4, to: "HE", retype: "אני ", trace: "'tbh' → 'אני'", badge: "Δ +4.3" },
+        { type: "switch", del: 4, to: "HE", retype: "אני ", trace: "'tbh' → 'אני'", badge: "EN→HE · +4.3" },
         { type: "type", text: "לא מאמין" },
       ];
 
@@ -970,7 +973,7 @@
         let buf = "";
         textEl.textContent = "";
         badgeEl.style.display = "none";
-        traceEl.textContent = "CharGRU-LM · 100% local · 0.5ms";
+        traceEl.textContent = "CharGRU-LM · TypoMLP · ContextGRU-LM · 100% local";
         statusEl.textContent = "typing…";
 
         const setLayout = (lang, flash = false) => {
@@ -993,29 +996,31 @@
               if (myId !== runId) return;
               buf += ch;
               textEl.textContent = buf;
-              await wait(ch === " " ? 110 : 72 + Math.random() * 28);
+              await wait(ch === " " ? 105 : 68 + Math.random() * 26);
             }
-          } else if (step.type === "switch") {
-            statusEl.textContent = `switched → ${step.to}`;
+          } else if (step.type === "switch" || step.type === "fix") {
+            statusEl.textContent = step.status || `switched → ${step.to}`;
             traceEl.textContent = step.trace;
             badgeEl.textContent = step.badge;
             badgeEl.style.display = "inline-block";
-            await wait(90);
+            await wait(110);
             for (let i = 0; i < step.del; i++) {
               if (myId !== runId) return;
               buf = buf.slice(0, -1);
               textEl.textContent = buf;
-              await wait(24);
+              await wait(22);
             }
-            setLayout(step.to, true);
+            if (step.type === "switch") {
+              setLayout(step.to, true);
+            }
             await wait(70);
             for (const ch of step.retype) {
               if (myId !== runId) return;
               buf += ch;
               textEl.textContent = buf;
-              await wait(28);
+              await wait(26);
             }
-            await wait(220);
+            await wait(260);
           }
         }
 

@@ -4,12 +4,12 @@ Never switch your keyboard language again.
 
 **Live demo & docs:** [retype.uriv.me](https://retype.uriv.me)
 
-`retype` runs 100% locally in the background and uses a **0.5ms neural character language model (`CharGRU-LM`) + `wordfreq`** (zero hard-coded word lists) to detect when you're typing on the wrong keyboard layout (`us` ↔ `il`). On word boundary, it deletes the mistyped characters, switches your OS layout, and replays the exact physical keystrokes — including mid-sentence bilingual switching and multi-word prefix back-correction.
+`retype` runs 100% locally in the background using pure-NumPy neural models (**`CharGRU-LM` + `TypoMLP` + `ContextGRU-LM` + `wordfreq`**) to detect wrong-layout typing (`us` ↔ `il`) mid-word and fix physical/contextual typos with zero false positives. When you type on the wrong layout, it deletes the mistyped characters, switches your OS layout, and replays the exact physical keystrokes — including mid-sentence bilingual switching and multi-word prefix back-correction.
 
 ## Features
 
-- **Model-based language identification (zero hard-coded word lists):**
-  - Pre-trained PyTorch Character-level GRU Language Models (`models/char_lm_en.npz`, `models/char_lm_he.npz`, 668 KB total) running in pure NumPy at **~0.5ms/word**.
+- **Local neural language & typing models (pure NumPy, ~1ms):**
+  - Pre-trained **Character-level GRU Language Models** (`models/char_lm_{en,he}.npz`), **Physical Keyboard-Aware `TypoMLP`** (`models/typo_mlp_{en,he}.npz`), and **Bilingual BPE `ContextGRU-LM`** (`models/ctx_lm_{en,he}.npz`, ~2.7 MB total).
   - Combined with `wordfreq` real multi-corpus Zipf probabilities (Wikipedia, Reddit, Twitter, OpenSubtitles, News, Books, Web).
   - Naturally learns slang, capitalization, layout-specific punctuation (`,`↔`ת`, `.`↔`ץ`, `/`↔`.`, `'`↔`,`, `q`↔`/`, `w`↔`'`), Hebrew final-letter distributions, and typos/OOV names.
 - **Live mid-word, bilingual & `@mention` switching:**
@@ -17,8 +17,8 @@ Never switch your keyboard language again.
   - Seamlessly handles bilingual sentences like `אני עובד על github עכשיו` or `I love שלום today`, and back-corrects ambiguous/short prefixes once the next word confirms the switch (`fi kdnrh` → `כן לגמרי`, `דם ן איןמל` → `so i think`).
 - **Keyboard shortcuts in Hebrew:**
   - On Linux pass-through mode, `Ctrl+c`, `Ctrl+v`, `Ctrl+x l` (chord shortcuts), `Ctrl+Shift+C`, and `Alt` shortcuts automatically switch to Latin *before* the app sees them — leaving `Super+*`, `AltGr+*`, and navigation/zoom shortcuts untouched.
-- **Minimal single-char typo fixes (opt-out):**
-  - Enabled by default (`minor_typo_correction: true`) and toggleable anytime from the taskbar or `retype typos off`. Quietly fixes obvious single-char repetitions (`helllo` → `hello`, `שלוום` → `שלום`), adjacent swaps (`swtich` → `switch`, `תדוה` → `תודה`), and omissions (`uninstal` → `uninstall`, `לגמי` → `לגמרי`) without touching slang, code, or real words.
+- **Zero-FP neural & contextual typo fixes (opt-out):**
+  - Enabled by default (`minor_typo_correction: true`) and toggleable anytime from the taskbar or `retype typos off`. Uses physical keyboard alignment, keystroke overlap timing, and `ContextGRU-LM` to fix rollovers (`wroks` → `works`), omissions (`personal assitance` → `personal assistance`), and real-word context slips (`where ware you` → `where are you`, `humans shoud be` → `humans should be`, `זה מבאמת` → `זה באמת`) without touching slang, code, or real words.
 - **Taskbar / menu bar icon & customizable keyboard toggle (all OSes):**
   - Native zero-dependency tray icon on **Linux** (GNOME/KDE/Waybar StatusNotifierItem), **macOS** (menu bar `NSStatusBar`), and **Windows** (system tray) to pause/resume, opt out of typo fixes, pick a keyboard-only toggle key (Double-tap Right/Left Shift, Right/Left Ctrl, Right Alt, Scroll Lock, Pause, or Disabled), or quit cleanly.
 - **Fast-typing & rollover safe:** Single-stream `EVIOCGRAB → uinput` pass-through on Linux guarantees zero race conditions even at 200 WPM overlapping rollover.
