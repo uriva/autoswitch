@@ -688,6 +688,107 @@ class TestMLModels(unittest.TestCase):
                 f"False positive Pillar 1 EN fix on {safe!r}",
             )
 
+    def test_ml_trigram_strong_common_swap_and_safety(self) -> None:
+        """Report #12 (Dec 10 18:43): Mode B ContextTypoResolver.resolve_trigram must resolve
+        4-6 char single adjacent-key transpositions into common words (zc >= 5.0, zc - zw >= 1.5,
+        e.g. 'are you abel to' -> 'able to', 'in the untied states' -> 'united states',
+        'can you hera what' -> 'hear what') when both left and right ContextGRU-LM evidence are
+        overwhelming, while strictly protecting names, object-control verbs, real verbs/nouns,
+        3-char acronyms, Title/UPPER variants, and punctuated boundaries."""
+        # Positive generalization cases
+        for prev_t, mid_t, nxt_t, exp_t in [
+            (["are", "you"], "abel", "to", "able to"),
+            (["should", "be"], "abel", "to", "able to"),
+            (["has", "been"], "abel", "to", "able to"),
+            (["have", "been"], "abel", "to", "able to"),
+            (["want", "to", "be"], "abel", "to", "able to"),
+            (["can't", "be"], "abel", "to", "able to"),
+            (["in", "the"], "untied", "states", "united states"),
+            (["under", "the"], "untied", "kingdom", "united kingdom"),
+            (["can", "you"], "hera", "what", "hear what"),
+            (["do", "you"], "hera", "my", "hear my"),
+        ]:
+            res_t = self.det.suggest_trigram_context_typo(
+                string_to_keystrokes(prev_t[-1], "us"),
+                string_to_keystrokes(mid_t, "us"),
+                string_to_keystrokes(nxt_t, "us"),
+                "us",
+                prev_context_words=tuple(prev_t[:-1]),
+            )
+            self.assertIsNotNone(res_t, f"Expected strong-swap trigram fix for {prev_t} {mid_t!r} {nxt_t!r}")
+            self.assertEqual(res_t[0].to_text, exp_t)
+            self.assertEqual(res_t[1], 1)
+
+        # Negative safety: names, object-control verbs, real verbs/nouns, acronyms, Title/UPPER, punct
+        for prev_s, mid_s, nxt_s in [
+            (["she", "has"], "abel", "to"),
+            (["he", "has"], "abel", "to"),
+            (["i", "have"], "abel", "to"),
+            (["we", "asked"], "abel", "to"),
+            (["i", "want"], "abel", "to"),
+            (["i", "told"], "abel", "to"),
+            (["waiting", "for"], "abel", "to"),
+            (["was"], "abel", "to"),
+            (["is"], "abel", "to"),
+            (["cain", "and"], "abel", "were"),
+            (["my", "friend"], "abel", "is"),
+            (["are", "you"], "abel", "from"),
+            (["they"], "sued", "to"),
+            (["we"], "sued", "to"),
+            (["was"], "sued", "for"),
+            (["what"], "dose", "do"),
+            (["a"], "dose", "of"),
+            (["one"], "acre", "of"),
+            (["each"], "acre", "of"),
+            (["a"], "bale", "of"),
+            (["christian"], "bale", "to"),
+            (["he"], "untied", "the"),
+            (["the"], "tsar", "of"),
+            (["the"], "psat", "is"),
+            (["our"], "colo", "in"),
+            (["the"], "cra", "is"),
+            (["the"], "acr", "is"),
+            (["went", "to"], "byu", "for"),
+            (["are", "you"], "Abel", "to"),
+            (["are", "you"], "ABEL", "to"),
+            (["are", "you,"], "abel", "to"),
+            (["in", "the"], "Untied", "states"),
+            (["can", "you"], "Hera", "what"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(prev_s[-1], "us"),
+                    string_to_keystrokes(mid_s, "us"),
+                    string_to_keystrokes(nxt_s, "us"),
+                    "us",
+                    prev_context_words=tuple(prev_s[:-1]),
+                ),
+                f"False positive strong-swap trigram fix on {prev_s} {mid_s!r} {nxt_s!r}",
+            )
+
+        # End-to-end daemon passthrough replay of Report #12
+        desktop = SimulatedPassthroughDesktop(initial_layout="us")
+        cfg = Config(
+            enabled=True,
+            layouts=["us", "il"],
+            min_word_length=2,
+            key_delay_ms=0.0,
+            pre_delete_settle_ms=0.0,
+            switch_settle_ms=0.0,
+            switch_timeout_ms=100.0,
+        )
+        self.det.ignore_words = set()
+        daemon = RetypeDaemon(
+            config=cfg,
+            layout_mgr=desktop,
+            detector=self.det,
+            monitor=desktop,
+            vkbd=desktop,
+        )
+        for w in "are you abel to track our twitter cmapagins".split(" "):
+            daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(desktop.text, "are you able to track our twitter campaigns ")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
