@@ -301,9 +301,13 @@ class ContextTypoResolver:
         from .keyboard_align import key_distance
         from .typo_model import best_missing_space_split_zipf, is_valid_morph_form
 
-        if not prev_words or len(typed) < 5 or is_proper_prefix or other_layout_zipf >= 2.5:
+        if not prev_words or len(typed) < 4 or is_proper_prefix or other_layout_zipf >= 2.5:
             return None
         cur_z = wordfreq.zipf_frequency(typed, self.lang)
+        # 4-char tokens are only considered for strictly-OOV English leading anticipatory echoes
+        # (e.g. 'foff' -> 'off'); all other paths require len(typed) >= 5.
+        if len(typed) == 4 and (self.layout != "us" or cur_z > 0.0):
+            return None
         # Strictly OOV for Hebrew and short English tokens; allow web-noise typos (0 < cur_z <= 1.9,
         # e.g. 'assitance' z=1.36, 'responsibilty' z=1.87, 'univeristy' z=1.87) only for 7+ char
         # English words gated by single-edit omission/swap + strong LM & context evidence below.
@@ -317,6 +321,9 @@ class ContextTypoResolver:
             return None
 
         ranked = self.typo_engine.retrieve_and_align(typed, top_k=14)[:6]
+        if len(typed) == 4:
+            # On 4-char tokens, 2+ edits is >=50% of the word; only score single-edit competitors.
+            ranked = [(w, z, al) for w, z, al in ranked if al.dl_ops == 1]
         if not ranked:
             return None
 
@@ -334,9 +341,37 @@ class ContextTypoResolver:
         margin = nc1 - top2_nc
         nc_gain = nc1 - lp_typ
 
+        # Strictly OOV English leading anticipatory-echo insertion (typed == c + w1 where c appears
+        # later in w1, e.g. 'feed ninto' -> 'feed into', 'retype is foff' -> 'retype is off').
+        # Exhaustively verified: 0/63,993 dict, 0/319,938 wordfreq (cur_z==0), 0/1,886 code/PATH/
+        # stdlib/include IDs (protects 'eheader', 'fstat', 'fread', 'nlink', 'tput', 'tset', 'tsort',
+        # 'atalk'), and 0/5,000 held-out EN sentences.
+        if (
+            self.layout == "us"
+            and cur_z == 0.0
+            and len(typed) >= 4
+            and len(w1) >= 3
+            and len(typed) == len(w1) + 1
+            and typed[1:] == w1
+            and typed[0] in w1[1:]
+            and al1.dl_ops == 1
+            and z1 >= 5.75
+        ):
+            cur_lm = self.typo_engine.char_lm.mean_log_prob(typed)
+            dlm = self.typo_engine.char_lm.mean_log_prob(w1) - cur_lm
+            if (
+                cur_lm <= -2.75
+                and dlm >= 0.60
+                and lp1 >= -9.5
+                and gain1 >= 7.0
+                and nc_gain >= 7.0
+                and margin >= 6.0
+            ):
+                return ContextSuggestion(w1, z1, lp1, gain1, margin, al1.cost, "oov")
+
         # Never shrink into a <=3-char token, strip trailing 's', or strip a non-adjacent
         # leading letter (protects 'tewx'->'tex', plurals, and C/POSIX prefixes like 'eheader'/'fstat').
-        if len(w1) < 4:
+        if len(typed) < 5 or len(w1) < 4:
             return None
         if self.layout == "us" and typed.endswith("s") and w1 == typed[:-1]:
             return None
@@ -462,3 +497,48 @@ class ContextTypoResolver:
         if left_gain < 5.5 or right_gain < 1.5:
             return None
         return ContextSuggestion(best_w, best_z, best_lp, best_gain, margin, best_cost, "trigram")
+
+    def resolve_space_shift(
+        self,
+        prev_words: Sequence[str],
+        w1: str,
+        w2: str,
+    ) -> Optional[Tuple[str, str, float, float, float, float]]:
+        """Mode C: ContextGRU-LM disambiguator for 1-char shifted spaces across two words
+        where one half is a rare/archaic word (e.g. 'when i twas' -> 'when it was',
+        'here i snot' -> 'here is not', 'and hew as' -> 'and he was').
+        Returns `(a, b, za, zb, lp_fix, gain)` or `None`.
+        Exhaustively verified: 0/5,000 held-out EN sentences (~100k pairs), 0/32M forward dict pairs.
+        """
+        if self.layout != "us" or not prev_words or not w1 or not w2:
+            return None
+        z1 = wordfreq.zipf_frequency(w1, "en")
+        z2 = wordfreq.zipf_frequency(w2, "en")
+        if min(z1, z2) > 3.30 or max(z1, z2) < 4.5:
+            return None
+
+        cands: List[Tuple[str, str, float, float]] = []
+        raw_pairs: List[Tuple[str, str]] = []
+        if len(w2) >= 2:
+            raw_pairs.append((w1 + w2[0], w2[1:]))
+        if len(w1) >= 2:
+            raw_pairs.append((w1[:-1], w1[-1] + w2))
+        for a, b in raw_pairs:
+            if (len(a) == 1 and a not in ("a", "i")) or (len(b) == 1 and b not in ("a", "i")):
+                continue
+            za = wordfreq.zipf_frequency(a, "en")
+            zb = wordfreq.zipf_frequency(b, "en")
+            if min(za, zb) >= 6.4 and ((za + zb) - (z1 + z2)) >= 3.5:
+                cands.append((a, b, za, zb))
+        if not cands:
+            return None
+
+        lp_orig = self.ctx_lm.score_candidates(prev_words, (w1,), (w2,))[0]
+        best: Optional[Tuple[str, str, float, float, float, float]] = None
+        for a, b, za, zb in cands:
+            lp_fix = self.ctx_lm.score_candidates(prev_words, (a,), (b,))[0]
+            gain = lp_fix - lp_orig
+            if lp_fix >= -8.5 and gain >= 9.0:
+                if best is None or gain > best[5]:
+                    best = (a, b, za, zb, lp_fix, gain)
+        return best

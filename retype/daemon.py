@@ -1232,8 +1232,9 @@ class RetypeDaemon:
                         ):
                             typo = echo_typo
                 if typo is None or typo.kind in ("omit", "repeat", "insert"):
+                    ctx_prev_sp_idle = self._recent_context_words(prior_chain, current_layout, exclude_tail=1)
                     space_typo = self.detector.suggest_space_shift_typo(
-                        prev_w.keys, keys, current_layout
+                        prev_w.keys, keys, current_layout, prev_context_words=ctx_prev_sp_idle
                     )
                     if (
                         space_typo is not None
@@ -2228,9 +2229,10 @@ class RetypeDaemon:
                         if sp_ks.code == KEY_SPACE:
                             last_sp = sp_i
                     prev_tail_keys = prev_w.keys[last_sp + 1 :] if last_sp >= 0 else prev_w.keys
+                    ctx_prev_sp = self._recent_context_words(prior_chain, current_layout, exclude_tail=1)
                     space_typo = (
                         self.detector.suggest_space_shift_typo(
-                            prev_w.keys, keys, current_layout
+                            prev_w.keys, keys, current_layout, prev_context_words=ctx_prev_sp
                         )
                         if last_sp < 0
                         else None
@@ -2252,7 +2254,6 @@ class RetypeDaemon:
                         replaced_prev_word = True
                         replaced_prev_count = 1
                     elif typo is None and prev_tail_keys:
-                        ctx_prev_sp = self._recent_context_words(prior_chain, current_layout, exclude_tail=1)
                         ctx_res = self.detector.suggest_context_typo(
                             prev_tail_keys, keys, current_layout, prev_context_words=ctx_prev_sp
                         )
@@ -2767,6 +2768,7 @@ class RetypeDaemon:
             self.config.save()
         self._clear_buffer(clear_history=True)
         self._shortcut_restore_layout = None
+        self._report_hk = _DoubleTapState()
         state = "Active" if self.enabled else "Paused"
         log.info("Auto-switching %s (%s)", state.upper(), source)
         self._notify(state)
@@ -2813,6 +2815,8 @@ class RetypeDaemon:
 
     def _on_report_hotkey(self) -> None:
         """Configured keyboard report hotkey: save rolling flight-recorder snapshot locally."""
+        if not self.enabled:
+            return
         hk = self.config.report_hotkey
         strip_code = _DOUBLE_TAP_HOTKEY_CODE.get(hk) or _SINGLE_KEY_HOTKEY_CODE.get(hk)
         self.capture_issue_report(
@@ -2940,11 +2944,12 @@ class RetypeDaemon:
     def _track_double_tap_hotkey(self, code: int, val: int) -> None:
         if self._track_double_tap_state(self.config.toggle_hotkey, self._toggle_hk, code, val):
             self._on_manual_hotkey()
-        if self.config.report_hotkey != self.config.toggle_hotkey:
+        if self.enabled and self.config.report_hotkey != self.config.toggle_hotkey:
             if self._track_double_tap_state(self.config.report_hotkey, self._report_hk, code, val):
                 self._on_report_hotkey()
         else:
             self._report_hk.clean = False
+            self._report_hk.last_tap = 0.0
 
     def _handle_event(
         self,
@@ -3076,8 +3081,8 @@ class RetypeDaemon:
             self._forward(code, val)
             return
 
-        # Single-key report hotkeys (Scroll Lock, Pause / Break) when no modifiers are held
-        if self.config.report_hotkey != self.config.toggle_hotkey:
+        # Single-key report hotkeys (Scroll Lock, Pause / Break) when enabled and no modifiers held
+        if self.enabled and self.config.report_hotkey != self.config.toggle_hotkey:
             rk_code = _SINGLE_KEY_HOTKEY_CODE.get(self.config.report_hotkey)
             if rk_code is not None and code == rk_code:
                 if val == 1 and not self._held_mods and not self._held_shift:

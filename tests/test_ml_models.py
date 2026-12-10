@@ -343,6 +343,123 @@ class TestMLModels(unittest.TestCase):
             self.assertIsNotNone(res_t, f"Expected Mode B trigram omit fix on {prev_t[-2:]} {mid_t!r} {nxt_t!r}")
             self.assertEqual(res_t[0].to_text, exp_t)
 
+    def test_ml_leading_echo_en_missing_space_and_ctx_space_shift(self) -> None:
+        # Mode A English leading anticipatory-echo recovery ('feed ninto' -> 'into', 'retype is foff' -> 'off')
+        for prev_en, typo_en, exp_en in [
+            (["one", "thing", "does", "feed"], "ninto", "into"),
+            (["off", "if", "retype", "is"], "foff", "off"),
+        ]:
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(prev_en[-1], "us"),
+                string_to_keystrokes(typo_en, "us"),
+                "us",
+                prev_context_words=tuple(prev_en[:-1]),
+            )
+            self.assertIsNotNone(res, f"Expected leading-echo ctx fix for {prev_en} + {typo_en!r}")
+            self.assertEqual(res[0].to_text, exp_en)
+            self.assertFalse(res[1])
+
+        # Safety: C/POSIX/Unix/Title identifiers with leading letters must stay untouched
+        for prev_s, safe_w in [
+            (["call", "the"], "eheader"),
+            (["call", "the"], "fstat"),
+            (["use", "the"], "fread"),
+            (["run", "the"], "tput"),
+            (["run", "the"], "tset"),
+            (["run", "the"], "tsort"),
+            (["read", "from"], "nlink"),
+            (["retype", "is"], "Foff"),
+            (["does", "feed"], "Ninto"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_s[-1], "us"),
+                    string_to_keystrokes(safe_w, "us"),
+                    "us",
+                    prev_context_words=tuple(prev_s[:-1]),
+                ),
+                f"False positive leading-echo ctx fix on {prev_s} + {safe_w!r}",
+            )
+
+        # Missing-space splits: 'than' compounds and severe 4+ char leading-'a' merges
+        for raw_ms, exp_ms in [
+            ("ratherthan", "rather than"),
+            ("morethan", "more than"),
+            ("greaterthan", "greater than"),
+            ("otherthan", "other than"),
+            ("afew", "a few"),
+        ]:
+            res_ms = self.det.suggest_missing_space_typo(string_to_keystrokes(raw_ms, "us"), "us")
+            self.assertIsNotNone(res_ms, f"Expected missing-space split for {raw_ms!r}")
+            self.assertEqual(res_ms.to_text, exp_ms)
+
+        for safe_ms in (
+            "Jonathan", "Nathan", "Ethan", "Manthan", "manthan", "Ratherthan",
+            "afar", "asleep", "alone", "alive", "ahead", "asee", "Afew", "anew", "away", "awry",
+        ):
+            self.assertIsNone(
+                self.det.suggest_missing_space_typo(string_to_keystrokes(safe_ms, "us"), "us"),
+                f"False positive missing-space split on {safe_ms!r}",
+            )
+
+        # Mode C contextual space-shift ('when i twas' -> 'when it was') + safety
+        res_ss = self.det.suggest_space_shift_typo(
+            string_to_keystrokes("i", "us"),
+            string_to_keystrokes("twas", "us"),
+            "us",
+            prev_context_words=("times", "when"),
+        )
+        self.assertIsNotNone(res_ss)
+        self.assertEqual(res_ss.to_text, "it was")
+
+        for prev_ss, w1, w2 in [
+            (("when",), "i", "tare"),
+            (("so",), "i", "sand"),
+            (("don't",), "i", "nit"),
+            (("when",), "I", "twas"),
+            (("christmas", "eve"), "twas", "the"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_space_shift_typo(
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=prev_ss,
+                ),
+                f"False positive contextual space-shift on {prev_ss} + {w1!r} {w2!r}",
+            )
+
+        # End-to-end daemon passthrough replay of reported sentences
+        for typed_phrase, expected in [
+            ("one thing does feed ninto it", "one thing does feed into it "),
+            ("it's a symptom ratherthan a core", "it's a symptom rather than a core "),
+            (
+                "reporting should be off if retype is foff (i accidentally reported afew times when i twas off)",
+                "reporting should be off if retype is off (i accidentally reported a few times when it was off) ",
+            ),
+        ]:
+            desktop = SimulatedPassthroughDesktop(initial_layout="us")
+            cfg = Config(
+                enabled=True,
+                layouts=["us", "il"],
+                min_word_length=2,
+                key_delay_ms=0.0,
+                pre_delete_settle_ms=0.0,
+                switch_settle_ms=0.0,
+                switch_timeout_ms=100.0,
+            )
+            self.det.ignore_words = set()
+            daemon = RetypeDaemon(
+                config=cfg,
+                layout_mgr=desktop,
+                detector=self.det,
+                monitor=desktop,
+                vkbd=desktop,
+            )
+            for w in typed_phrase.split(" "):
+                daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(desktop.text, expected, f"Replay mismatch for {typed_phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

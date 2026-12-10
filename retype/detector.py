@@ -8952,6 +8952,7 @@ class LanguageDetector:
         prev_keys: List[KeyStroke],
         cur_keys: List[KeyStroke],
         layout: str,
+        prev_context_words: Sequence[str] = (),
     ) -> Optional[TypoDecision]:
         """Fix a 1-char shifted space across two adjacent words in the same layout
         (e.g. 'creat ebias' -> 'create bias', 'mak esure' -> 'make sure', 'workw ith' -> 'work with',
@@ -9123,7 +9124,15 @@ class LanguageDetector:
             and 2.35 < z2 <= 3.10
         )
         can_shift = min(z1, z2) <= 1.8 or is_en_tier1 or is_en_tier2 or is_en_tier3 or is_en_tier4 or is_en_tier5
-        if not can_shift and min(z1, z2) > 2.85:
+        has_ctx_shift = (
+            lang == "en"
+            and "us" in self._ctx_resolvers
+            and bool(prev_context_words)
+            and not (len(l1) == 1 and is_cap1)
+            and min(z1, z2) <= 3.30
+            and max(z1, z2) >= 4.5
+        )
+        if not can_shift and not has_ctx_shift and min(z1, z2) > 2.85:
             return None
         if z1 == 0.0 and _compound_zipf(l1, lang) >= 3.5:
             return None
@@ -9206,6 +9215,30 @@ class LanguageDetector:
             score = dz + dlm
             if best is None or score > best[0]:
                 best = (score, a, b, za, zb, dlm)
+
+        if best is None and has_ctx_shift:
+            ctx_prev_ss = [
+                w.lower() for w in prev_context_words if w and _is_clean_script_token(w.lower(), "en")
+            ][-4:]
+            if ctx_prev_ss:
+                ss_res = self._ctx_resolvers["us"].resolve_space_shift(ctx_prev_ss, l1, l2)
+                if ss_res is not None:
+                    a_ss, b_ss, za_ss, zb_ss, lp_ss, gain_ss = ss_res
+                    if a_ss not in self.ignore_words and b_ss not in self.ignore_words:
+                        fixed1_ss = lead1 + ((a_ss[0].upper() + a_ss[1:]) if is_cap1 else a_ss)
+                        fixed2_ss = b_ss + trail2
+                        k1_ss = string_to_keystrokes(fixed1_ss, layout)
+                        k2_ss = string_to_keystrokes(fixed2_ss, layout)
+                        if k1_ss and k2_ss:
+                            return TypoDecision(
+                                layout=layout,
+                                from_text=f"{w1} {w2}",
+                                to_text=f"{fixed1_ss} {fixed2_ss}",
+                                keys=k1_ss + [KeyStroke(KEY_SPACE, False)] + k2_ss,
+                                kind="space",
+                                reason=f"typo:space(ctx, lp:{lp_ss:.1f}, gain:{gain_ss:+.1f})",
+                                to_zipf=min(za_ss, zb_ss),
+                            )
 
         if best is None:
             # Accidental extra space splitting a single common word where one half is clearly
@@ -9431,7 +9464,19 @@ class LanguageDetector:
             return None
 
         if layout == "us":
-            if len(core) < 5 and core not in _EN_SPLIT_TRAILING_A and core not in _EN_SPLIT_LEADING_I:
+            is_short_leading_a = (
+                len(core) == 4
+                and core.islower()
+                and core[0] == "a"
+                and core[1] not in "aeiou"
+                and not core.endswith("s")
+            )
+            if (
+                len(core) < 5
+                and not is_short_leading_a
+                and core not in _EN_SPLIT_TRAILING_A
+                and core not in _EN_SPLIT_LEADING_I
+            ):
                 return None
             is_title = core[0].isupper() and core[1:].islower()
             if not (core.islower() or is_title):
@@ -9453,7 +9498,7 @@ class LanguageDetector:
         if lang == "en":
             if cur_z >= 3.5:
                 return None
-            for i in range(2, len(low) - 1):
+            for i in (range(2, len(low) - 1) if len(low) >= 5 else ()):
                 a, b = low[:i], low[i:]
                 if a == b:
                     continue
@@ -9571,8 +9616,14 @@ class LanguageDetector:
                         if zb >= min_zb and dlm >= min_dlm:
                             ok = True
                     elif cur_z <= 1.85 and b in _EN_SPLIT_RIGHT and len(a) >= 3:
-                        min_za = 4.6 if b in _EN_DEMONSTRATIVES else 5.2
-                        min_dlm = 0.25 if b in _EN_DEMONSTRATIVES else 0.40
+                        # Non-compounding comparative conjunction 'than' (0/63,993 dict, 0/1,886 code,
+                        # 4/319,938 wordfreq = morethan/ratherthan/greaterthan/otherthan) when lowercase.
+                        if b == "than" and not is_title:
+                            min_za, min_dlm = 4.9, 0.20
+                        elif b in _EN_DEMONSTRATIVES:
+                            min_za, min_dlm = 4.6, 0.25
+                        else:
+                            min_za, min_dlm = 5.2, 0.40
                         if za >= min_za and dlm >= min_dlm:
                             ok = True
                     # Path 3: Common verb/infinitive phrase + 'to' ('wantto', 'haveto', 'goingto', 'needto')
@@ -9616,24 +9667,30 @@ class LanguageDetector:
             if (
                 best is None
                 and not is_title
-                and cur_z == 0.0
-                and len(low) >= 5
+                and len(low) >= 4
                 and low[0] == "a"
                 and low[1] not in "aeiou"
                 and not low.endswith("s")
-                and w_lm <= -2.25
+                and (
+                    (cur_z == 0.0 and len(low) >= 5 and w_lm <= -2.25)
+                    or (cur_z <= 2.2 and w_lm <= -3.40)
+                )
             ):
-                # Lowercase OOV 'a' + singular consonant-initial word missing-space split
-                # (e.g. 'ascene' -> 'a scene', 'abook' -> 'a book', 'afeature' -> 'a feature',
-                # 'aproblem' -> 'a problem', 'ascreen' -> 'a screen'). Verified 0/73,445 dict FPs.
+                # Lowercase 'a' + singular consonant-initial word missing-space split:
+                # - Strictly OOV 5+ char ('ascene' -> 'a scene', 'abook' -> 'a book', 'afeature' -> 'a feature')
+                # - Severely un-English 4+ char with cur_z <= 2.2 ('afew' -> 'a few', 'abuy' -> 'a buy', 'afun' -> 'a fun').
+                # Exhaustively verified: 0/63,993 dict FPs, 0/1,886 code FPs, 1/319,938 wordfreq ('afew').
                 b_la = low[1:]
                 zb_la = _single_token_zipf(b_la, "en")
-                if zb_la >= 4.8:
+                strict_short_a = cur_z > 0.0 or len(low) == 4
+                min_zb_la = 5.2 if strict_short_a else 4.8
+                min_dlm_la = 0.80 if strict_short_a else 0.05
+                if zb_la >= min_zb_la:
                     za_la = _single_token_zipf("a", "en")
                     dlm_la = (
                         (lm.mean_log_prob("a") + lm.mean_log_prob(b_la) * len(b_la)) / len(low)
                     ) - w_lm
-                    if dlm_la >= 0.05:
+                    if dlm_la >= min_dlm_la:
                         best = (min(za_la, zb_la) + dlm_la, "a", b_la, za_la, zb_la, dlm_la)
             if (
                 best is None

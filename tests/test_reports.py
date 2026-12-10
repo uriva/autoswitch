@@ -365,6 +365,51 @@ class TestIssueReporting(unittest.TestCase):
             self.assertIn("word_buf_ml_trace", st)
             self.assertEqual(st["word_buf_ml_trace"]["core"], "scrol")
 
+    def test_report_hotkey_disabled_when_retype_is_off(self) -> None:
+        from retype.keycodes import KEY_SCROLLLOCK
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rpath = Path(tmp) / "reports.jsonl"
+            desktop, daemon = self._make_daemon("us", reports_file=rpath)
+
+            # Pause retype: double-tap Right Ctrl must NOT capture any report
+            daemon.set_enabled(False, source="test")
+            daemon.process_events(_tap_keystrokes(desktop, string_to_keystrokes("minsitries", "us"), trailing_space=True))
+            for _ in range(2):
+                daemon.process_events([
+                    desktop.physical_event(KEY_RIGHTCTRL, 1),
+                    desktop.physical_event(KEY_RIGHTCTRL, 0),
+                ])
+            self.assertEqual(load_reports(rpath), [])
+
+            # Single-key report hotkey (Scroll Lock) must also be ignored when paused
+            daemon.set_report_hotkey("scrolllock")
+            daemon.process_events([
+                desktop.physical_event(KEY_SCROLLLOCK, 1),
+                desktop.physical_event(KEY_SCROLLLOCK, 0),
+            ])
+            self.assertEqual(load_reports(rpath), [])
+
+            # Re-enabling starts with clean double-tap state (a single tap while off must not carry over)
+            daemon.set_report_hotkey("double_rctrl")
+            daemon.process_events([
+                desktop.physical_event(KEY_RIGHTCTRL, 1),
+                desktop.physical_event(KEY_RIGHTCTRL, 0),
+            ])
+            daemon.set_enabled(True, source="test")
+            daemon.process_events([
+                desktop.physical_event(KEY_RIGHTCTRL, 1),
+                desktop.physical_event(KEY_RIGHTCTRL, 0),
+            ])
+            self.assertEqual(load_reports(rpath), [])
+
+            # Double-tap while active captures normally
+            daemon.process_events([
+                desktop.physical_event(KEY_RIGHTCTRL, 1),
+                desktop.physical_event(KEY_RIGHTCTRL, 0),
+            ])
+            self.assertEqual(len(load_reports(rpath)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()
