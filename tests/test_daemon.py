@@ -4858,6 +4858,52 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "il"), trailing_space=True))
             self.assertEqual(ds.text, f"{safe_w} ", f"False positive daemon fix on {safe_w!r}")
 
+    def test_report1_cases_wg_and_certian_passthrough_replay(self) -> None:
+        """End-to-end passthrough replay for Report #1 (Dec 10 04:06):
+        - 'for some use cases, w.g. ' -> 'for some use cases, e.g. ' (and idle pause)
+        - 'of certian ' -> 'of certain '
+        - Safety: initials ('W.G. Grace'), units ('in. w.g.', '18 w.g.', 'pressure (w.g.)'),
+          code ('set w.g.', 'w.f, w.g.'), standalone 'w.g.', and Title/UPPER 'Certian'/'CERTIAN'
+          stay untouched."""
+        # 1) Exact Report #1 Space-boundary replay ('for some use cases, w.g. ')
+        d1, dm1 = self._make_daemon("us")
+        for w in ("we", "need", "some", "metric", "wrt", "GEO/SEO", "for", "some", "use", "cases,", "w.g."):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "we need some metric wrt GEO/SEO for some use cases, e.g. ")
+
+        # 2) Idle-pause replay ('cases, w.g.' without trailing Space)
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("cases,", "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("w.g.", "us"), trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.45))
+        self.assertEqual(d2.text, "cases, e.g.")
+
+        # 3) Earlier draft in Report #1 ('of certian ' -> 'of certain ')
+        d3, dm3 = self._make_daemon("us")
+        for w in ("metric", "wrt", "SEO/GEO", "of", "certian"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d3.text, "metric wrt SEO/GEO of certain ")
+
+        # 4) Safety replays: initials, units, code, standalone 'w.g.', Title/UPPER 'Certian'
+        for phrase in [
+            ("w.g.", "test"),
+            ("cases,", "W.G.", "Grace"),
+            ("cases,", "W.g.", "Grace"),
+            ("in.", "w.g.", "pressure"),
+            ("inches", "w.g.", "max"),
+            ("18", "w.g.", "wire"),
+            ("14k", "w.g.", "ring"),
+            ("pressure", "(w.g.)", "drop"),
+            ("set", "w.g.", "now"),
+            ("w.f,", "w.g.", "done"),
+            ("of", "Certian"),
+            ("of", "CERTIAN"),
+        ]:
+            ds, dms = self._make_daemon("us")
+            for w in phrase:
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(w, "us"), trailing_space=True))
+            self.assertEqual(ds.text, " ".join(phrase) + " ", f"False positive replay on {phrase!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

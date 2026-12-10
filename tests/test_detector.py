@@ -4805,6 +4805,125 @@ class TestDetector(unittest.TestCase):
                 f"False positive doubly-adjacent IL fix on {safe_il!r}",
             )
 
+    def test_report1_latin_abbr_wg_and_7char_attested_swap_and_safety(self) -> None:
+        """Report #1 (Dec 10 04:06):
+        1) Adjacent-key 'w' for 'e' in lowercase 'e.g.' after prose punctuation or '('
+           ('cases, w.g.' -> 'cases, e.g.', 'options: w.g.' -> 'options: e.g.',
+           'items; w.g.' -> 'items; e.g.', 'projects (w.g.' -> 'projects (e.g.',
+           'cases, w.g.,' -> 'cases, e.g.,'), while protecting initials ('W.G.', 'W.g.'),
+           HVAC/engineering/jewelry units ('in. w.g.', 'inches w.g.', 'mm w.g.', '18 w.g.',
+           '14k w.g.', 'pressure (w.g.)'), code attribute access ('w.g', 'set w.g.',
+           'w.f, w.g.', 'a, b, w.g.'), and standalone 'w.g.'.
+        2) Lowercase 7+ char low-Zipf attested adjacent-swap typos ('certian' -> 'certain',
+           'certianly' -> 'certainly', 'reserach' -> 'research', 'buidling' -> 'building',
+           'firends' -> 'friends', 'striaght' -> 'straight', 'invloved' -> 'involved'),
+           while protecting Title/UPPER variants ('Certian', 'CERTIAN') and ambiguous-rival
+           tokens ('countires', 'borther', 'realted')."""
+        # 1) Positive prose lookbehind cases for 'w.g.' -> 'e.g.'
+        for w1, w2, expected in [
+            ("cases,", "w.g.", "e.g."),
+            ("projects,", "w.g.,", "e.g.,"),
+            ("options:", "w.g.", "e.g."),
+            ("items;", "w.g.", "e.g."),
+            ("projects", "(w.g.", "(e.g."),
+            ("projects", "(w.g.,", "(e.g.,"),
+        ]:
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(w1, "us"),
+                string_to_keystrokes(w2, "us"),
+                "us",
+            )
+            self.assertIsNotNone(res, f"Expected latin-abbr-wg fix for '{w1} {w2}'")
+            self.assertFalse(res[1])
+            self.assertEqual(res[0].to_text, expected)
+
+        # Standalone 'w.g.' must stay untouched by suggest_minor_typo
+        for standalone in ("w.g.", "w.g.,", "(w.g.", "W.G.", "W.g.", "w.g"):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(standalone, "us"), "us"),
+                f"Unexpected standalone minor typo fix on {standalone!r}",
+            )
+
+        # Negative safety cases for 'w.g.' (initials, units, code, closing paren, non-w.g.)
+        for w1_n, w2_n in [
+            ("cases,", "W.G."),
+            ("cases,", "W.g."),
+            ("cases,", "w.G."),
+            ("cases,", "w.g"),
+            ("cases,", "w.g.."),
+            ("cases,", "w.g,"),
+            ("projects", "(w.g.)"),
+            ("pressure", "(w.g.)"),
+            ("in.", "w.g."),
+            ("in.", "(w.g."),
+            ("inches", "w.g."),
+            ("mm", "w.g."),
+            ("18", "w.g."),
+            ("14k", "w.g."),
+            ("set", "w.g."),
+            ("equals", "w.g."),
+            ("return", "w.g."),
+            ("return", "(w.g."),
+            ("w.f,", "w.g."),
+            ("b,", "w.g."),
+            ("foo_bar,", "w.g."),
+            ("item1,", "w.g."),
+            ("cases,", "s.g."),
+            ("cases,", "e.t."),
+            ("cases,", "e.v."),
+            ("cases,", "i.d."),
+            ("cases,", "e.g."),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1_n, "us"),
+                    string_to_keystrokes(w2_n, "us"),
+                    "us",
+                ),
+                f"False positive context fix for '{w1_n} {w2_n}'",
+            )
+
+        # ignore_words respected for 'w.g.'
+        orig_ignore = self.det.ignore_words
+        try:
+            self.det.ignore_words = {"w.g."}
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes("cases,", "us"),
+                    string_to_keystrokes("w.g.", "us"),
+                    "us",
+                )
+            )
+        finally:
+            self.det.ignore_words = orig_ignore
+
+        # 2) Positive cases for 7+ char lowercase attested swap typos
+        for typed_w, exp_w in [
+            ("certian", "certain"),
+            ("certian,", "certain,"),
+            ("certianly", "certainly"),
+            ("reserach", "research"),
+            ("buidling", "building"),
+            ("firends", "friends"),
+            ("striaght", "straight"),
+            ("invloved", "involved"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed_w, "us"), "us")
+            self.assertIsNotNone(res, f"Expected 7+ char swap fix for {typed_w!r}")
+            self.assertEqual(res.kind, "swap")
+            self.assertEqual(res.to_text, exp_w)
+
+        # Negative safety cases: Title/UPPER surnames, real words, and smooth/ambiguous tokens
+        for safe_w in (
+            "Certian", "CERTIAN", "Reserach", "Firends", "Russain",
+            "certain", "tertian", "martian", "persian", "christian",
+            "countires", "borther", "realted",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe_w, "us"), "us"),
+                f"False positive 7+ char swap fix on {safe_w!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
