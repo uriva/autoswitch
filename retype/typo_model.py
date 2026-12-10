@@ -37,6 +37,35 @@ _HE_PROCLITICS = (
 )
 _EN_TECH_SUFFIXES = ("db", "js", "ts", "py", "sql", "api", "cli", "sdk", "gpu", "cpu", "llm", "mcp", "ui", "os", "io")
 _EN_CODE_LEAD_PREFIXES = frozenset("acdfgkmpqrsvxeijuz")
+_EN_US_UK_SUFFIX_TWINS: Tuple[Tuple[str, str], ...] = (
+    ("ization", "isation"),
+    ("izations", "isations"),
+    ("ize", "ise"),
+    ("ized", "ised"),
+    ("izes", "ises"),
+    ("izing", "ising"),
+    ("izer", "iser"),
+    ("izers", "isers"),
+    ("izable", "isable"),
+    ("yze", "yse"),
+    ("yzed", "ysed"),
+    ("yzes", "yses"),
+    ("yzing", "ysing"),
+)
+
+
+def is_us_uk_spelling_twin(a: str, b: str) -> bool:
+    """True if `a` and `b` are American/British -ize/-ise (or -yze/-yse) variants of the same stem."""
+    if len(a) != len(b):
+        return False
+    for us_suf, uk_suf in _EN_US_UK_SUFFIX_TWINS:
+        ls = len(us_suf)
+        if len(a) >= ls + 4 and a[:-ls] == b[:-ls]:
+            if (a.endswith(us_suf) and b.endswith(uk_suf)) or (
+                a.endswith(uk_suf) and b.endswith(us_suf)
+            ):
+                return True
+    return False
 
 
 def _single_zipf(word: str, lang: str) -> float:
@@ -304,11 +333,22 @@ class NoisyChannelTypoEngine:
         if not ranked:
             return None
         c1, z1, al1 = ranked[0]
-        if len(ranked) > 1:
-            c2, z2, al2 = ranked[1]
+        if self.layout == "us":
+            # Exclude a strictly worse-aligned US/UK -ize/-ise spelling twin of c1 from
+            # lexical ambiguity features (e.g. 'moentiatzation' -> 'monetization' vs its
+            # British spelling 'monetisation'), since both denote the same English word.
+            competitors = [
+                (w, z, al)
+                for w, z, al in ranked[1:]
+                if not (al1.cost < al.cost and is_us_uk_spelling_twin(c1, w))
+            ]
+        else:
+            competitors = ranked[1:]
+        if competitors:
+            c2, z2, al2 = competitors[0]
         else:
             c2, z2, al2 = None, 0.0, None
-        close_cands = sum(1 for _, _, al in ranked[1:] if al.cost <= al1.cost + 0.75)
+        close_cands = sum(1 for _, _, al in competitors if al.cost <= al1.cost + 0.75)
 
         feats = extract_features(
             typed=typed,
@@ -363,6 +403,8 @@ class NoisyChannelTypoEngine:
 
         pred = self.predict(typed, cur_zipf=cur_zipf)
         if pred is None:
+            return None
+        if self.layout == "us" and is_us_uk_spelling_twin(typed, pred.target):
             return None
         if cur_zipf > 0.0 and (pred.target_zipf - cur_zipf < 2.6 or pred.align.dl_ops > 1):
             return None

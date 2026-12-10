@@ -5315,6 +5315,49 @@ class TestDetector(unittest.TestCase):
                 f"False positive HE web-noise ctx swap on {prev_s} + {safe_he!r}",
             )
 
+    def test_report2_us_uk_spelling_twin_typo_and_safety(self) -> None:
+        """Report #2 (Dec 10 17:15): excluding strictly worse-aligned US/UK -ize/-ise
+        spelling twins from TypoEngine ambiguity features recovers 'moentiatzation' ->
+        'monetization' and unseen '-ization' multi-edit typos while keeping British
+        spellings, real words, Title/UPPER variants, and filenames untouched."""
+        for typ, exp in [
+            ("moentiatzation", "monetization"),
+            ("personlaiatzation", "personalization"),
+            ("standardiatzation", "standardization"),
+            ("amortiatzation", "amortization"),
+            ("organisatoin", "organisation"),
+            ("organziation", "organization"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typ, "us"), "us")
+            self.assertIsNotNone(res, f"Expected minor typo fix for {typ!r}")
+            self.assertEqual(res.to_text, exp)
+
+        for safe in (
+            "Moentiatzation",
+            "MOENTIATZATION",
+            "moentiatzation.py",
+            "moentiatzation_v2",
+            "monetisation",
+            "monetization",
+            "personalisation",
+            "standardisation",
+            "amortisation",
+            "tokenisation",
+            "containerisation",
+            "organisation",
+            "analyse",
+            "realise",
+            "devises",
+            "devizes",
+            "analyses",
+            "analyzes",
+            "modernization",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                f"False positive detector fix on {safe!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

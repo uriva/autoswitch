@@ -639,6 +639,55 @@ class TestMLModels(unittest.TestCase):
             res_he.resolve_oov(["ליטרלי", "לא", "מוכן", "לעשות"], "לכום", other_layout_zipf=3.0)
         )
 
+    def test_ml_us_uk_spelling_twin_dedup_and_safety(self) -> None:
+        """Report #2 (Dec 10 17:15): NoisyChannelTypoEngine must not treat a strictly
+        worse-aligned US/UK -ize/-ise spelling twin ('monetisation') as a competing
+        lexical candidate against 'monetization', recovering multi-edit typos like
+        'moentiatzation' -> 'monetization' while keeping British spellings untouched."""
+        from retype.typo_model import is_us_uk_spelling_twin
+
+        self.assertTrue(is_us_uk_spelling_twin("monetization", "monetisation"))
+        self.assertTrue(is_us_uk_spelling_twin("personalization", "personalisation"))
+        self.assertTrue(is_us_uk_spelling_twin("analyze", "analyse"))
+        self.assertFalse(is_us_uk_spelling_twin("devizes", "devises"))  # 3-char stem
+        self.assertFalse(is_us_uk_spelling_twin("monetization", "modernization"))
+
+        eng_en = self.det._typo_engines["us"]
+        for typ, exp in [
+            ("moentiatzation", "monetization"),
+            ("personlaiatzation", "personalization"),
+            ("standardiatzation", "standardization"),
+            ("amortiatzation", "amortization"),
+            ("organisatoin", "organisation"),
+            ("organziation", "organization"),
+        ]:
+            pred = eng_en.suggest(typ)
+            self.assertIsNotNone(pred, f"Expected Pillar 1 EN fix for {typ!r}")
+            self.assertEqual(pred.target, exp)
+
+        # Safety: valid British & American spellings and short distinct words stay untouched
+        for safe in (
+            "monetisation",
+            "monetization",
+            "personalisation",
+            "standardisation",
+            "amortisation",
+            "tokenisation",
+            "containerisation",
+            "organisation",
+            "analyse",
+            "realise",
+            "devises",
+            "devizes",
+            "analyses",
+            "analyzes",
+            "modernization",
+        ):
+            self.assertIsNone(
+                eng_en.suggest(safe),
+                f"False positive Pillar 1 EN fix on {safe!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

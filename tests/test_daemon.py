@@ -5294,6 +5294,41 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
             self.assertEqual(ds.text, f"{phrase} ", f"False positive replay on {phrase!r}")
 
+    def test_report2_moentiatzation_us_uk_twin_passthrough_replay(self) -> None:
+        """Report #2 (Dec 10 17:15): passthrough replay for 'gives a data point for
+        moentiatzation based on affilate link' must fix 'moentiatzation' -> 'monetization'
+        (on Space trigger and closed-punctuation idle pause) and 'affilate' -> 'affiliate',
+        generalize to unseen '-ization' typos, and keep British spellings ('monetisation',
+        'tokenisation') and Title/UPPER/code tokens untouched."""
+        # 1) Full phrase replay on Space trigger (exact Report #2 sentence)
+        d1, dm1 = self._make_daemon("us")
+        for w in ("gives", "a", "data", "point", "for", "moentiatzation", "based", "on", "affilate"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("link", "us"), trailing_space=False))
+        self.assertEqual(d1.text, "gives a data point for monetization based on affiliate link")
+
+        # 2) Closed-punctuation idle-pause replay without trailing Space
+        d2, dm2 = self._make_daemon("us")
+        for w in ("data", "point", "for"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("moentiatzation.", "us"), trailing_space=False))
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 1.0))
+        self.assertEqual(d2.text, "data point for monetization.")
+
+        # 3) Unseen generalization replay
+        d3, dm3 = self._make_daemon("us")
+        for w in ("needs", "better", "personlaiatzation", "and", "standardiatzation"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d3.text, "needs better personalization and standardization ")
+
+        # 4) Safety replays: British spellings and Title/UPPER/code tokens stay untouched
+        for safe_w in ("monetisation", "tokenisation", "Moentiatzation", "MOENTIATZATION", "moentiatzation.py"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe_w, "us"), trailing_space=False))
+            self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 1.0))
+            dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds.text, f"{safe_w} ", f"False positive replay on {safe_w!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
