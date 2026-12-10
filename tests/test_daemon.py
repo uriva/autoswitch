@@ -5614,6 +5614,80 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
             self.assertEqual(ds.text, f"{safe} ", f"False positive replay on {safe!r}")
 
+    def test_report1_io_dont_short_graze_passthrough_replay_and_safety(self) -> None:
+        """Report #1 (Dec 10 20:55): exact passthrough timing replay of 'io don't ' where
+        'i' and 'o' overlap by 25ms (hardware mash_pairs=((0, 1),)) must back-correct
+        'io don't ' -> 'i don't ' on Space after 'don't', generalize to mid-sentence
+        'but io don't ' and 'ik don't ', and leave deliberate non-overlapping 'io don't ',
+        'io wait ', 'io can't ', 'cpu and io don't ', 'oi don't ', and 'IO don't ' untouched."""
+        i_c = string_to_keystrokes("i", "us")[0].code
+        o_c = string_to_keystrokes("o", "us")[0].code
+        k_c = string_to_keystrokes("k", "us")[0].code
+
+        def _mash_word_events(
+            c1: int, c2: int, ts: float, gap_s: float = 0.025, overlap: bool = True
+        ) -> List[RawKeyEvent]:
+            if overlap:
+                return [
+                    RawKeyEvent(code=c1, value=1, timestamp=ts, is_pointer=False, device_name="sim"),
+                    RawKeyEvent(code=c2, value=1, timestamp=ts + gap_s, is_pointer=False, device_name="sim"),
+                    RawKeyEvent(code=c2, value=0, timestamp=ts + gap_s + 0.026, is_pointer=False, device_name="sim"),
+                    RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts + 0.073, is_pointer=False, device_name="sim"),
+                    RawKeyEvent(code=c1, value=0, timestamp=ts + 0.080, is_pointer=False, device_name="sim"),
+                    RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.140, is_pointer=False, device_name="sim"),
+                ]
+            return [
+                RawKeyEvent(code=c1, value=1, timestamp=ts, is_pointer=False, device_name="sim"),
+                RawKeyEvent(code=c1, value=0, timestamp=ts + 0.060, is_pointer=False, device_name="sim"),
+                RawKeyEvent(code=c2, value=1, timestamp=ts + 0.110, is_pointer=False, device_name="sim"),
+                RawKeyEvent(code=c2, value=0, timestamp=ts + 0.170, is_pointer=False, device_name="sim"),
+                RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts + 0.220, is_pointer=False, device_name="sim"),
+                RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.260, is_pointer=False, device_name="sim"),
+            ]
+
+        # 1) Exact Report #1 BOS replay: mashed 'io ' + 'don't ' -> 'i don't '
+        d1, dm1 = self._make_daemon("us")
+        t0 = time.monotonic()
+        dm1.process_events(_mash_word_events(i_c, o_c, t0, gap_s=0.025, overlap=True))
+        self.assertEqual(d1.text, "io ")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("don't", "us"), trailing_space=True))
+        self.assertEqual(d1.text, "i don't ")
+
+        # 2) Mid-sentence generalization: 'but io don't ' and 'ik don't '
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("but", "us"), trailing_space=True))
+        dm2.process_events(_mash_word_events(i_c, o_c, time.monotonic(), gap_s=0.020, overlap=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("don't", "us"), trailing_space=True))
+        self.assertEqual(d2.text, "but i don't ")
+
+        d3, dm3 = self._make_daemon("us")
+        dm3.process_events(_mash_word_events(i_c, k_c, time.monotonic(), gap_s=0.015, overlap=True))
+        dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes("don't", "us"), trailing_space=True))
+        self.assertEqual(d3.text, "i don't ")
+
+        # 3) Safety: deliberate non-overlapping 'io don't ' stays 'io don't '
+        ds1, dms1 = self._make_daemon("us")
+        dms1.process_events(_mash_word_events(i_c, o_c, time.monotonic(), overlap=False))
+        dms1.process_events(_tap_keystrokes(ds1, string_to_keystrokes("don't", "us"), trailing_space=True))
+        self.assertEqual(ds1.text, "io don't ")
+
+        # 4) Safety: even with 25ms overlap, 'io wait ', 'io can't ', 'cpu and io don't ',
+        #    British 'oi don't ', and uppercase 'IO don't ' stay untouched
+        for prefix_words, c1, c2, nxt in [
+            ((), i_c, o_c, "wait"),
+            ((), i_c, o_c, "can't"),
+            (("cpu", "and"), i_c, o_c, "don't"),
+            ((), o_c, i_c, "don't"),
+        ]:
+            ds, dms = self._make_daemon("us")
+            for pw in prefix_words:
+                dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(pw, "us"), trailing_space=True))
+            dms.process_events(_mash_word_events(c1, c2, time.monotonic(), gap_s=0.025, overlap=True))
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(nxt, "us"), trailing_space=True))
+            w_typed = render_keystrokes([KeyStroke(c1, False), KeyStroke(c2, False)], "us")
+            exp_prefix = (" ".join(prefix_words) + " ") if prefix_words else ""
+            self.assertEqual(ds.text, f"{exp_prefix}{w_typed} {nxt} ", f"False positive replay on {ds.text!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

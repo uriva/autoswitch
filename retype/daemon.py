@@ -157,6 +157,7 @@ class CompletedWord:
     extra_triggers: List[KeyStroke] = field(default_factory=list)
     omit_appended_char: str = ""
     pre_typo_keys: Optional[List[KeyStroke]] = None
+    mash_pairs: Tuple[Tuple[int, int], ...] = ()
 
     def all_triggers(self) -> List[KeyStroke]:
         if self.trigger is None:
@@ -1981,6 +1982,7 @@ class RetypeDaemon:
             back_correctable=(
                 trigger.code == KEY_SPACE or _is_layout_invariant_punct_trigger(trigger)
             ),
+            mash_pairs=mash_pairs,
         )
         self._last_completed = completed
         self._last_auto = None
@@ -2255,7 +2257,11 @@ class RetypeDaemon:
                         replaced_prev_count = 1
                     elif typo is None and prev_tail_keys:
                         ctx_res = self.detector.suggest_context_typo(
-                            prev_tail_keys, keys, current_layout, prev_context_words=ctx_prev_sp
+                            prev_tail_keys,
+                            keys,
+                            current_layout,
+                            prev_context_words=ctx_prev_sp,
+                            prev_mash_pairs=(prev_w.mash_pairs if last_sp < 0 else ()),
                         )
                         if ctx_res is not None:
                             ctx_typo, replaces_prev = ctx_res

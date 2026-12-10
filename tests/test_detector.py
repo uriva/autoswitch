@@ -5701,6 +5701,133 @@ class TestDetector(unittest.TestCase):
                 f"False positive productive -ize fix on {safe!r}",
             )
 
+    def test_report1_short_graze_lookahead_and_safety(self) -> None:
+        """Report #1 (Dec 10 20:55): Mode D hardware-confirmed 2-char trailing adjacent-key graze
+        lookahead ('io don't' -> 'i don't' at BOS and mid-sentence) generalizes across trailing
+        grazes ('io', 'ik', 'ij', 'iu') while requiring physical <=30ms mash_pairs and protecting
+        deliberate untimed typing, leading grazes ('oi', 'ui'), real tech/slang/plural phrases,
+        Title/UPPER case, and punctuated tokens."""
+        # Positive cases (with hardware mash_pairs=((0, 1),))
+        for prev_ctx, w1, w2, expected in [
+            ((), "io", "don't", "i don't"),
+            ((), "io", "don't.", "i don't."),
+            (("so",), "io", "don't", "i don't"),
+            (("but",), "io", "don't", "i don't"),
+            (("and",), "io", "don't", "i don't"),
+            (("if",), "io", "don't", "i don't"),
+            (("because",), "io", "don't", "i don't"),
+            (("i", "think"), "io", "don't", "i don't"),
+            ((), "ik", "don't", "i don't"),
+            ((), "ij", "don't", "i don't"),
+            ((), "iu", "don't", "i don't"),
+            (("because",), "ik", "want", "i want"),
+            (("because",), "ij", "think", "i think"),
+            (("because",), "ij", "know", "i know"),
+        ]:
+            res = self.det.suggest_context_typo(
+                string_to_keystrokes(w1, "us"),
+                string_to_keystrokes(w2, "us"),
+                "us",
+                prev_context_words=prev_ctx,
+                prev_mash_pairs=((0, 1),),
+            )
+            self.assertIsNotNone(res, f"Expected short-graze fix on {(prev_ctx, w1, w2)!r}")
+            self.assertEqual(res[0].to_text, expected)
+            self.assertTrue(res[1])
+
+        # Safety 1: untimed typing (no hardware mash_pairs) must stay untouched for 'io'/'ik'/'ij'
+        for prev_ctx, w1, w2 in [
+            ((), "io", "don't"),
+            (("but",), "io", "don't"),
+            ((), "ik", "don't"),
+            ((), "ij", "don't"),
+            (("because",), "ik", "want"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=prev_ctx,
+                ),
+                f"False positive untimed short-graze fix on {(prev_ctx, w1, w2)!r}",
+            )
+
+        # Safety 2: even WITH hardware mash_pairs=((0, 1),), leading grazes ('oi'/'ui'/'ki'/'ji'),
+        # real tech/slang/plural/code phrases, Title/UPPER case, and punctuated tokens stay untouched
+        for prev_ctx, w1, w2 in [
+            # Leading grazes (British 'oi don't!', 'ui can't', etc.)
+            ((), "oi", "don't"),
+            ((), "ui", "don't"),
+            ((), "ui", "want"),
+            ((), "ki", "don't"),
+            ((), "ji", "don't"),
+            # Real I/O, UI, IU, IK, IJ, AW, AZ, AS phrases
+            ((), "io", "wait"),
+            ((), "io", "bound"),
+            ((), "io", "error"),
+            ((), "io", "is"),
+            ((), "io", "was"),
+            ((), "io", "doesn't"),
+            ((), "io", "can't"),
+            ((), "io", "won't"),
+            ((), "io", "didn't"),
+            (("but",), "io", "can't"),
+            (("so",), "io", "won't"),
+            (("the",), "io", "don't"),
+            (("cpu", "and"), "io", "don't"),
+            (("disk", "and"), "io", "don't"),
+            (("network", "and"), "io", "don't"),
+            (("files", "and"), "io", "don't"),
+            (("you", "and"), "io", "don't"),
+            (("she", "and"), "io", "don't"),
+            (("import",), "io", "as"),
+            (("from",), "io", "import"),
+            ((), "ik", "right"),
+            ((), "ik", "that"),
+            ((), "ik", "can't"),
+            (("but",), "ik", "can't"),
+            (("yeah",), "ik", "don't"),
+            (("lol",), "ik", "don't"),
+            (("fk", "and"), "ik", "don't"),
+            ((), "iu", "can't"),
+            (("so",), "iu", "can't"),
+            (("because",), "iu", "got"),
+            (("can",), "iu", "see"),
+            ((), "ij", "can't"),
+            (("but",), "ij", "can't"),
+            (("a", "and"), "ij", "don't"),
+            ((), "as", "don't"),
+            ((), "aw", "man"),
+            (("in",), "az", "today"),
+            # Case & punctuation safety
+            ((), "Io", "don't"),
+            ((), "IO", "don't"),
+            ((), "Ik", "don't"),
+            ((), "IK", "don't"),
+            ((), "io,", "don't"),
+            ((), "io", "Don't"),
+            ((), "io", "DON'T"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=prev_ctx,
+                    prev_mash_pairs=((0, 1),),
+                ),
+                f"False positive short-graze fix on {(prev_ctx, w1, w2)!r}",
+            )
+
+        # Direct resolver safety check on plural-coordination 'purdue and iu don't'
+        # (independent of the legacy _EN_CTX_BEFORE_NEXT['iu'] entry)
+        self.assertIsNone(
+            self.det._ctx_resolvers["us"].resolve_short_graze_lookahead(
+                ("purdue", "and"), "iu", "don't"
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

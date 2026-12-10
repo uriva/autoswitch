@@ -10466,6 +10466,7 @@ class LanguageDetector:
         cur_keys: List[KeyStroke],
         layout: str,
         prev_context_words: Sequence[str] = (),
+        prev_mash_pairs: Tuple[Tuple[int, int], ...] = (),
     ) -> Optional[Tuple[TypoDecision, bool]]:
         """Disambiguate a genuinely ambiguous typo using its immediate neighbor word.
         Returns `(TypoDecision, replaces_prev_word)`:
@@ -10804,7 +10805,53 @@ class LanguageDetector:
                             True,
                         )
 
-        # 3) Pillar 2 (Mode A): Generalized Neural Context LM OOV disambiguation for English.
+        # 3) Pillar 2 (Mode D): Hardware-confirmed 2-char trailing adjacent-key graze lookahead
+        #    for 1-char English words ('io don't' -> 'i don't', 'ik don't' -> 'i don't',
+        #    'because iu want' -> 'because i want') at sentence start (BOS) or mid-sentence.
+        #    Requires physical <=30ms overlap `(0, 1)` on `prev_keys`, strictly lowercase unpunctuated
+        #    `prev_word`, and overwhelming ContextGRU-LM joint/left/right confirmation.
+        if (
+            "us" in self._ctx_resolvers
+            and prev_mash_pairs
+            and len(prev_keys) == 2
+            and (0, 1) in prev_mash_pairs
+            and w1 == c1
+            and c1.islower()
+            and len(l1) == 2
+            and c2.islower()
+            and w2.startswith(c2)
+            and '"' not in w2
+            and _is_clean_script_token(l1, "en")
+            and _is_clean_script_token(l2, "en")
+            and w1 not in self.ignore_words
+            and w1[0] not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+        ):
+            ctx_prev_sg = [
+                w.lower() for w in prev_context_words if w and _is_clean_script_token(w.lower(), "en")
+            ][-3:]
+            sg_ctx = self._ctx_resolvers["us"].resolve_short_graze_lookahead(ctx_prev_sg, l1, l2)
+            if sg_ctx is not None and sg_ctx.target != l1 and sg_ctx.target not in self.ignore_words:
+                k1_sg = string_to_keystrokes(sg_ctx.target, layout)
+                if k1_sg:
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=f"{w1} {w2}",
+                            to_text=f"{sg_ctx.target} {w2}",
+                            keys=k1_sg + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                            kind="ctx",
+                            reason=(
+                                f"typo:ctx(short-graze, lp:{sg_ctx.ctx_lp:.1f}, "
+                                f"gain:{sg_ctx.ctx_gain:+.1f})"
+                            ),
+                            to_zipf=sg_ctx.target_zipf,
+                        ),
+                        True,
+                    )
+
+        # 4) Pillar 2 (Mode A): Generalized Neural Context LM OOV disambiguation for English.
         # Strictly lowercase + unpunctuated left neighbor protects Title/UPPER proper nouns
         # ('Emila', 'EMILA'), sentence-initial words, and punctuated clauses ('an, emila').
         if (
