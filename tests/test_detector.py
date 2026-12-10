@@ -5622,6 +5622,85 @@ class TestDetector(unittest.TestCase):
                 f"False positive 4-char OOV ctx swap on {prev_s} + {safe_tok!r}",
             )
 
+    def test_productive_ize_derivative_typo_recovery_and_safety(self) -> None:
+        """Report #14: 9+ char lowercase strictly-OOV English 1-edit typos (adjacent-key insertion,
+        adjacent swap, single repeat) into productive '-ize' derivatives ('productioniaze' ->
+        'productionize', 'containeriaze' -> 'containerize', 'productiaze' -> 'productize',
+        'componentiaze' -> 'componentize', 'operationaliaze' -> 'operationalize', etc.) recover
+        cleanly while protecting real/morphological words, British double-l stems, ambiguous
+        1-edit pairs, Title/UPPER/camelCase variants, and code identifiers."""
+        for typo, expected, exp_kind in [
+            ("productioniaze", "productionize", "insert"),
+            ("productionzie", "productionize", "swap"),
+            ("productionizze", "productionize", "repeat"),
+            ("productionizee", "productionize", "repeat"),
+            ("productioniazed", "productionized", "insert"),
+            ("productioniazing", "productionizing", "insert"),
+            ("productioniazation", "productionization", "insert"),
+            ("prodcutionize", "productionize", "swap"),
+            ("productinoize", "productionize", "swap"),
+            ("containeriaze", "containerize", "insert"),
+            ("containerzie", "containerize", "swap"),
+            ("containerizze", "containerize", "repeat"),
+            ("productiaze", "productize", "insert"),
+            ("productzie", "productize", "swap"),
+            ("componentiaze", "componentize", "insert"),
+            ("componentzie", "componentize", "swap"),
+            ("operationaliaze", "operationalize", "insert"),
+            ("operationalzie", "operationalize", "swap"),
+            ("serialiaze", "serialize", "insert"),
+            ("vectoriaze", "vectorize", "insert"),
+        ]:
+            ks = string_to_keystrokes(typo, "us")
+            self.assertIsNotNone(ks)
+            res = self.det.suggest_minor_typo(ks, "us")
+            self.assertIsNotNone(res, f"Expected productive -ize fix for {typo!r}")
+            self.assertEqual(res.to_text, expected)
+            self.assertEqual(res.kind, exp_kind)
+
+        # Safety: valid derivatives, -izer/-izers agent nouns, double-l British forms, ambiguous
+        # pairs ('productionizse' -> productionize vs productionizes), Title/UPPER/camelCase,
+        # real/foreign/code tokens must stay untouched
+        for safe in [
+            "productionize",
+            "productionized",
+            "productionizing",
+            "productionization",
+            "productionizer",
+            "productionizers",
+            "productionizse",
+            "Productioniaze",
+            "PRODUCTIONIAZE",
+            "productionIaze",
+            "productioniaze_v2",
+            "productioniaze2",
+            "crystallize",
+            "crystallization",
+            "metallize",
+            "metallization",
+            "metallizes",
+            "labellize",
+            "channellize",
+            "reionization",
+            "grandiose",
+            "blastoise",
+            "plasticizer",
+            "womanizer",
+            "womanizers",
+            "sanitize",
+            "sanitizing",
+            "bakeries",
+            "factories",
+            "difficulties",
+            "deliveries",
+        ]:
+            ks = string_to_keystrokes(safe, "us")
+            self.assertIsNotNone(ks)
+            self.assertIsNone(
+                self.det.suggest_minor_typo(ks, "us"),
+                f"False positive productive -ize fix on {safe!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

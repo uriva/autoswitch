@@ -5565,6 +5565,55 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
             self.assertEqual(ds.text, f"{safe_phrase} ", f"False positive replay on {safe_phrase!r}")
 
+    def test_report14_productioniaze_passthrough_replay_and_safety(self) -> None:
+        """Report #14 (Dec 10 19:24): passthrough replay of 'productioniaze' must fix to
+        'productionize' on both idle pause (1.04s pause before Space in the report) and
+        immediate Space, generalize to unseen productive '-ize' derivative typos
+        ('containeriaze', 'productzie', 'operationaliaze'), and leave valid derivatives,
+        -izer nouns, Title/UPPER/camelCase, and ambiguous 'productionizse' untouched."""
+        # 1) Idle-pause replay matching Report #14's 1.04s pause after 'productioniaze'
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("productioniaze", "us"), trailing_space=False))
+        self.assertEqual(d1.text, "productioniaze")
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 1.0))
+        self.assertEqual(d1.text, "productionize")
+        dm1.process_events([d1.physical_event(KEY_SPACE, 1), d1.physical_event(KEY_SPACE, 0)])
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("right", "us"), trailing_space=False))
+        self.assertEqual(d1.text, "productionize right")
+
+        # 2) Space-triggered replay without idle pause
+        d2, dm2 = self._make_daemon("us")
+        for w in ("we", "will", "make", "it", "productioniaze"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d2.text, "we will make it productionize ")
+
+        # 3) Unseen generalization replays
+        for typo, expected in [
+            ("containeriaze", "containerize "),
+            ("productzie", "productize "),
+            ("operationaliaze", "operationalize "),
+            ("prodcutionize", "productionize "),
+        ]:
+            dg, dmg = self._make_daemon("us")
+            dmg.process_events(_tap_keystrokes(dg, string_to_keystrokes(typo, "us"), trailing_space=True))
+            self.assertEqual(dg.text, expected, f"Expected productive -ize replay fix for {typo!r}")
+
+        # 4) Safety replays
+        for safe in (
+            "productionize",
+            "productionizer",
+            "productionizse",
+            "Productioniaze",
+            "PRODUCTIONIAZE",
+            "metallizes",
+            "reionization",
+        ):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe, "us"), trailing_space=False))
+            self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 1.0))
+            dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds.text, f"{safe} ", f"False positive replay on {safe!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
