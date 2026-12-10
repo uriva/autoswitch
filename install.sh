@@ -37,30 +37,37 @@ if [[ ! -x "${VENV_DIR}/bin/python" ]]; then
   fi
 fi
 
-echo "==> Installing autoswitch CLI to ${BIN_DIR}/autoswitch"
+echo "==> Installing retype CLI to ${BIN_DIR}/retype"
 mkdir -p "${BIN_DIR}"
-cat > "${BIN_DIR}/autoswitch" <<EOF
+cat > "${BIN_DIR}/retype" <<EOF
 #!/usr/bin/env bash
 export PYTHONPATH="${PROJECT_DIR}\${PYTHONPATH:+:\$PYTHONPATH}"
-exec "${VENV_DIR}/bin/python" -m autoswitch "\$@"
+exec "${VENV_DIR}/bin/python" -m retype "\$@"
 EOF
-chmod +x "${BIN_DIR}/autoswitch"
+chmod +x "${BIN_DIR}/retype"
 
 if [[ "${OS}" == "Linux" ]]; then
   SYSTEMD_DIR="${HOME}/.config/systemd/user"
-  UDEV_RULE="/etc/udev/rules.d/70-autoswitch.rules"
+  UDEV_RULE="/etc/udev/rules.d/70-retype.rules"
 
-  echo "==> Installing systemd user service to ${SYSTEMD_DIR}/autoswitch.service"
+  # Migrate cleanly from older autoswitch installation if present
+  if systemctl --user is-enabled autoswitch.service >/dev/null 2>&1 || systemctl --user is-active autoswitch.service >/dev/null 2>&1; then
+    echo "==> Stopping legacy autoswitch.service"
+    systemctl --user disable --now autoswitch.service 2>/dev/null || true
+  fi
+  rm -f "${SYSTEMD_DIR}/autoswitch.service"
+
+  echo "==> Installing systemd user service to ${SYSTEMD_DIR}/retype.service"
   mkdir -p "${SYSTEMD_DIR}"
-  cat > "${SYSTEMD_DIR}/autoswitch.service" <<EOF
+  cat > "${SYSTEMD_DIR}/retype.service" <<EOF
 [Unit]
-Description=Automatic keyboard layout switcher (autoswitch)
+Description=Automatic keyboard layout switcher & local typing correction (retype)
 After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
 Type=simple
-ExecStart=${BIN_DIR}/autoswitch run
+ExecStart=${BIN_DIR}/retype run
 Restart=on-failure
 RestartSec=2
 
@@ -69,9 +76,9 @@ WantedBy=graphical-session.target
 EOF
 
   echo "==> Granting local user input/uinput access via udev (${UDEV_RULE})"
-  echo "    (Needs sudo once so autoswitch can read keyboards without running as root.)"
+  echo "    (Needs sudo once so retype can read keyboards without running as root.)"
   sudo tee "${UDEV_RULE}" > /dev/null <<'EOF'
-# Allow the active desktop session user to read keyboards/mice and use uinput for autoswitch
+# Allow the active desktop session user to read keyboards/mice and use uinput for retype
 SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"
 SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_TOUCHPAD}=="1", TAG+="uaccess"
@@ -82,20 +89,20 @@ EOF
   sudo udevadm trigger --subsystem-match=input --action=change
   sudo udevadm trigger --subsystem-match=misc --sysname-match=uinput --action=change
 
-  echo "==> Enabling and starting autoswitch.service"
+  echo "==> Enabling and starting retype.service"
   systemctl --user daemon-reload
-  systemctl --user enable --now autoswitch.service
+  systemctl --user enable --now retype.service
   sleep 0.6
-  "${BIN_DIR}/autoswitch" status || true
+  "${BIN_DIR}/retype" status || true
 elif [[ "${OS}" == "Darwin" ]]; then
   # macOS does not include ~/.local/bin in PATH by default; symlink into Homebrew bin if writable
   LINKED_PATH=""
   if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
     for candidate in /opt/homebrew/bin /usr/local/bin; do
       if [[ -d "${candidate}" && -w "${candidate}" && ":${PATH}:" == *":${candidate}:"* ]]; then
-        ln -sf "${BIN_DIR}/autoswitch" "${candidate}/autoswitch"
-        LINKED_PATH="${candidate}/autoswitch"
-        echo "==> Linked ${LINKED_PATH} -> ${BIN_DIR}/autoswitch"
+        ln -sf "${BIN_DIR}/retype" "${candidate}/retype"
+        LINKED_PATH="${candidate}/retype"
+        echo "==> Linked ${LINKED_PATH} -> ${BIN_DIR}/retype"
         break
       fi
     done
@@ -105,15 +112,15 @@ elif [[ "${OS}" == "Darwin" ]]; then
   echo "Installed! On macOS:"
   echo "  1. Grant Accessibility permission to your terminal (System Settings -> Privacy & Security -> Accessibility)."
   if [[ -n "${LINKED_PATH}" || ":${PATH}:" == *":${BIN_DIR}:"* ]]; then
-    echo "  2. Run: autoswitch run"
+    echo "  2. Run: retype run"
   else
-    echo "  2. Run: ${BIN_DIR}/autoswitch run"
+    echo "  2. Run: ${BIN_DIR}/retype run"
     echo "     (Or add to ~/.zshrc: export PATH=\"\$HOME/.local/bin:\$PATH\")"
   fi
 else
-  echo "Installed CLI at ${BIN_DIR}/autoswitch. Run: ${BIN_DIR}/autoswitch run"
+  echo "Installed CLI at ${BIN_DIR}/retype. Run: ${BIN_DIR}/retype run"
 fi
 
 echo ""
 echo "Try typing 'akuo ' in English layout or 'יקךךם ' in Hebrew layout."
-echo "Double-tap Right Shift anytime to toggle autoswitch on or off."
+echo "Double-tap Right Shift anytime to toggle retype on or off."

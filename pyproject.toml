@@ -3,9 +3,9 @@ requires = ["setuptools>=61.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "autoswitch"
+name = "retype"
 version = "0.1.0"
-description = "Automatic keyboard layout switcher for Linux (GNOME/Wayland) using neural character language models"
+description = "Automatic keyboard layout switcher & local typing correction for Linux, macOS, and Windows"
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.10"
@@ -20,7 +20,7 @@ train = [
 ]
 
 [project.scripts]
-autoswitch = "autoswitch.cli:main"
+retype = "retype.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["autoswitch*"]
+include = ["retype*"]

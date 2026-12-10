@@ -33,10 +33,10 @@ from .keycodes import (
     KeyStroke,
 )
 
-VIRTUAL_KBD_NAME = "autoswitch-virtual-keyboard"
+VIRTUAL_KBD_NAME = "retype-virtual-keyboard"
 # Vendor 0x0FAC is keyd's virtual-device marker (`dev->is_virtual = vendor == 0x0FAC`),
-# so keyd ignores autoswitch-virtual-keyboard even under `[ids] *` instead of grabbing
-# it and creating a keyd <-> autoswitch feedback deadlock. Product 0x0104 stays distinct
+# so keyd ignores retype-virtual-keyboard even under `[ids] *` instead of grabbing
+# it and creating a keyd <-> retype feedback deadlock. Product 0x0104 stays distinct
 # from keyd's own virtual keyboard (0x0ADE) and pointer (0x1ADE).
 VIRTUAL_KBD_VENDOR = 0x0FAC
 VIRTUAL_KBD_PRODUCT = 0x0104
@@ -186,7 +186,7 @@ def _is_device_grabbed_by_other(fd: int) -> bool:
 
 def is_virtual_keyboard_grabbed(name: str = VIRTUAL_KBD_NAME) -> bool:
     """Check whether another daemon (e.g. a key remapper) has exclusively grabbed
-    autoswitch's own uinput virtual keyboard, which would deadlock pass-through mode."""
+    retype's own uinput virtual keyboard, which would deadlock pass-through mode."""
     if fcntl is None:
         return False
     for path in sorted(glob.glob("/dev/input/event*")):
@@ -426,7 +426,7 @@ class EvdevMonitor:
                 continue
 
             name = _get_device_name(fd)
-            if name == VIRTUAL_KBD_NAME or name.startswith("autoswitch-"):
+            if name == VIRTUAL_KBD_NAME or name.startswith(("retype-", "autoswitch-")):
                 os.close(fd)
                 continue
 
@@ -554,7 +554,7 @@ class EvdevMonitor:
                         if dev.grab_busy_until <= now:
                             pending_grab = True
                             # Drain events while ungrabbed so Mutter handles them directly
-                            # without autoswitch forwarding duplicates through uinput.
+                            # without retype forwarding duplicates through uinput.
                             self._drain_fd(dev.fd)
 
         fd_map: Dict[int, InputDevice] = {

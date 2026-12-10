@@ -1,7 +1,7 @@
 """Regression & zero-FP safety tests for the generalizing ML typo & contextual LM stack:
-- Physical keyboard-aware DP aligner & SkipBigramIndex (`autoswitch.keyboard_align`)
-- Pillar 1: NoisyChannelTypoEngine + TypoMLP (`autoswitch.typo_model`, `models/typo_mlp_{en,he}.npz`)
-- Pillar 2: ContextGRULM + ContextTypoResolver (`autoswitch.context_lm`, `models/ctx_lm_{en,he}.npz`)
+- Physical keyboard-aware DP aligner & SkipBigramIndex (`retype.keyboard_align`)
+- Pillar 1: NoisyChannelTypoEngine + TypoMLP (`retype.typo_model`, `models/typo_mlp_{en,he}.npz`)
+- Pillar 2: ContextGRULM + ContextTypoResolver (`retype.context_lm`, `models/ctx_lm_{en,he}.npz`)
 """
 
 from __future__ import annotations
@@ -9,12 +9,12 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from autoswitch.config import Config
-from autoswitch.context_lm import ContextGRULM
-from autoswitch.daemon import AutoSwitchDaemon
-from autoswitch.detector import LanguageDetector
-from autoswitch.keycodes import string_to_keystrokes
-from autoswitch.keyboard_align import keyboard_align
+from retype.config import Config
+from retype.context_lm import ContextGRULM
+from retype.daemon import RetypeDaemon
+from retype.detector import LanguageDetector
+from retype.keycodes import string_to_keystrokes
+from retype.keyboard_align import keyboard_align
 from tests.test_daemon import SimulatedPassthroughDesktop, _tap_keystrokes
 
 
@@ -243,7 +243,7 @@ class TestMLModels(unittest.TestCase):
                 switch_timeout_ms=100.0,
             )
             self.det.ignore_words = set()
-            daemon = AutoSwitchDaemon(
+            daemon = RetypeDaemon(
                 config=cfg,
                 layout_mgr=desktop,
                 detector=self.det,

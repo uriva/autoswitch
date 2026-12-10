@@ -2,7 +2,7 @@
 
 import unittest
 
-from autoswitch.keycodes import (
+from retype.keycodes import (
     KEY_BACKSPACE,
     KEY_CAPSLOCK,
     KEY_ENTER,
@@ -18,8 +18,8 @@ from autoswitch.keycodes import (
     LAYOUT_IL,
     LAYOUT_US,
 )
-from autoswitch.platform_mac import EVDEV_TO_MAC, MAC_TO_EVDEV, parse_mac_input_source_id
-from autoswitch.platform_win import EVDEV_TO_VK, VK_TO_EVDEV, WIN_PRIMARY_LANG_TO_LAYOUT
+from retype.platform_mac import EVDEV_TO_MAC, MAC_TO_EVDEV, parse_mac_input_source_id
+from retype.platform_win import EVDEV_TO_VK, VK_TO_EVDEV, WIN_PRIMARY_LANG_TO_LAYOUT
 
 REQUIRED_KEYS = (
     set(LAYOUT_US.keys())
@@ -67,7 +67,7 @@ class TestCrossPlatformMappings(unittest.TestCase):
         self.assertIsNone(parse_mac_input_source_id("com.apple.keylayout.Russian"))
 
     def test_tray_icon_pixmap_rendering(self) -> None:
-        from autoswitch.tray import _LINUX_ICON_SIZES, _render_icon_rgba, _rgba_to_argb_network
+        from retype.tray import _LINUX_ICON_SIZES, _render_icon_rgba, _rgba_to_argb_network
 
         for size in _LINUX_ICON_SIZES:
             active = _render_icon_rgba(True, size)
@@ -97,7 +97,7 @@ class TestCrossPlatformMappings(unittest.TestCase):
         if sys.platform != "linux":
             return
 
-        from autoswitch import input_io
+        from retype import input_io
 
         mon = input_io.EvdevMonitor(passthrough=True)
         dev = input_io.InputDevice(path="/dev/input/fake", fd=99, name="Fake Kbd", is_keyboard=True, is_pointer=False)
@@ -133,7 +133,7 @@ class TestCrossPlatformMappings(unittest.TestCase):
         so keyd ignores it under `[ids] *`.
         2) Keyboards already grabbed by another remapper (EBUSY) back off cleanly instead
         of spinning at 15ms intervals or stalling startup.
-        3) If another remapper still grabs autoswitch-virtual-keyboard, daemon refuses to
+        3) If another remapper still grabs retype-virtual-keyboard, daemon refuses to
         grab keyboards and cleans up instead of deadlocking user input."""
         import errno
         import sys
@@ -142,11 +142,11 @@ class TestCrossPlatformMappings(unittest.TestCase):
         if sys.platform != "linux":
             return
 
-        from autoswitch import input_io
-        from autoswitch.config import Config
-        from autoswitch.daemon import AutoSwitchDaemon
+        from retype import input_io
+        from retype.config import Config
+        from retype.daemon import RetypeDaemon
 
-        # 1) Vendor ID avoids keyd grabbing autoswitch-virtual-keyboard; product ID distinct from keyd
+        # 1) Vendor ID avoids keyd grabbing retype-virtual-keyboard; product ID distinct from keyd
         self.assertEqual(input_io.VIRTUAL_KBD_VENDOR, 0x0FAC)
         self.assertNotIn(input_io.VIRTUAL_KBD_PRODUCT, (0x0ADE, 0x1ADE))
 
@@ -218,7 +218,7 @@ class TestCrossPlatformMappings(unittest.TestCase):
         fake_mon.is_virtual_keyboard_grabbed.return_value = True
         fake_vkbd = mock.MagicMock()
         fake_layout = mock.MagicMock()
-        daemon = AutoSwitchDaemon(
+        daemon = RetypeDaemon(
             Config(),
             layout_mgr=fake_layout,
             detector=mock.MagicMock(),
@@ -236,8 +236,8 @@ class TestEventGrabGate(unittest.TestCase):
     """Unit tests for the thread-safe per-event grab gate used by passive event taps (macOS)."""
 
     def test_partitions_pre_grab_swallowed_and_post_ungrab_events(self) -> None:
-        from autoswitch.input_io import EventGrabGate, RawKeyEvent
-        from autoswitch.keycodes import KEY_A, KEY_B, KEY_C, KEY_D
+        from retype.input_io import EventGrabGate, RawKeyEvent
+        from retype.keycodes import KEY_A, KEY_B, KEY_C, KEY_D
 
         delivered: list[RawKeyEvent] = []
 
@@ -279,8 +279,8 @@ class TestEventGrabGate(unittest.TestCase):
         self.assertEqual(gate.end_grab(), [])
 
     def test_keyup_matching_for_pre_grab_and_post_ungrab_releases(self) -> None:
-        from autoswitch.input_io import EventGrabGate, RawKeyEvent
-        from autoswitch.keycodes import KEY_A, KEY_B
+        from retype.input_io import EventGrabGate, RawKeyEvent
+        from retype.keycodes import KEY_A, KEY_B
 
         delivered: list[RawKeyEvent] = []
 
@@ -332,8 +332,8 @@ class TestEventGrabGate(unittest.TestCase):
         self.assertFalse(gate.on_key_up(11, ev_b_up2, 2.51, delivered.append))
 
     def test_shortcuts_modifiers_and_mouse_during_grab(self) -> None:
-        from autoswitch.input_io import EventGrabGate, RawKeyEvent
-        from autoswitch.keycodes import BTN_LEFT, KEY_C, KEY_H, KEY_LEFTMETA, KEY_LEFTSHIFT
+        from retype.input_io import EventGrabGate, RawKeyEvent
+        from retype.keycodes import BTN_LEFT, KEY_C, KEY_H, KEY_LEFTMETA, KEY_LEFTSHIFT
 
         delivered: list[RawKeyEvent] = []
 
@@ -372,8 +372,8 @@ class TestEventGrabGate(unittest.TestCase):
         self.assertEqual(delivered, [])
 
     def test_failsafe_timeout_fails_open_without_double_typing(self) -> None:
-        from autoswitch.input_io import EventGrabGate, RawKeyEvent
-        from autoswitch.keycodes import KEY_A, KEY_B
+        from retype.input_io import EventGrabGate, RawKeyEvent
+        from retype.keycodes import KEY_A, KEY_B
 
         delivered: list[RawKeyEvent] = []
 

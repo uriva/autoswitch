@@ -1,4 +1,4 @@
-"""Command-line interface for autoswitch."""
+"""Command-line interface for retype."""
 
 from __future__ import annotations
 
@@ -66,9 +66,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         format="%(asctime)s [%(levelname)s] %(message)s",
         datefmt="%H:%M:%S",
     )
-    from .daemon import AutoSwitchDaemon
+    from .daemon import RetypeDaemon
 
-    daemon = AutoSwitchDaemon(cfg)
+    daemon = RetypeDaemon(cfg)
     try:
         daemon.run()
     except (PermissionError, RuntimeError) as exc:
@@ -105,8 +105,8 @@ def _cmd_test(args: argparse.Namespace) -> int:
 def _cmd_status(_args: argparse.Namespace) -> int:
     resp = _send_ipc("status")
     if resp is None:
-        print("autoswitch is NOT running.")
-        print("Start with: autoswitch start   (or run in foreground: autoswitch run -v)")
+        print("retype is NOT running.")
+        print("Start with: retype start   (or run in foreground: retype run -v)")
         return 1
     state = "ACTIVE" if resp["enabled"] else "PAUSED"
     typos = "ON" if resp.get("minor_typo_correction", True) else "OFF"
@@ -137,10 +137,10 @@ def _cmd_status(_args: argparse.Namespace) -> int:
 def _cmd_ipc(cmd: str) -> int:
     resp = _send_ipc(cmd)
     if resp is None:
-        print("autoswitch daemon is not running.", file=sys.stderr)
+        print("retype daemon is not running.", file=sys.stderr)
         return 1
     state = "ACTIVE" if resp["enabled"] else "PAUSED"
-    print(f"autoswitch: {state}")
+    print(f"retype: {state}")
     return 0
 
 
@@ -190,7 +190,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     ipc_cmd = f"report {note}" if note else "report"
     resp = _send_ipc(ipc_cmd)
     if resp is None:
-        print("autoswitch daemon is not running.", file=sys.stderr)
+        print("retype daemon is not running.", file=sys.stderr)
         return 1
     rep = resp.get("report") or {}
     rid = rep.get("id", "?")
@@ -258,7 +258,7 @@ def _cmd_ignore(args: argparse.Namespace) -> int:
 
 
 def _find_repo_dir() -> Optional[Path]:
-    """Return the git checkout root containing this autoswitch package, or None."""
+    """Return the git checkout root containing this retype package, or None."""
     candidate = Path(__file__).resolve().parent.parent
     if (candidate / ".git").exists():
         return candidate
@@ -306,8 +306,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
     repo_dir = _find_repo_dir()
     if repo_dir is None:
         print(
-            "Error: autoswitch is not running from a git checkout.\n"
-            "Update manually by re-cloning https://github.com/uriva/autoswitch.git "
+            "Error: retype is not running from a git checkout.\n"
+            "Update manually by re-cloning https://github.com/uriva/retype.git "
             "or upgrading via pip.",
             file=sys.stderr,
         )
@@ -315,7 +315,7 @@ def _cmd_update(args: argparse.Namespace) -> int:
 
     git = shutil.which("git")
     if git is None:
-        print("Error: 'git' is required for 'autoswitch update'.", file=sys.stderr)
+        print("Error: 'git' is required for 'retype update'.", file=sys.stderr)
         return 1
 
     def _git(*git_args: str) -> subprocess.CompletedProcess[str]:
@@ -357,14 +357,14 @@ def _cmd_update(args: argparse.Namespace) -> int:
         log_res = _git("log", "--oneline", f"HEAD..{upstream}")
         commits = [ln for ln in log_res.stdout.splitlines() if ln.strip()]
         if not commits:
-            print(f"autoswitch is up to date ({branch} @ {before_short}).")
+            print(f"retype is up to date ({branch} @ {before_short}).")
             return 0
         print(f"Update available ({len(commits)} new commit(s) on {upstream}):")
         for ln in commits[:10]:
             print(f"  {ln}")
         if len(commits) > 10:
             print(f"  ... and {len(commits) - 10} more")
-        run_hint = "python -m autoswitch update" if sys.platform == "win32" else "autoswitch update"
+        run_hint = "python -m retype update" if sys.platform == "win32" else "retype update"
         print(f"Run '{run_hint}' to update.")
         return 0
 
@@ -372,12 +372,12 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if st.returncode == 0 and st.stdout.strip():
         print(
             f"Error: local uncommitted changes in {repo_dir}.\n"
-            "Commit or stash them before running 'autoswitch update'.",
+            "Commit or stash them before running 'retype update'.",
             file=sys.stderr,
         )
         return 1
 
-    print(f"Updating autoswitch in {repo_dir} ({branch} @ {before_short})...")
+    print(f"Updating retype in {repo_dir} ({branch} @ {before_short})...")
     pull = _git("pull", "--ff-only")
     if pull.returncode != 0:
         err = (pull.stderr or pull.stdout).strip()
@@ -389,10 +389,10 @@ def _cmd_update(args: argparse.Namespace) -> int:
     after_short = after_full[:7]
 
     if after_full == before_full:
-        print(f"autoswitch is already up to date ({branch} @ {after_short}).")
+        print(f"retype is already up to date ({branch} @ {after_short}).")
         return 0
 
-    print(f"Updated autoswitch: {before_short} -> {after_short}")
+    print(f"Updated retype: {before_short} -> {after_short}")
     log_res = _git("log", "--oneline", f"{before_full}..{after_full}")
     commits = [ln for ln in log_res.stdout.splitlines() if ln.strip()]
     for ln in commits[:10]:
@@ -412,42 +412,42 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if sys.platform.startswith("linux"):
         if shutil.which("systemctl"):
             is_act = subprocess.run(
-                ["systemctl", "--user", "is-active", "--quiet", "autoswitch.service"]
+                ["systemctl", "--user", "is-active", "--quiet", "retype.service"]
             )
             if is_act.returncode == 0:
-                rc = subprocess.call(["systemctl", "--user", "restart", "autoswitch.service"])
+                rc = subprocess.call(["systemctl", "--user", "restart", "retype.service"])
                 if rc == 0:
-                    print("Restarted autoswitch.service.")
+                    print("Restarted retype.service.")
                 else:
                     print(
-                        "Warning: failed to restart autoswitch.service. Run: autoswitch restart",
+                        "Warning: failed to restart retype.service. Run: retype restart",
                         file=sys.stderr,
                     )
                     return rc
             elif _send_ipc("status") is not None:
-                print("Restart your running 'autoswitch run' process to apply the update.")
+                print("Restart your running 'retype run' process to apply the update.")
             else:
-                print("Run 'autoswitch start' or 'autoswitch run' to launch the updated version.")
+                print("Run 'retype start' or 'retype run' to launch the updated version.")
         elif _send_ipc("status") is not None:
-            print("Restart your running 'autoswitch run' process to apply the update.")
+            print("Restart your running 'retype run' process to apply the update.")
         else:
-            print("Run 'autoswitch run' to launch the updated version.")
+            print("Run 'retype run' to launch the updated version.")
         if "install.sh" in changed_files:
             print("Note: install.sh changed; re-run './install.sh' if service or udev rules need updating.")
     elif sys.platform == "darwin":
         if _send_ipc("status") is not None:
             print(
-                "Restart your running 'autoswitch run' process "
-                "(Ctrl+C or menu bar -> Quit, then 'autoswitch run') to apply the update."
+                "Restart your running 'retype run' process "
+                "(Ctrl+C or menu bar -> Quit, then 'retype run') to apply the update."
             )
         else:
-            print("Run 'autoswitch run' to start the updated version.")
+            print("Run 'retype run' to start the updated version.")
         if "install.sh" in changed_files:
             print("Note: install.sh changed; re-run './install.sh' if CLI setup needs updating.")
     else:
         print(
-            "If autoswitch is currently running, restart it "
-            "(Ctrl+C or system tray -> Quit, then run 'python -m autoswitch run') to apply the update."
+            "If retype is currently running, restart it "
+            "(Ctrl+C or system tray -> Quit, then run 'python -m retype run') to apply the update."
         )
 
     return 0
@@ -456,24 +456,24 @@ def _cmd_update(args: argparse.Namespace) -> int:
 def _cmd_systemd(action: str) -> int:
     if not sys.platform.startswith("linux"):
         print(
-            f"'autoswitch {action}' manages the Linux systemd service.\n"
-            "On macOS/Windows, run in the foreground with: autoswitch run",
+            f"'retype {action}' manages the Linux systemd service.\n"
+            "On macOS/Windows, run in the foreground with: retype run",
             file=sys.stderr,
         )
         return 1
     if action == "logs":
-        return subprocess.call(["journalctl", "--user", "-u", "autoswitch.service", "-f", "-n", "40"])
-    rc = subprocess.call(["systemctl", "--user", action, "autoswitch.service"])
+        return subprocess.call(["journalctl", "--user", "-u", "retype.service", "-f", "-n", "40"])
+    rc = subprocess.call(["systemctl", "--user", action, "retype.service"])
     if rc == 0 and action in ("start", "restart"):
-        print("autoswitch service is running.")
+        print("retype service is running.")
     elif rc == 0 and action == "stop":
-        print("autoswitch service stopped.")
+        print("retype service stopped.")
     return rc
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="autoswitch",
+        prog="retype",
         description="Automatic keyboard layout switcher (Linux, macOS, Windows).",
     )
     sub = parser.add_subparsers(dest="command", required=True)

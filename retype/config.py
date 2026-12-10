@@ -11,20 +11,20 @@ from typing import Set
 
 def config_dir() -> Path:
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    p = Path(base) / "autoswitch"
+    p = Path(base) / "retype"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def runtime_dir() -> Path:
-    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/autoswitch-{os.getuid()}"
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/retype-{os.getuid()}"
     p = Path(base)
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def control_socket_path() -> Path:
-    return runtime_dir() / "autoswitch.sock"
+    return runtime_dir() / "retype.sock"
 
 
 def reports_path() -> Path:

@@ -11,11 +11,11 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
-from autoswitch import cli
-from autoswitch.config import Config
-from autoswitch.daemon import AutoSwitchDaemon
-from autoswitch.detector import LanguageDetector
-from autoswitch.keycodes import (
+from retype import cli
+from retype.config import Config
+from retype.daemon import RetypeDaemon
+from retype.detector import LanguageDetector
+from retype.keycodes import (
     KEY_C,
     KEY_PAUSE,
     KEY_RIGHTCTRL,
@@ -23,7 +23,7 @@ from autoswitch.keycodes import (
     KEY_SPACE,
     string_to_keystrokes,
 )
-from autoswitch.reports import (
+from retype.reports import (
     FlightRecorder,
     annotate_report,
     append_report,
@@ -42,7 +42,7 @@ class TestIssueReporting(unittest.TestCase):
 
     def _make_daemon(
         self, initial_layout: str = "us", reports_file: Path | None = None
-    ) -> tuple[SimulatedPassthroughDesktop, AutoSwitchDaemon]:
+    ) -> tuple[SimulatedPassthroughDesktop, RetypeDaemon]:
         desktop = SimulatedPassthroughDesktop(initial_layout=initial_layout)
         cfg = Config(
             enabled=True,
@@ -53,7 +53,7 @@ class TestIssueReporting(unittest.TestCase):
             switch_settle_ms=0.0,
             switch_timeout_ms=100.0,
         )
-        daemon = AutoSwitchDaemon(
+        daemon = RetypeDaemon(
             cfg,
             layout_mgr=desktop,
             detector=self.detector,
@@ -247,8 +247,8 @@ class TestIssueReporting(unittest.TestCase):
                     path=rpath,
                 )
 
-            with patch("autoswitch.cli.reports_path", return_value=rpath), patch(
-                "autoswitch.reports.reports_path", return_value=rpath
+            with patch("retype.cli.reports_path", return_value=rpath), patch(
+                "retype.reports.reports_path", return_value=rpath
             ):
                 buf = io.StringIO()
                 with redirect_stdout(buf):

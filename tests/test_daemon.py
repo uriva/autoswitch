@@ -1,4 +1,4 @@
-"""End-to-end deterministic simulation tests for AutoSwitchDaemon.
+"""End-to-end deterministic simulation tests for RetypeDaemon.
 
 Simulates a real focused text editor, GNOME layout state, physical keyboard events
 (including fast rollover, intra-batch events, EVIOCGRAB buffering, Backspace editing,
@@ -13,11 +13,11 @@ from collections import deque
 from typing import Callable, Deque, List, Optional, Set
 from unittest.mock import patch
 
-from autoswitch.config import Config
-from autoswitch.daemon import AutoSwitchDaemon
-from autoswitch.detector import LanguageDetector
-from autoswitch.input_io import RawKeyEvent
-from autoswitch.keycodes import (
+from retype.config import Config
+from retype.daemon import RetypeDaemon
+from retype.detector import LanguageDetector
+from retype.input_io import RawKeyEvent
+from retype.keycodes import (
     BTN_LEFT,
     KEY_0,
     KEY_1,
@@ -195,7 +195,7 @@ class TestDaemonEndToEnd(unittest.TestCase):
         )
         # Fresh copy of ignore set per test
         self.shared_detector.ignore_words = set()
-        daemon = AutoSwitchDaemon(
+        daemon = RetypeDaemon(
             config=cfg,
             layout_mgr=desktop,
             detector=self.shared_detector,
@@ -207,7 +207,7 @@ class TestDaemonEndToEnd(unittest.TestCase):
     def _type_word(
         self,
         desktop: SimulatedDesktop,
-        daemon: AutoSwitchDaemon,
+        daemon: RetypeDaemon,
         intended: str,
         intended_layout: str,
         trailing_space: bool = True,
@@ -630,7 +630,7 @@ class TestDaemonEndToEnd(unittest.TestCase):
            exact backspace count (never eating the preceding space).
         4) Exact pre-grab / during-grab / post-ungrab boundary partitioning: zero lost or doubled chars.
         5) Pre-grab mouse click aborts the correction cleanly without deleting text in the new window."""
-        from autoswitch.input_io import EventGrabGate
+        from retype.input_io import EventGrabGate
 
         class SimulatedEventTapDesktop(SimulatedDesktop):
             """Simulates macOS CGEventTap backed by the real EventGrabGate."""
@@ -727,7 +727,7 @@ class TestDaemonEndToEnd(unittest.TestCase):
             d = SimulatedEventTapDesktop(initial_layout)
             cfg = Config(pre_delete_settle_ms=0.0, switch_settle_ms=0.0, key_delay_ms=0.0)
             self.shared_detector.ignore_words = set()
-            dm = AutoSwitchDaemon(cfg, layout_mgr=d, detector=self.shared_detector, monitor=d, vkbd=d)
+            dm = RetypeDaemon(cfg, layout_mgr=d, detector=self.shared_detector, monitor=d, vkbd=d)
             return d, dm
 
         # 1) Fast typing 'how are you' on Hebrew layout with 'a' still held when Space releases
@@ -892,7 +892,7 @@ class TestDaemonEndToEnd(unittest.TestCase):
         d1 = SimulatedNonHoldingDesktop("us")
         cfg = Config(pre_delete_settle_ms=0.0, switch_settle_ms=0.0, key_delay_ms=0.0)
         self.shared_detector.ignore_words = set()
-        dm1 = AutoSwitchDaemon(cfg, layout_mgr=d1, detector=self.shared_detector, monitor=d1, vkbd=d1)
+        dm1 = RetypeDaemon(cfg, layout_mgr=d1, detector=self.shared_detector, monitor=d1, vkbd=d1)
         for ev in _tap_keystrokes(d1, string_to_keystrokes("helllo", "us"), trailing_space=False):
             dm1.process_events([ev])
         k_w, k_o = string_to_keystrokes("wo", "us")
@@ -902,7 +902,7 @@ class TestDaemonEndToEnd(unittest.TestCase):
 
         # 2) Layout switch: 'שלום ' (typed on US) + user types 'מה' right after replay -> never double-typed
         d2 = SimulatedNonHoldingDesktop("us")
-        dm2 = AutoSwitchDaemon(cfg, layout_mgr=d2, detector=self.shared_detector, monitor=d2, vkbd=d2)
+        dm2 = RetypeDaemon(cfg, layout_mgr=d2, detector=self.shared_detector, monitor=d2, vkbd=d2)
         for ev in _tap_keystrokes(d2, string_to_keystrokes("שלום", "il"), trailing_space=False):
             dm2.process_events([ev])
         k_m, k_h = string_to_keystrokes("מה", "il")
@@ -1039,7 +1039,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             switch_timeout_ms=100.0,
         )
         self.shared_detector.ignore_words = set()
-        daemon = AutoSwitchDaemon(
+        daemon = RetypeDaemon(
             config=cfg,
             layout_mgr=desktop,
             detector=self.shared_detector,
@@ -3274,7 +3274,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             gi_patch = patch.dict(sys.modules, _fake_gi_modules())
 
         daemon._notify_bus = _FakeBus()
-        with patch("autoswitch.daemon.sys.platform", "linux"), gi_patch:
+        with patch("retype.daemon.sys.platform", "linux"), gi_patch:
             self.assertTrue(daemon._send_linux_dbus_notification("Paused"))
             self.assertTrue(daemon._send_linux_dbus_notification("Active"))
 
@@ -3282,7 +3282,7 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(calls[0][1], 0)
         self.assertEqual(calls[0][4], "Paused")
         self.assertTrue(calls[0][6]["transient"])
-        self.assertEqual(calls[0][6]["x-canonical-private-synchronous"], "autoswitch")
+        self.assertEqual(calls[0][6]["x-canonical-private-synchronous"], "retype")
         # Second notification replaces the first in-place via its returned ID
         self.assertEqual(calls[1][1], 77)
         self.assertEqual(calls[1][4], "Active")
@@ -3291,12 +3291,12 @@ class TestDaemonPassthrough(unittest.TestCase):
         # Fallback to notify-send also includes transient hint
         popen_cmds = []
         with patch.object(daemon, "_send_linux_dbus_notification", return_value=False), \
-             patch("autoswitch.daemon.shutil.which", side_effect=lambda name: "/usr/bin/notify-send" if name == "notify-send" else None), \
-             patch("autoswitch.daemon.subprocess.Popen", side_effect=lambda cmd, **kw: popen_cmds.append(cmd)):
+             patch("retype.daemon.shutil.which", side_effect=lambda name: "/usr/bin/notify-send" if name == "notify-send" else None), \
+             patch("retype.daemon.subprocess.Popen", side_effect=lambda cmd, **kw: popen_cmds.append(cmd)):
             daemon._send_notification("Paused")
         self.assertEqual(len(popen_cmds), 1)
         self.assertIn("boolean:transient:true", popen_cmds[0])
-        self.assertIn("string:x-canonical-private-synchronous:autoswitch", popen_cmds[0])
+        self.assertIn("string:x-canonical-private-synchronous:retype", popen_cmds[0])
 
     def test_referesh_and_abruptly_variants_passthrough(self) -> None:
         """Reports #1-#3 (Dec 9): passthrough replays for 'until a referesh, and the ',
@@ -3476,7 +3476,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             switch_timeout_ms=50,
             switch_settle_ms=0,
         )
-        dmpas = AutoSwitchDaemon(cfg_pas, layout_mgr=dpas, detector=LanguageDetector(), monitor=dpas, vkbd=dpas)
+        dmpas = RetypeDaemon(cfg_pas, layout_mgr=dpas, detector=LanguageDetector(), monitor=dpas, vkbd=dpas)
         for w in ("let", "me", "movei", "t"):
             dmpas.process_events(_tap_keystrokes(dpas, string_to_keystrokes(w, "us"), trailing_space=True))
         self.assertEqual(dpas.text, "let me move it ")
@@ -4455,7 +4455,7 @@ class TestDaemonPassthrough(unittest.TestCase):
             switch_settle_ms=0.0,
             switch_timeout_ms=50.0,
         )
-        dm = AutoSwitchDaemon(
+        dm = RetypeDaemon(
             cfg,
             layout_mgr=desk,
             detector=self.shared_detector,
@@ -4489,7 +4489,7 @@ class TestDaemonPassthrough(unittest.TestCase):
         # Safety: mid-word pause / wrong-sofit / ambiguous tokens stay untouched on idle and Space
         for safe_he in ("שלוםלד", "פעיםות", "באוךן", "עבןדה"):
             ds_idle = SimulatedPassthroughDesktop("il")
-            dms_idle = AutoSwitchDaemon(
+            dms_idle = RetypeDaemon(
                 cfg,
                 layout_mgr=ds_idle,
                 detector=self.shared_detector,
@@ -5019,7 +5019,7 @@ class TestDaemonPassthrough(unittest.TestCase):
         - #7: idle pause & Space on 'or for personal assitance' -> 'or for personal assistance'
         - #8: Hebrew 24ms post-'?' graze 'אני חושב שהגיעו לא?<' -> 'אני חושב שהגיעו לא?' (slow 'לא?<' and US 'php?>' untouched)."""
         import dataclasses
-        from autoswitch.keycodes import KEY_DOT
+        from retype.keycodes import KEY_DOT
 
         def kc(ch: str) -> int:
             return string_to_keystrokes(ch, "us")[0].code

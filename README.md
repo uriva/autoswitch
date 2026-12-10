@@ -1,10 +1,10 @@
-# autoswitch
+# retype
 
 Never switch your keyboard language again.
 
-**Live demo & docs:** [autoswitch.uriv.me](https://autoswitch.uriv.me)
+**Live demo & docs:** [retype.uriv.me](https://retype.uriv.me)
 
-`autoswitch` runs 100% locally in the background and uses a **0.5ms neural character language model (`CharGRU-LM`) + `wordfreq`** (zero hard-coded word lists) to detect when you're typing on the wrong keyboard layout (`us` ↔ `il`). On word boundary, it deletes the mistyped characters, switches your OS layout, and replays the exact physical keystrokes — including mid-sentence bilingual switching and multi-word prefix back-correction.
+`retype` runs 100% locally in the background and uses a **0.5ms neural character language model (`CharGRU-LM`) + `wordfreq`** (zero hard-coded word lists) to detect when you're typing on the wrong keyboard layout (`us` ↔ `il`). On word boundary, it deletes the mistyped characters, switches your OS layout, and replays the exact physical keystrokes — including mid-sentence bilingual switching and multi-word prefix back-correction.
 
 ## Features
 
@@ -18,7 +18,7 @@ Never switch your keyboard language again.
 - **Keyboard shortcuts in Hebrew:**
   - On Linux pass-through mode, `Ctrl+c`, `Ctrl+v`, `Ctrl+x l` (chord shortcuts), `Ctrl+Shift+C`, and `Alt` shortcuts automatically switch to Latin *before* the app sees them — leaving `Super+*`, `AltGr+*`, and navigation/zoom shortcuts untouched.
 - **Minimal single-char typo fixes (opt-out):**
-  - Enabled by default (`minor_typo_correction: true`) and toggleable anytime from the taskbar or `autoswitch typos off`. Quietly fixes obvious single-char repetitions (`helllo` → `hello`, `שלוום` → `שלום`), adjacent swaps (`swtich` → `switch`, `תדוה` → `תודה`), and omissions (`uninstal` → `uninstall`, `לגמי` → `לגמרי`) without touching slang, code, or real words.
+  - Enabled by default (`minor_typo_correction: true`) and toggleable anytime from the taskbar or `retype typos off`. Quietly fixes obvious single-char repetitions (`helllo` → `hello`, `שלוום` → `שלום`), adjacent swaps (`swtich` → `switch`, `תדוה` → `תודה`), and omissions (`uninstal` → `uninstall`, `לגמי` → `לגמרי`) without touching slang, code, or real words.
 - **Taskbar / menu bar icon & customizable keyboard toggle (all OSes):**
   - Native zero-dependency tray icon on **Linux** (GNOME/KDE/Waybar StatusNotifierItem), **macOS** (menu bar `NSStatusBar`), and **Windows** (system tray) to pause/resume, opt out of typo fixes, pick a keyboard-only toggle key (Double-tap Right/Left Shift, Right/Left Ctrl, Right Alt, Scroll Lock, Pause, or Disabled), or quit cleanly.
 - **Fast-typing & rollover safe:** Single-stream `EVIOCGRAB → uinput` pass-through on Linux guarantees zero race conditions even at 200 WPM overlapping rollover.
@@ -31,63 +31,63 @@ Never switch your keyboard language again.
 
 ### Linux (Ubuntu / GNOME Wayland)
 ```bash
-git clone https://github.com/uriva/autoswitch.git
-cd autoswitch
+git clone https://github.com/uriva/retype.git
+cd retype
 ./install.sh
 ```
-This sets up a local Python venv (`numpy` + `wordfreq`), installs `~/.local/bin/autoswitch`, adds a `70-autoswitch.rules` udev rule (no logout needed, daemon runs unprivileged), and enables `autoswitch.service`.
+This sets up a local Python venv (`numpy` + `wordfreq`), installs `~/.local/bin/retype`, adds a `70-retype.rules` udev rule (no logout needed, daemon runs unprivileged), and enables `retype.service`.
 
 ### macOS
 ```bash
-git clone https://github.com/uriva/autoswitch.git
-cd autoswitch
+git clone https://github.com/uriva/retype.git
+cd retype
 ./install.sh
-autoswitch run
+retype run
 ```
-Grant Accessibility permission to your terminal in **System Settings → Privacy & Security → Accessibility**. If macOS asks to **Quit & Reopen** Terminal, reopen it and run `autoswitch run` again (keep that Terminal window open or minimized while using it). Make sure your Hebrew input source is standard **Hebrew** or **Hebrew - PC** (not Hebrew - QWERTY).
+Grant Accessibility permission to your terminal in **System Settings → Privacy & Security → Accessibility**. If macOS asks to **Quit & Reopen** Terminal, reopen it and run `retype run` again (keep that Terminal window open or minimized while using it). Make sure your Hebrew input source is standard **Hebrew** or **Hebrew - PC** (not Hebrew - QWERTY).
 
 ### Windows
 ```powershell
-git clone https://github.com/uriva/autoswitch.git
-cd autoswitch
+git clone https://github.com/uriva/retype.git
+cd retype
 pip install numpy wordfreq
-python -m autoswitch run
+python -m retype run
 ```
-No administrator privileges required. (Optional: run `pip install -e .` instead of `pip install numpy wordfreq` to install the `autoswitch` command on your `PATH`.)
+No administrator privileges required. (Optional: run `pip install -e .` instead of `pip install numpy wordfreq` to install the `retype` command on your `PATH`.)
 
 ## Update
 
 ### Linux
 ```bash
-autoswitch update
+retype update
 ```
-Pulls the latest commits via `git pull --ff-only`, syncs dependencies if `pyproject.toml` changed, and automatically restarts `autoswitch.service`. Run `autoswitch update --check` to preview available updates without applying them.
+Pulls the latest commits via `git pull --ff-only`, syncs dependencies if `pyproject.toml` changed, and automatically restarts `retype.service`. Run `retype update --check` to preview available updates without applying them.
 
 ### macOS
 ```bash
-autoswitch update
+retype update
 ```
-Pulls the latest commits and syncs dependencies if needed. If `autoswitch run` is currently running, restart it (`Ctrl+C` or menu bar → **Quit**, then `autoswitch run`) to apply the update.
+Pulls the latest commits and syncs dependencies if needed. If `retype run` is currently running, restart it (`Ctrl+C` or menu bar → **Quit**, then `retype run`) to apply the update.
 
 ### Windows
 ```powershell
-cd autoswitch
-python -m autoswitch update
+cd retype
+python -m retype update
 ```
-(Or simply `autoswitch update` from any folder if installed with `pip install -e .`.) Pulls the latest commits and syncs dependencies if needed; restart your running `python -m autoswitch run` process (`Ctrl+C` or system tray → **Quit**) to apply the update.
+(Or simply `retype update` from any folder if installed with `pip install -e .`.) Pulls the latest commits and syncs dependencies if needed; restart your running `python -m retype run` process (`Ctrl+C` or system tray → **Quit**) to apply the update.
 
 ## CLI Commands
 
 ```bash
-autoswitch status             # Live daemon status, toggle key, typo fixes, keyboards, recent switches
-autoswitch toggle             # Pause or resume auto-switching
-autoswitch typos off|on       # Opt out of (or re-enable) minor single-char typo fixes
-autoswitch hotkey list        # List keyboard-only toggle key options (or set e.g. `autoswitch hotkey double_lshift`)
-autoswitch ignore <word>      # Never auto-switch or typo-fix a specific word
-autoswitch test "akuo ,usv/"  # Dry-run test model scores offline
-autoswitch update             # Pull the latest version from GitHub (use --check to preview; auto-restarts on Linux)
-autoswitch logs               # Follow systemd user service logs (Linux)
-autoswitch restart            # Restart systemd user service (Linux)
+retype status             # Live daemon status, toggle key, typo fixes, keyboards, recent switches
+retype toggle             # Pause or resume auto-switching
+retype typos off|on       # Opt out of (or re-enable) minor single-char typo fixes
+retype hotkey list        # List keyboard-only toggle key options (or set e.g. `retype hotkey double_lshift`)
+retype ignore <word>      # Never auto-switch or typo-fix a specific word
+retype test "akuo ,usv/"  # Dry-run test model scores offline
+retype update             # Pull the latest version from GitHub (use --check to preview; auto-restarts on Linux)
+retype logs               # Follow systemd user service logs (Linux)
+retype restart            # Restart systemd user service (Linux)
 ```
 
 ## Development & Tests
@@ -99,32 +99,32 @@ python3 -m unittest discover -s tests -v
 ### Retraining the Neural Models
 ```bash
 pip install torch numpy wordfreq
-python3 -m autoswitch.train_model
+python3 -m retype.train_model
 ```
 
 ## Uninstall
 
 ### Linux
 ```bash
-cd autoswitch
+cd retype
 ./uninstall.sh          # stops service, removes systemd unit, CLI wrapper, and udev rule
-./uninstall.sh --purge  # also removes ~/.config/autoswitch and .runtime-venv
+./uninstall.sh --purge  # also removes ~/.config/retype and .runtime-venv
 ```
-Then optionally `rm -rf autoswitch` to remove the cloned repo.
+Then optionally `rm -rf retype` to remove the cloned repo.
 
 ### macOS
 ```bash
-cd autoswitch
+cd retype
 ./uninstall.sh --purge
 ```
-Optionally revoke Accessibility permission for your terminal in **System Settings → Privacy & Security → Accessibility**, and delete the cloned `autoswitch` folder.
+Optionally revoke Accessibility permission for your terminal in **System Settings → Privacy & Security → Accessibility**, and delete the cloned `retype` folder.
 
 ### Windows
-Stop `python -m autoswitch run` (`Ctrl+C`), optionally `pip uninstall numpy wordfreq`, and delete the cloned `autoswitch` folder (plus `%USERPROFILE%\.config\autoswitch` if present).
+Stop `python -m retype run` (`Ctrl+C`), optionally `pip uninstall numpy wordfreq`, and delete the cloned `retype` folder (plus `%USERPROFILE%\.config\retype` if present).
 
 ## Landing Page
 
-The minimal landing page at [autoswitch.uriv.me](https://autoswitch.uriv.me) lives in `site/` and deploys to Cloudflare Workers via `wrangler.jsonc`:
+The minimal landing page at [retype.uriv.me](https://retype.uriv.me) lives in `site/` and deploys to Cloudflare Workers via `wrangler.jsonc`:
 
 ```bash
 npx wrangler deploy

@@ -86,7 +86,7 @@ def summarize_word_timing(
 
 
 class FlightRecorder:
-    """Purely in-memory ring buffer of recent keystrokes and autoswitch decisions.
+    """Purely in-memory ring buffer of recent keystrokes and retype decisions.
 
     Nothing is written to disk until the user explicitly triggers an issue capture.
     """

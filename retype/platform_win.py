@@ -1,4 +1,4 @@
-"""Windows backend for autoswitch using native Win32 ctypes (zero extra dependencies).
+"""Windows backend for retype using native Win32 ctypes (zero extra dependencies).
 
 - Global input monitor: SetWindowsHookExW (WH_KEYBOARD_LL + WH_MOUSE_LL) on a background
   message-loop thread, ignoring our own injected events (LLKHF_INJECTED).

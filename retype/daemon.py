@@ -1,4 +1,4 @@
-"""Main autoswitch daemon: monitors keystrokes, detects wrong layout, deletes, switches, retypes."""
+"""Main retype daemon: monitors keystrokes, detects wrong layout, deletes, switches, retypes."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ from .platform_factory import create_platform_backends
 from .reports import FlightRecorder, append_report, summarize_word_timing
 from .tray import BaseTray, TrayController, create_tray
 
-log = logging.getLogger("autoswitch")
+log = logging.getLogger("retype")
 
 # Non-letter symbol/digit keys eligible for hardware-timed late-Shift rollover recovery
 # (e.g. pressing KEY_0 6ms before RightShift when closing a parenthesis: 'issue0' -> 'issue)').
@@ -122,7 +122,7 @@ _HEBREW_SOFIT = frozenset("ךםןףץ")
 
 # Pure in-field Ctrl-only editing/clipboard shortcuts (without Shift/Alt/Meta) that never take
 # a following unmodified Latin chord key. When pressed while in a non-Latin layout (e.g. Hebrew),
-# autoswitch switches to 'us' so the shortcut works, then restores the original layout once Ctrl
+# retype switches to 'us' so the shortcut works, then restores the original layout once Ctrl
 # is released so continuing to edit Hebrew (e.g. Ctrl+A to fix a typo) stays in Hebrew.
 _RESTORE_LAYOUT_SHORTCUT_KEYS = frozenset({KEY_A, KEY_E, KEY_C, KEY_V, KEY_Z, KEY_Y})
 
@@ -174,7 +174,7 @@ class CompletedWord:
 
 
 @dataclass
-class AutoSwitchRecord:
+class RetypeRecord:
     keys: List[KeyStroke]
     trigger: Optional[KeyStroke]
     from_layout: str
@@ -222,7 +222,7 @@ def _get_compositor_repeat_delay_s() -> float:
     return delay_s
 
 
-class AutoSwitchDaemon:
+class RetypeDaemon:
     def __init__(
         self,
         config: Config,
@@ -291,7 +291,7 @@ class AutoSwitchDaemon:
         # History for Multi-word Back-correction / Context / Status
         self._last_completed: Optional[CompletedWord] = None
         self._word_chain: Deque[CompletedWord] = deque(maxlen=5)
-        self._last_auto: Optional[AutoSwitchRecord] = None
+        self._last_auto: Optional[RetypeRecord] = None
         self._last_il_time: float = 0.0
         self._open_single_quote: bool = False
         self._single_space_at: float = 0.0
@@ -2610,7 +2610,7 @@ class AutoSwitchDaemon:
                 elif decision.to_text.endswith("'"):
                     self._open_single_quote = False
             self._switch_count += 1
-            rec = AutoSwitchRecord(
+            rec = RetypeRecord(
                 keys=replace_keys,
                 trigger=trigger,
                 from_layout=decision.from_layout,
@@ -2656,7 +2656,7 @@ class AutoSwitchDaemon:
             self._notify_worker_running = True
         threading.Thread(
             target=self._drain_notifications,
-            name="autoswitch-notify",
+            name="retype-notify",
             daemon=True,
         ).start()
 
@@ -2685,15 +2685,15 @@ class AutoSwitchDaemon:
                 self._notify_bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
             hints = {
                 "transient": GLib.Variant("b", True),
-                "x-canonical-private-synchronous": GLib.Variant("s", "autoswitch"),
+                "x-canonical-private-synchronous": GLib.Variant("s", "retype"),
             }
             params = GLib.Variant(
                 "(susssasa{sv}i)",
                 (
-                    "autoswitch",
+                    "retype",
                     int(self._notify_id),
                     "",
-                    "autoswitch",
+                    "retype",
                     message,
                     [],
                     hints,
@@ -2728,14 +2728,14 @@ class AutoSwitchDaemon:
                     [
                         notify_bin,
                         "-a",
-                        "autoswitch",
+                        "retype",
                         "-t",
                         "1500",
                         "-h",
                         "boolean:transient:true",
                         "-h",
-                        "string:x-canonical-private-synchronous:autoswitch",
-                        "autoswitch",
+                        "string:x-canonical-private-synchronous:retype",
+                        "retype",
                         message,
                     ],
                     stdout=subprocess.DEVNULL,
@@ -2749,7 +2749,7 @@ class AutoSwitchDaemon:
             safe_msg = message.replace('"', "")
             try:
                 subprocess.Popen(
-                    [osascript_bin, "-e", f'display notification "{safe_msg}" with title "autoswitch"'],
+                    [osascript_bin, "-e", f'display notification "{safe_msg}" with title "retype"'],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                 )
@@ -2808,7 +2808,7 @@ class AutoSwitchDaemon:
         self.set_enabled(not self.enabled, source=label)
 
     def _on_manual_hotkey(self) -> None:
-        """Configured keyboard toggle hotkey: toggle autoswitch ON / OFF."""
+        """Configured keyboard toggle hotkey: toggle retype ON / OFF."""
         self._toggle_enabled()
 
     def _on_report_hotkey(self) -> None:
@@ -3683,7 +3683,7 @@ class AutoSwitchDaemon:
             self._cleanup()
             raise RuntimeError(
                 "Another keyboard remapper (such as keyd/xremap/interception) exclusively "
-                "grabbed 'autoswitch-virtual-keyboard'. Exclude 'autoswitch-virtual-keyboard' "
+                "grabbed 'retype-virtual-keyboard'. Exclude 'retype-virtual-keyboard' "
                 "in your remapper config to avoid an input loop."
             )
         self.monitor.scan(force=True)
@@ -3709,7 +3709,7 @@ class AutoSwitchDaemon:
 
         sources = self.layout_mgr.get_sources()
         log.info(
-            "autoswitch started | mode=%s | layout=%s | sources=%s | switch=%s | model=%s | keyboards=%s",
+            "retype started | mode=%s | layout=%s | sources=%s | switch=%s | model=%s | keyboards=%s",
             "passthrough" if self._passthrough else "passive",
             self.layout_mgr.get_current_layout(),
             sources,
@@ -3726,7 +3726,7 @@ class AutoSwitchDaemon:
             )
         if os.uname().sysname == "Darwin" if hasattr(os, "uname") else False:
             log.info(
-                "Keep this Terminal window open (or minimized) while using autoswitch. Press Ctrl+C to stop."
+                "Keep this Terminal window open (or minimized) while using retype. Press Ctrl+C to stop."
             )
 
         is_mac = os.uname().sysname == "Darwin" if hasattr(os, "uname") else False
@@ -3769,4 +3769,4 @@ class AutoSwitchDaemon:
                     self._tray.pump()
         finally:
             self._cleanup()
-            log.info("autoswitch stopped.")
+            log.info("retype stopped.")

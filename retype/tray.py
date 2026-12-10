@@ -1,4 +1,4 @@
-"""Cross-platform native taskbar / system tray icon for autoswitch (zero extra dependencies).
+"""Cross-platform native taskbar / system tray icon for retype (zero extra dependencies).
 
 - Linux (GNOME / KDE / XFCE / Waybar): Native StatusNotifierItem + DBusMenu via Gio.DBus.
 - macOS: Native AppKit NSStatusBar + NSMenu via ctypes Objective-C runtime (pumped on main thread).
@@ -17,7 +17,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .config import TOGGLE_HOTKEY_OPTIONS, toggle_hotkey_label
 
-log = logging.getLogger("autoswitch.tray")
+log = logging.getLogger("retype.tray")
 
 _LINUX_ICON_SIZES = (16, 24, 32, 48)
 
@@ -67,7 +67,7 @@ def _render_icon_rgba(active: bool, size: int = 24) -> bytearray:
     px = 1.0 / size
     aa = 1.15 * px
 
-    # Opposite horizontal swap arrows matching the autoswitch mark (⇄),
+    # Opposite horizontal swap arrows matching the retype mark (⇄),
     # with clear vertical separation so small 16px icons stay crisp.
     arrow_segs = (
         # Top arrow pointing right
@@ -143,7 +143,7 @@ def _rgba_to_argb_network(rgba: bytearray) -> bytes:
 
 
 class TrayController:
-    """Callbacks passed from AutoSwitchDaemon to the platform tray icon."""
+    """Callbacks passed from RetypeDaemon to the platform tray icon."""
 
     def __init__(
         self,
@@ -365,7 +365,7 @@ class LinuxStatusNotifierTray(BaseTray):
                 log.debug("Linux tray init failed: %s", exc)
                 ready.set()
 
-        self._thread = threading.Thread(target=_worker, name="autoswitch-tray", daemon=True)
+        self._thread = threading.Thread(target=_worker, name="retype-tray", daemon=True)
         self._thread.start()
         ready.wait(timeout=2.0)
         return ok_box[0]
@@ -397,8 +397,8 @@ class LinuxStatusNotifierTray(BaseTray):
         hotkey = str(st.get("toggle_hotkey", "double_rshift"))
         layout = str(st.get("layout") or "?")
 
-        status_label = f"autoswitch — {'Active' if enabled else 'Paused'} ({layout})"
-        toggle_label = "Pause autoswitch" if enabled else "Resume autoswitch"
+        status_label = f"retype — {'Active' if enabled else 'Paused'} ({layout})"
+        toggle_label = "Pause retype" if enabled else "Resume retype"
 
         items: Dict[int, Dict[str, Any]] = {
             _ID_ROOT: {"children-display": GLib.Variant("s", "submenu")},
@@ -424,7 +424,7 @@ class LinuxStatusNotifierTray(BaseTray):
             },
             _ID_SEP2: {"type": GLib.Variant("s", "separator")},
             _ID_QUIT: {
-                "label": GLib.Variant("s", "Quit autoswitch"),
+                "label": GLib.Variant("s", "Quit retype"),
                 "enabled": GLib.Variant("b", True),
             },
         }
@@ -475,9 +475,9 @@ class LinuxStatusNotifierTray(BaseTray):
         if prop_name == "Category":
             return GLib.Variant("s", "ApplicationStatus")
         if prop_name == "Id":
-            return GLib.Variant("s", "autoswitch")
+            return GLib.Variant("s", "retype")
         if prop_name == "Title":
-            return GLib.Variant("s", "autoswitch")
+            return GLib.Variant("s", "retype")
         if prop_name == "Status":
             return GLib.Variant("s", "Active")
         if prop_name == "WindowId":
@@ -493,7 +493,7 @@ class LinuxStatusNotifierTray(BaseTray):
             return GLib.Variant("b", True)
         if prop_name == "ToolTip":
             sub = f"{'Active' if enabled else 'Paused'} · {toggle_hotkey_label(hotkey)}"
-            return GLib.Variant("(sa(iiay)ss)", ("", [], "autoswitch", sub))
+            return GLib.Variant("(sa(iiay)ss)", ("", [], "retype", sub))
         return None
 
     def _on_sni_call(self, _conn, _sender, _path, _iface, method, _params, inv):
@@ -684,7 +684,7 @@ class MacMenuBarTray(BaseTray):
 
             # Create ObjC target class for menu actions
             NSObject = objc.objc_getClass(b"NSObject")
-            cls_name = f"AutoswitchTrayTarget_{os.getpid()}".encode("ascii")
+            cls_name = f"RetypeTrayTarget_{os.getpid()}".encode("ascii")
             target_cls = objc.objc_getClass(cls_name)
             if not target_cls:
                 target_cls = objc.objc_allocateClassPair(NSObject, cls_name, 0)
@@ -739,8 +739,8 @@ class MacMenuBarTray(BaseTray):
                 sep = msg(NSMenuItem, b"separatorItem")
                 msg(parent_menu, b"addItem:", sep, restype=None, argtypes=(ctypes.c_void_p,))
 
-            add_item(_ID_STATUS, "autoswitch — Active", menu, clickable=False)
-            add_item(_ID_TOGGLE_ENABLED, "Pause autoswitch", menu)
+            add_item(_ID_STATUS, "retype — Active", menu, clickable=False)
+            add_item(_ID_TOGGLE_ENABLED, "Pause retype", menu)
             add_sep(menu)
             add_item(_ID_TYPOS, "Minor Typo Fixes", menu)
 
@@ -753,7 +753,7 @@ class MacMenuBarTray(BaseTray):
             msg(hk_parent, b"setSubmenu:", submenu, restype=None, argtypes=(ctypes.c_void_p,))
 
             add_sep(menu)
-            add_item(_ID_QUIT, "Quit autoswitch", menu)
+            add_item(_ID_QUIT, "Quit retype", menu)
 
             msg(self._status_item, b"setMenu:", menu, restype=None, argtypes=(ctypes.c_void_p,))
             self._menu = menu
@@ -799,14 +799,14 @@ class MacMenuBarTray(BaseTray):
         msg(
             self._items[_ID_STATUS],
             b"setTitle:",
-            nsstr(f"autoswitch — {'Active' if enabled else 'Paused'} ({layout})"),
+            nsstr(f"retype — {'Active' if enabled else 'Paused'} ({layout})"),
             restype=None,
             argtypes=(ctypes.c_void_p,),
         )
         msg(
             self._items[_ID_TOGGLE_ENABLED],
             b"setTitle:",
-            nsstr("Pause autoswitch" if enabled else "Resume autoswitch"),
+            nsstr("Pause retype" if enabled else "Resume retype"),
             restype=None,
             argtypes=(ctypes.c_void_p,),
         )
@@ -994,7 +994,7 @@ class WindowsSystemTray(BaseTray):
                     nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
                     nid.uCallbackMessage = self._WM_TRAY
                     nid.hIcon = hicon_active if enabled else hicon_paused
-                    nid.szTip = f"autoswitch ({'Active' if enabled else 'Paused'} · {hk})"[:127]
+                    nid.szTip = f"retype ({'Active' if enabled else 'Paused'} · {hk})"[:127]
                     shell32.Shell_NotifyIconW(action, ctypes.byref(nid))
 
                 def show_menu(hwnd: int) -> None:
@@ -1014,13 +1014,13 @@ class WindowsSystemTray(BaseTray):
                         hmenu,
                         MF_STRING | MF_GRAYED,
                         _ID_STATUS,
-                        f"autoswitch — {'Active' if enabled else 'Paused'} ({layout})",
+                        f"retype — {'Active' if enabled else 'Paused'} ({layout})",
                     )
                     user32.AppendMenuW(
                         hmenu,
                         MF_STRING,
                         _ID_TOGGLE_ENABLED,
-                        "Pause autoswitch" if enabled else "Resume autoswitch",
+                        "Pause retype" if enabled else "Resume retype",
                     )
                     user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
                     user32.AppendMenuW(
@@ -1036,7 +1036,7 @@ class WindowsSystemTray(BaseTray):
                         f"Toggle Key ({toggle_hotkey_label(hotkey)})",
                     )
                     user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
-                    user32.AppendMenuW(hmenu, MF_STRING, _ID_QUIT, "Quit autoswitch")
+                    user32.AppendMenuW(hmenu, MF_STRING, _ID_QUIT, "Quit retype")
 
                     pt = wintypes.POINT()
                     user32.GetCursorPos(ctypes.byref(pt))
@@ -1078,7 +1078,7 @@ class WindowsSystemTray(BaseTray):
 
                 wndproc_cb = WNDPROC(_wndproc)
                 hinst = kernel32.GetModuleHandleW(None)
-                cls_name = f"AutoswitchTrayWnd_{os.getpid()}"
+                cls_name = f"RetypeTrayWnd_{os.getpid()}"
                 wc = WNDCLASSEXW()
                 wc.cbSize = ctypes.sizeof(WNDCLASSEXW)
                 wc.lpfnWndProc = wndproc_cb
@@ -1087,7 +1087,7 @@ class WindowsSystemTray(BaseTray):
                 user32.RegisterClassExW(ctypes.byref(wc))
 
                 hwnd = user32.CreateWindowExW(
-                    0, cls_name, "autoswitch", 0, 0, 0, 0, 0, 0, 0, hinst, None
+                    0, cls_name, "retype", 0, 0, 0, 0, 0, 0, 0, hinst, None
                 )
                 if not hwnd:
                     ready.set()
@@ -1105,7 +1105,7 @@ class WindowsSystemTray(BaseTray):
                 log.debug("Windows tray init failed: %s", exc)
                 ready.set()
 
-        self._thread = threading.Thread(target=_worker, name="autoswitch-tray", daemon=True)
+        self._thread = threading.Thread(target=_worker, name="retype-tray", daemon=True)
         self._thread.start()
         ready.wait(timeout=2.0)
         return ok_box[0]

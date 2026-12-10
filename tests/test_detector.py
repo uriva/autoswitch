@@ -1,9 +1,9 @@
-"""Comprehensive tests for autoswitch language detector."""
+"""Comprehensive tests for retype language detector."""
 
 import unittest
 
-from autoswitch.detector import LanguageDetector
-from autoswitch.keycodes import render_keystrokes, string_to_keystrokes
+from retype.detector import LanguageDetector
+from retype.keycodes import render_keystrokes, string_to_keystrokes
 
 
 class TestDetector(unittest.TestCase):

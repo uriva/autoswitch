@@ -6,8 +6,8 @@ a 2-layer weight-tied GRU LM (~0.97M params), evaluates held-out perplexity, and
 exports compact ~1 MB int8-quantized `.npz` weights for pure-NumPy runtime inference.
 
 Usage (from training venv with torch, datasets, tokenizers):
-    /tmp/opencode/train-venv/bin/python -m autoswitch.train_context_lm --lang en
-    /tmp/opencode/train-venv/bin/python -m autoswitch.train_context_lm --lang he
+    /tmp/opencode/train-venv/bin/python -m retype.train_context_lm --lang en
+    /tmp/opencode/train-venv/bin/python -m retype.train_context_lm --lang he
 """
 
 from __future__ import annotations

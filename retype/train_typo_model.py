@@ -6,7 +6,7 @@ then calibrates the abstention threshold for strict zero false positives across 
 real words, proper names, inflections, missing-space compounds, prefixes, and code.
 
 Usage:
-    /tmp/opencode/train-venv/bin/python -m autoswitch.train_typo_model --lang both
+    /tmp/opencode/train-venv/bin/python -m retype.train_typo_model --lang both
 """
 
 from __future__ import annotations

@@ -1,13 +1,19 @@
 {
-  "name": "autoswitch",
+  "name": "retype",
+  "main": "worker.js",
   "compatibility_date": "2026-11-10",
   "routes": [
+    {
+      "pattern": "retype.uriv.me",
+      "custom_domain": true
+    },
     {
       "pattern": "autoswitch.uriv.me",
       "custom_domain": true
     }
   ],
   "assets": {
-    "directory": "./site"
+    "directory": "./site",
+    "binding": "ASSETS"
   }
 }

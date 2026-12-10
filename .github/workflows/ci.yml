@@ -16,12 +16,12 @@ jobs:
           CLEAN_PATH="$(echo "$PATH" | tr ':' '\n' | grep -v '\.local/bin' | paste -sd ':' -)"
           PATH="$CLEAN_PATH" ./install.sh
 
-      - name: Verify autoswitch CLI is on stock PATH (via /opt/homebrew/bin symlink) and works
+      - name: Verify retype CLI is on stock PATH (via /opt/homebrew/bin symlink) and works
         run: |
           CLEAN_PATH="$(echo "$PATH" | tr ':' '\n' | grep -v '\.local/bin' | paste -sd ':' -)"
-          PATH="$CLEAN_PATH" command -v autoswitch
-          PATH="$CLEAN_PATH" autoswitch test "akuo gkho"
-          PATH="$CLEAN_PATH" autoswitch test "יקךךם"
+          PATH="$CLEAN_PATH" command -v retype
+          PATH="$CLEAN_PATH" retype test "akuo gkho"
+          PATH="$CLEAN_PATH" retype test "יקךךם"
 
       - name: Run unit tests via installed venv
         run: .runtime-venv/bin/python -m unittest discover -s tests -v
@@ -32,7 +32,7 @@ jobs:
           import ctypes
           import sys
           assert sys.platform == "darwin"
-          from autoswitch.platform_mac import (
+          from retype.platform_mac import (
               MacLayoutManager,
               MacInputMonitor,
               MacVirtualKeyboard,
@@ -99,7 +99,7 @@ jobs:
           mon.close()
 
           # Verify native macOS AppKit menu bar tray initializes and cleans up without crashing
-          from autoswitch.tray import TrayController, create_tray
+          from retype.tray import TrayController, create_tray
           st = {"enabled": True, "minor_typo_correction": True, "toggle_hotkey": "double_rshift", "layout": "us", "switch_count": 0}
           tray = create_tray(TrayController(lambda: st, lambda v: None, lambda v: None, lambda h: None, lambda: None))
           started = tray.start()
@@ -114,10 +114,10 @@ jobs:
       - name: Run uninstall.sh --purge and verify clean removal
         run: |
           ./uninstall.sh --purge
-          test ! -e "$HOME/.local/bin/autoswitch"
-          test ! -e "/opt/homebrew/bin/autoswitch"
+          test ! -e "$HOME/.local/bin/retype"
+          test ! -e "/opt/homebrew/bin/retype"
           test ! -d ".runtime-venv"
-          test ! -d "$HOME/.config/autoswitch"
+          test ! -d "$HOME/.config/retype"
 
   linux:
     runs-on: ubuntu-latest
@@ -146,5 +146,5 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Probe Windows layout & tray APIs
         run: |
-          python -c "from autoswitch.platform_win import WindowsLayoutManager; lm = WindowsLayoutManager(); print('Win layout:', lm.get_current_layout(), 'sources:', lm.get_sources())"
-          python -c "from autoswitch.tray import TrayController, create_tray; st = {'enabled': True, 'minor_typo_correction': True, 'toggle_hotkey': 'double_rshift', 'layout': 'us', 'switch_count': 0}; t = create_tray(TrayController(lambda: st, lambda v: None, lambda v: None, lambda h: None, lambda: None)); ok = t.start(); print('Win tray started:', ok); t.refresh(); t.stop()"
+          python -c "from retype.platform_win import WindowsLayoutManager; lm = WindowsLayoutManager(); print('Win layout:', lm.get_current_layout(), 'sources:', lm.get_sources())"
+          python -c "from retype.tray import TrayController, create_tray; st = {'enabled': True, 'minor_typo_correction': True, 'toggle_hotkey': 'double_rshift', 'layout': 'us', 'switch_count': 0}; t = create_tray(TrayController(lambda: st, lambda v: None, lambda v: None, lambda h: None, lambda: None)); ok = t.start(); print('Win tray started:', ok); t.refresh(); t.stop()"

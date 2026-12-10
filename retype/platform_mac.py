@@ -1,10 +1,10 @@
-"""macOS backend for autoswitch using native CoreGraphics + Carbon TIS via ctypes
+"""macOS backend for retype using native CoreGraphics + Carbon TIS via ctypes
 (zero extra Python dependencies; requires macOS Accessibility permission).
 
 - Permission check: ApplicationServices AXIsProcessTrusted() / AXIsProcessTrustedWithOptions().
 - Global input monitor: CGEventTapCreate (kCGSessionEventTap, kCGEventTapOptionDefault)
   so Accessibility alone covers both reading and posting keys (no separate Input Monitoring
-  toggle required), skipping our own synthetic events tagged with AUTOSWITCH_MAGIC.
+  toggle required), skipping our own synthetic events tagged with RETYPE_MAGIC.
 - Active layout & switching: Carbon TISCopyCurrentKeyboardInputSource / TISSelectInputSource
   (switches directly to the exact target layout, zero hotkey conflicts).
 - Key injection: CGEventCreateKeyboardEvent (private event source) + CGEventPost.
@@ -128,7 +128,7 @@ EVDEV_TO_MAC: Dict[int, int] = {
 
 MAC_TO_EVDEV: Dict[int, int] = {mac: ev for ev, mac in EVDEV_TO_MAC.items()}
 
-AUTOSWITCH_MAGIC = 0x41535731  # 'ASW1' tag for our own synthetic CGEvents
+RETYPE_MAGIC = 0x41535731  # 'ASW1' tag for our own synthetic CGEvents
 
 
 def parse_mac_input_source_id(source_id: str) -> Optional[str]:
@@ -398,7 +398,7 @@ if sys.platform == "darwin":
                     "macOS Accessibility permission is required.\n"
                     "  1. Open System Settings -> Privacy & Security -> Accessibility\n"
                     "  2. Enable your terminal app (Terminal / iTerm / etc.)\n"
-                    "  3. If macOS asks to 'Quit & Reopen', click it, then run 'autoswitch run' again."
+                    "  3. If macOS asks to 'Quit & Reopen', click it, then run 'retype run' again."
                 ]
                 self._ready.set()
                 return
@@ -447,7 +447,7 @@ if sys.platform == "darwin":
                     if tap_ref[0]:
                         _cg.CGEventTapEnable(tap_ref[0], True)
                     return event
-                if _cg.CGEventGetIntegerValueField(event, kCGEventSourceUserData) == AUTOSWITCH_MAGIC:
+                if _cg.CGEventGetIntegerValueField(event, kCGEventSourceUserData) == RETYPE_MAGIC:
                     return event
                 now = time.monotonic()
                 if etype in (kCGEventLeftMouseDown, kCGEventRightMouseDown, kCGEventOtherMouseDown):
@@ -606,7 +606,7 @@ if sys.platform == "darwin":
             if not ev:
                 return
             try:
-                _cg.CGEventSetIntegerValueField(ev, kCGEventSourceUserData, AUTOSWITCH_MAGIC)
+                _cg.CGEventSetIntegerValueField(ev, kCGEventSourceUserData, RETYPE_MAGIC)
                 _cg.CGEventSetFlags(ev, kCGEventFlagMaskShift if shift else 0)
                 _cg.CGEventPost(kCGSessionEventTap, ev)
             finally:

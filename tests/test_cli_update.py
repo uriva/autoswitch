@@ -1,4 +1,4 @@
-"""Tests for the cross-platform `autoswitch update` CLI command."""
+"""Tests for the cross-platform `retype update` CLI command."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from autoswitch import cli
+from retype import cli
 
 
 def _run_git(cwd: Path, *args: str) -> str:
@@ -34,7 +34,7 @@ def _make_local_and_remote_repo(tmp: Path) -> tuple[Path, Path]:
     _run_git(work, "config", "user.email", "test@example.com")
     _run_git(work, "config", "user.name", "Test User")
     (work / "pyproject.toml").write_text(
-        '[project]\nname = "autoswitch"\ndependencies = ["numpy>=1.24", "wordfreq>=3.0"]\n',
+        '[project]\nname = "retype"\ndependencies = ["numpy>=1.24", "wordfreq>=3.0"]\n',
         encoding="utf-8",
     )
     (work / "hello.txt").write_text("v1\n", encoding="utf-8")
@@ -97,7 +97,7 @@ class TestCliUpdate(unittest.TestCase):
             _push_commit(
                 work,
                 "pyproject.toml",
-                '[project]\nname = "autoswitch"\ndependencies = ["numpy>=1.24", "wordfreq>=3.0"]\n# bump\n',
+                '[project]\nname = "retype"\ndependencies = ["numpy>=1.24", "wordfreq>=3.0"]\n# bump\n',
                 "Update pyproject",
             )
             real_run = subprocess.run
@@ -130,10 +130,10 @@ class TestCliUpdate(unittest.TestCase):
             ):
                 rc, out, err = self._invoke(["update"])
                 self.assertEqual(rc, 0, err)
-                self.assertIn("Updated autoswitch:", out)
-                self.assertIn("Restarted autoswitch.service.", out)
+                self.assertIn("Updated retype:", out)
+                self.assertIn("Restarted retype.service.", out)
                 m_sync.assert_called_once_with(clone)
-                self.assertIn(["systemctl", "--user", "restart", "autoswitch.service"], systemctl_calls)
+                self.assertIn(["systemctl", "--user", "restart", "retype.service"], systemctl_calls)
 
                 # Second run is already up to date and should not restart again
                 systemctl_calls.clear()
@@ -146,8 +146,8 @@ class TestCliUpdate(unittest.TestCase):
         real_git = cli.shutil.which("git")
         self.assertIsNotNone(real_git)
         for plat, expected_hint in [
-            ("darwin", "autoswitch run"),
-            ("win32", "python -m autoswitch run"),
+            ("darwin", "retype run"),
+            ("win32", "python -m retype run"),
         ]:
             with tempfile.TemporaryDirectory() as td:
                 work, clone = _make_local_and_remote_repo(Path(td))
@@ -161,7 +161,7 @@ class TestCliUpdate(unittest.TestCase):
                 ):
                     rc, out, err = self._invoke(["update"])
                     self.assertEqual(rc, 0, err)
-                    self.assertIn("Updated autoswitch:", out)
+                    self.assertIn("Updated retype:", out)
                     self.assertIn(expected_hint, out)
                     self.assertEqual((clone / "hello.txt").read_text(encoding="utf-8"), "v2\n")
                     m_sync.assert_not_called()
@@ -180,7 +180,7 @@ class TestCliUpdate(unittest.TestCase):
             ):
                 rc, out, err = self._invoke(["update", "--no-restart"])
                 self.assertEqual(rc, 0, err)
-                self.assertIn("Updated autoswitch:", out)
+                self.assertIn("Updated retype:", out)
                 m_call.assert_not_called()
 
         with mock.patch.object(cli, "_find_repo_dir", return_value=None):
