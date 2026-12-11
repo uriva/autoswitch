@@ -7276,6 +7276,53 @@ class TestDetector(unittest.TestCase):
                     f"False positive trigram fix on {prev} {word} {nxt}",
                 )
 
+    def test_prose_subject_leading_echo_ed_verb_zero_fp(self) -> None:
+        """OOV leading anticipatory-echo insertions on past-tense '-ed' verbs right after
+        clear English prose subjects/auxiliaries (e.g. 'we sfinished' -> 'we finished',
+        'i dstarted' -> 'i started') recover cleanly while protecting code identifiers,
+        filenames, capitalized tokens, non-echo prefixes, and real words."""
+        positives = [
+            (["we"], "sfinished", "finished"),
+            (["i"], "dstarted", "started"),
+            (["they"], "cdecided", "decided"),
+            (["just"], "kchecked", "checked"),
+            (["she"], "eworked", "worked"),
+            (["he"], "lcalled", "called"),
+            (["we"], "stested", "tested"),
+            (["we"], "sfinished.", "finished."),
+        ]
+        for prev, typed, expected in positives:
+            with self.subTest(pos=(prev, typed)):
+                res = self.det.suggest_context_typo(
+                    string_to_keystrokes(prev[-1], "us"),
+                    string_to_keystrokes(typed, "us"),
+                    "us",
+                    prev_context_words=prev[:-1],
+                )
+                self.assertIsNotNone(res, f"Expected lead-echo -ed fix for {prev} {typed!r}")
+                assert res is not None
+                self.assertEqual(res[0].to_text, expected)
+
+        negatives = [
+            (["def"], "sfinished"),
+            (["import"], "dstarted"),
+            (["we"], "sfinished.py"),
+            (["we"], "Sfinished"),
+            (["we"], "SFINISHED"),
+            (["we"], "unfinished"),
+            (["we"], "restarted"),
+            (["we"], "zfinished"),
+        ]
+        for prev, safe in negatives:
+            with self.subTest(neg=(prev, safe)):
+                res = self.det.suggest_context_typo(
+                    string_to_keystrokes(prev[-1], "us"),
+                    string_to_keystrokes(safe, "us"),
+                    "us",
+                    prev_context_words=prev[:-1],
+                )
+                self.assertIsNone(res, f"False positive lead-echo fix on {prev} {safe!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
