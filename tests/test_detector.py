@@ -6699,6 +6699,88 @@ class TestDetector(unittest.TestCase):
                     f"False positive short-swap fix on {prev_ctx} {prev_w!r} {cur_w!r}: {res}",
                 )
 
+    def test_long_trailing_non_adjacent_extra_letter_and_safety(self) -> None:
+        """Long 8+ char lowercase strictly-OOV non-adjacent stray trailing-letter typos
+        ('somethinge' -> 'something', 'everythinge' -> 'everything', 'anythinge' -> 'anything',
+        'differentd' -> 'different', 'importantd' -> 'important', 'probablye' -> 'probably',
+        'workinge' -> 'working', 'becauset' -> 'because', 'understandt' -> 'understand') must
+        be recovered cleanly, while protecting TitleCase/ALL-CAPS/filenames, Unix daemons,
+        code identifiers, foreign words, ambiguous 1-edit rivals, and productive suffixes."""
+        for typed, expected in [
+            ("somethinge", "something"),
+            ("somethinge.", "something."),
+            ("(somethinge)", "(something)"),
+            ("somethingd", "something"),
+            ("somethingr", "something"),
+            ("everythinge", "everything"),
+            ("anythinge", "anything"),
+            ("nothinge", "nothing"),
+            ("differentd", "different"),
+            ("importantd", "important"),
+            ("probablye", "probably"),
+            ("workinge", "working"),
+            ("talkinge", "talking"),
+            ("lookinge", "looking"),
+            ("alreadye", "already"),
+            ("becauset", "because"),
+            ("understandt", "understand"),
+            ("problemr", "problem"),
+            ("availablet", "available"),
+            ("possiblet", "possible"),
+        ]:
+            with self.subTest(typed=typed):
+                r = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(r, f"Expected trailing extra-letter fix for {typed!r}")
+                assert r is not None
+                self.assertEqual(r.kind, "insert")
+                self.assertEqual(r.to_text, expected)
+
+        # Repeated trailing letters on long words continue to resolve cleanly
+        for typed, expected in [
+            ("differentt", "different"),
+            ("importantt", "important"),
+            ("probablyy", "probably"),
+            ("becausee", "because"),
+            ("peoplee", "people"),
+            ("throughh", "through"),
+        ]:
+            with self.subTest(repeat=typed):
+                r = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(r, f"Expected trailing repeat fix for {typed!r}")
+                assert r is not None
+                self.assertEqual(r.to_text, expected)
+
+        # Zero false positives on TitleCase/UPPER/camelCase/filenames, Unix daemons,
+        # code identifiers, foreign inflections, ambiguous 1-edit rivals, slang & real words
+        for safe in (
+            "Somethinge", "SOMETHINGE", "somethingE", "somethinge.py", "somethinge.txt",
+            "Everythinge", "Differentd", "Importantd", "Workinge",
+            "systemd", "securityd", "locationd", "journald", "controld",
+            "currentc", "currente", "argumenti",
+            "differente", "importante", "generale", "personale", "probleme", "systeme",
+            "nationalt", "originalt", "privatem", "privaten", "continuez", "continuem",
+            "completem", "completez", "problemu", "programu", "businessu", "supportu",
+            "companya", "servicen", "questiono", "millioni", "decisioni", "versioni",
+            "internetu", "interneti", "presento",
+            "buildinge", "thoughte",
+            "somethings", "somethinga", "somethingi",
+            "systemy", "sciencey", "businessy", "computery",
+            "something", "everything", "different", "important", "probably",
+            "sababa", "balagan", "shakshuka",
+        ):
+            with self.subTest(safe=safe):
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                    f"False positive trailing extra-letter fix on {safe!r}",
+                )
+
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("somethinge", "us"), "us", _filename_stem=True
+            ),
+            "Filename stem 'somethinge' must stay untouched",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
