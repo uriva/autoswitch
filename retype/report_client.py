@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from . import __version__
-from .pii import check_texts_pii
+from .pii import check_decision_summary_pii, check_pii
 from .reports import extract_contextual_sentence, summarize_recent_decisions
 
 log = logging.getLogger("retype.report_client")
@@ -111,6 +111,17 @@ def build_report_payload(
     }
 
 
+def _check_report_fields_pii(sentence: str, decisions_summary: str) -> Dict[str, Any]:
+    reasons: List[str] = []
+    seen = set()
+    for res in (check_pii(sentence), check_decision_summary_pii(decisions_summary)):
+        for reason in res["reasons"]:
+            if reason not in seen:
+                seen.add(reason)
+                reasons.append(reason)
+    return {"safe": len(reasons) == 0, "reasons": reasons}
+
+
 def prepare_report_upload(
     snapshot: Dict[str, Any],
     *,
@@ -131,11 +142,9 @@ def prepare_report_upload(
     if not str(payload.get("sentence") or "").strip():
         return ReportPreparation(should_upload=False, status="empty")
 
-    pii = check_texts_pii(
-        [
-            str(payload.get("sentence") or ""),
-            str(payload.get("recent_decisions_summary") or ""),
-        ]
+    pii = _check_report_fields_pii(
+        str(payload.get("sentence") or ""),
+        str(payload.get("recent_decisions_summary") or ""),
     )
     if not pii["safe"]:
         return ReportPreparation(
@@ -176,7 +185,7 @@ def submit_report(
     if not sentence:
         return ReportUploadResult(uploaded=False, status="empty")
 
-    pii = check_texts_pii([sentence, decisions_summary])
+    pii = _check_report_fields_pii(sentence, decisions_summary)
     if not pii["safe"]:
         log.info("Refused report upload due to local PII check: %s", ", ".join(pii["reasons"]))
         return ReportUploadResult(
@@ -266,7 +275,7 @@ def submit_report_async(
                 pass
         return None
 
-    pii = check_texts_pii([sentence, decisions_summary])
+    pii = _check_report_fields_pii(sentence, decisions_summary)
     if not pii["safe"]:
         res = ReportUploadResult(
             uploaded=False,

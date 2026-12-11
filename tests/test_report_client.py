@@ -171,6 +171,8 @@ class TestLocalPiiVerifier(unittest.TestCase):
             ("iban_gb", "account GB82 WEST 1234 5698 7654 32"),
             ("high_entropy_password", "my pass is P@ssw0rd!9xQ#2mZ"),
             ("high_entropy_token", "secret kX9$mP2!qL7@vN4#"),
+            ("hebrew_password_is", "הסיסמה היא supersecret123"),
+            ("hebrew_password_colon", "סיסמה: mypass123"),
         ]
         for label, text in unsafe_samples:
             with self.subTest(label=label, text=text):
@@ -357,6 +359,72 @@ class TestReportClientUpload(unittest.TestCase):
         prep = prepare_report_upload(snap, reporting_enabled=False)
         self.assertFalse(prep.should_upload)
         self.assertEqual(prep.status, "disabled")
+
+    def test_decision_summary_metadata_scores_do_not_false_positive_pii(self) -> None:
+        snap = {
+            "current_layout": "us",
+            "state": {
+                "word_chain": [
+                    {"layout": "us", "text": "it"},
+                    {"layout": "us", "text": "reports"},
+                    {"layout": "us", "text": "the"},
+                    {"layout": "us", "text": "econtextual"},
+                ],
+                "word_buf_rendered": {},
+            },
+            "decisions": [
+                {
+                    "kind": "mid_word_switch",
+                    "from_layout": "us",
+                    "to_layout": "il",
+                    "from_text": "xkhj",
+                    "to_text": "סליח",
+                    "reason": "mid-word(Δ=+5.40, plm:-6.64->-3.07, z:2.4)",
+                },
+                {
+                    "kind": "keep",
+                    "from_layout": "us",
+                    "to_layout": "us",
+                    "from_text": "prompt2bot",
+                    "to_text": "prompt2bot",
+                    "reason": "keep",
+                },
+                {
+                    "kind": "typo_fix",
+                    "from_layout": "us",
+                    "to_layout": "us",
+                    "from_text": "teh",
+                    "to_text": "the",
+                    "reason": "typo:swap(z:3.0->7.7, Δlm:+1.37)",
+                },
+                {
+                    "kind": "typo_fix",
+                    "from_layout": "us",
+                    "to_layout": "us",
+                    "from_text": "plce for",
+                    "to_text": "place for",
+                    "reason": "typo:ctx(neural-tri, lp:-9.7, gain:+10.3)",
+                },
+            ],
+        }
+        prep = prepare_report_upload(snap, reporting_enabled=True)
+        self.assertTrue(prep.should_upload, f"Unexpectedly blocked: {prep.status} {prep.pii_reasons}")
+        self.assertEqual(prep.status, "ready")
+
+        # Real secrets/passwords inside decision summaries MUST still be blocked
+        for bad_summary, expected_reason in (
+            ("keep[us]:P@ssw0rd!9xQ#2mZ; keep[us]:hello", "high_entropy_token"),
+            ("typo_fix[us]:admin$2026!->admin$2026!(typo:swap(z:0.0->4.0))", "high_entropy_token"),
+            ("keep[us]:alice@example.com", "email"),
+        ):
+            with self.subTest(bad_summary=bad_summary):
+                res = submit_report(
+                    {"sentence": "hello world", "recent_decisions_summary": bad_summary},
+                    endpoint="https://example.invalid/report",
+                )
+                self.assertFalse(res.uploaded)
+                self.assertEqual(res.status, "blocked_pii")
+                self.assertIn(expected_reason, res.pii_reasons)
 
     def test_async_upload_posts_minimal_json_to_local_server(self) -> None:
         received: list[dict] = []

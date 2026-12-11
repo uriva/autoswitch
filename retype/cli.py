@@ -222,6 +222,13 @@ def _cmd_report(args: argparse.Namespace) -> int:
     print(f"Saved issue #{rid}: {summary}")
     if rep.get("note"):
         print(f"  Note: {rep['note']}")
+    upload_status = rep.get("upload_status")
+    if upload_status:
+        if upload_status == "blocked_pii" and rep.get("pii_reasons"):
+            reasons = ", ".join(str(r) for r in rep["pii_reasons"])
+            print(f"  Upload: skipped (local privacy check: {reasons})")
+        else:
+            print(f"  Upload: {upload_status}")
     print(f"  File: {reports_path()}")
     return 0
 

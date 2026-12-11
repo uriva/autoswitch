@@ -98,7 +98,11 @@ _SECRET_PATTERNS = (
     re.compile(
         r"\b(?:api[_-]?key|api[_-]?secret|client[_-]?secret|access[_-]?token|"
         r"refresh[_-]?token|auth[_-]?token|secret[_-]?key|private[_-]?key|"
-        r"password|passwd|pwd)\s*[:=]\s*['\"]?[^\s'\"]{4,}",
+        r"password|passwd|pwd)\s*(?:[:=]|is|was)\s*['\"]?[^\s'\"]{4,}",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:^|[\s\"'(\[])(?:ה?סיסמה|ה?ססמה)\s*(?:[:=]|היא|is|was)\s*['\"]?[^\s'\"]{4,}",
         re.IGNORECASE,
     ),
 )
@@ -338,7 +342,7 @@ def _has_iban(text: str) -> bool:
     return False
 
 
-def check_pii(text: str) -> Dict[str, Any]:
+def check_pii(text: str, *, check_high_entropy: bool = True) -> Dict[str, Any]:
     """Run strict local personal-info & secret checks on ``text``.
 
     Returns ``{"safe": bool, "reasons": list[str]}``.
@@ -384,11 +388,70 @@ def check_pii(text: str) -> Dict[str, Any]:
     if _has_iban(text):
         reasons.append("iban")
 
-    for raw_tok in text.split():
-        if _is_high_entropy_secret_token(raw_tok):
-            reasons.append("high_entropy_token")
-            break
+    if check_high_entropy:
+        for raw_tok in text.split():
+            if _is_high_entropy_secret_token(raw_tok):
+                reasons.append("high_entropy_token")
+                break
 
+    return {"safe": len(reasons) == 0, "reasons": reasons}
+
+
+_DECISION_PREFIX_RE = re.compile(r"^[a-z_]+\[[a-z0-9_>-]+\]:", re.IGNORECASE)
+_DECISION_REASON_START_RE = re.compile(r"^[a-z][a-z0-9_-]*(?:[:(]|$)", re.IGNORECASE)
+
+
+def _strip_trailing_decision_reason(item: str) -> str:
+    """Strip a trailing balanced detector reason like '(typo:swap(z:3.0->7.7, Δlm:+1.37))'."""
+    if not item.endswith(")"):
+        return item
+    depth = 0
+    open_idx = -1
+    for i in range(len(item) - 1, -1, -1):
+        ch = item[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                open_idx = i
+                break
+    if open_idx <= 0:
+        return item
+    inner = item[open_idx + 1 : -1].strip()
+    if _DECISION_REASON_START_RE.match(inner):
+        return item[:open_idx]
+    return item
+
+
+def _extract_decision_summary_user_tokens(summary: str) -> List[str]:
+    """Extract user-typed tokens from ``summarize_recent_decisions`` output without
+    internal formatting wrappers (`kind[layout]:`, `->`, `(typo:...)` score traces)."""
+    tokens: List[str] = []
+    for raw_item in summary.split(";"):
+        item = raw_item.strip()
+        if not item:
+            continue
+        item = _DECISION_PREFIX_RE.sub("", item, count=1)
+        item = _strip_trailing_decision_reason(item)
+        for part in item.replace("->", " ").split():
+            if part:
+                tokens.append(part)
+    return tokens
+
+
+def check_decision_summary_pii(summary: str) -> Dict[str, Any]:
+    """Check ``recent_decisions_summary`` for PII/secrets without false-positiving on
+    retype's own numeric detector traces (e.g. ``typo_fix[us]:teh->the(typo:swap(z:3.0->7.7))``)."""
+    if not summary:
+        return {"safe": True, "reasons": []}
+    base = check_pii(summary, check_high_entropy=False)
+    reasons = list(base["reasons"])
+    for tok in _extract_decision_summary_user_tokens(summary):
+        if _is_high_entropy_secret_token(tok):
+            if "high_entropy_token" not in reasons:
+                reasons.append("high_entropy_token")
+            break
     return {"safe": len(reasons) == 0, "reasons": reasons}
 
 
