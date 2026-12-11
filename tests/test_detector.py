@@ -6070,6 +6070,91 @@ class TestDetector(unittest.TestCase):
         finally:
             self.det.ignore_words = orig_ignore
 
+    def test_report1_snake_and_caps_sandwich_mash_and_safety(self) -> None:
+        """Report #1 (Dec 11 11:13): hardware-proven 3-key overlapping sandwich-mash
+        recovery for US UPPER_SNAKE_CASE, lower_snake_case, and ALL_CAPS identifiers
+        ('GITHUB_TOIKEN' -> 'GITHUB_TOKEN' where O->I->K overlapped <=30ms+<=30ms with
+        I adjacent to both O and K and same-finger with K). Protects deliberate typing
+        without double-mash, single-pair mash, C/POSIX/stdlib snake_case identifiers,
+        dunder/private/mixed-case/alnum/flag tokens, short acronyms, deep prefixes,
+        real-word plurals, and ignore_words."""
+        # 1) Positive cases with 3-key hardware sandwich mash
+        for typed, mp, expected in [
+            ("GITHUB_TOIKEN", ((8, 9), (9, 10)), "GITHUB_TOKEN"),
+            ("github_toiken", ((8, 9), (9, 10)), "github_token"),
+            ("TOIKEN", ((1, 2), (2, 3)), "TOKEN"),
+            ("STRIPE_SECRERT", ((11, 12), (12, 13)), "STRIPE_SECRET"),
+            ("APP_SEDCTION", ((5, 6), (6, 7)), "APP_SECTION"),
+            ("SOFTWARE_FACTORTY", ((14, 15), (15, 16)), "SOFTWARE_FACTORY"),
+            ("GITHUB_TOIKEN_ID", ((8, 9), (9, 10)), "GITHUB_TOKEN_ID"),
+            ("(GITHUB_TOIKEN)", ((9, 10), (10, 11)), "(GITHUB_TOKEN)"),
+            ("GITHUB_TOIKEN:", ((8, 9), (9, 10)), "GITHUB_TOKEN:"),
+        ]:
+            ks = string_to_keystrokes(typed, "us")
+            self.assertIsNotNone(ks)
+            res = self.det.suggest_minor_typo(ks, "us", mash_pairs=mp)
+            self.assertIsNotNone(res, f"Expected sandwich-mash fix for {typed!r} mp={mp}")
+            self.assertEqual(res.kind, "insert")
+            self.assertEqual(res.to_text, expected)
+
+        # 2) Negative safety: no mash or only 1-side mash must never touch UPPER/snake_case
+        for safe, mp in [
+            ("GITHUB_TOIKEN", ()),
+            ("GITHUB_TOIKEN", ((8, 9),)),
+            ("GITHUB_TOIKEN", ((9, 10),)),
+            ("github_toiken", ()),
+            ("github_toiken", ((9, 10),)),
+            ("TOIKEN", ()),
+            ("TOIKEN", ((2, 3),)),
+            ("STRIPE_SECRERT", ()),
+            # Real C/POSIX/stdlib snake_case even with adversarial mash_pairs
+            ("FUSE_STATFS", ((8, 9), (9, 10))),
+            ("KEY_CLOSECD", ((8, 9), (9, 10))),
+            ("KEY_PAUSECD", ((8, 9), (9, 10))),
+            ("HOSTFS_SUPER_MAGIC", ((3, 4), (4, 5))),
+            ("strtoll_l", ((2, 3), (3, 4))),
+            # Private/dunder, mixed-case, digits, non-prose chars, flags, colon-prefix
+            ("__GITHUB_TOIKEN", ((10, 11), (11, 12))),
+            ("GITHUB_TOIKEN_", ((8, 9), (9, 10))),
+            ("GITHUB__TOIKEN", ((9, 10), (10, 11))),
+            ("GitHub_Toiken", ((8, 9), (9, 10))),
+            ("GITHUB_TOIKEN2", ((8, 9), (9, 10))),
+            ("$GITHUB_TOIKEN", ((9, 10), (10, 11))),
+            ("--github_toiken", ((10, 11), (11, 12))),
+            (":TOIKEN", ((2, 3), (3, 4))),
+            # Short <=4-char tokens/acronyms
+            ("HTTP", ((1, 2), (2, 3))),
+            ("TOIK", ((1, 2), (2, 3))),
+            # Deep prefixes & real-word plurals
+            ("USER_HATRE", ((7, 8), (8, 9))),
+            ("CASWE", ((2, 3), (3, 4))),
+            ("HUYGE", ((1, 2), (2, 3))),
+            ("SHEPHERDES", ((7, 8), (8, 9))),
+            ("ASSUREDS", ((5, 6), (6, 7))),
+            ("WIREDS", ((3, 4), (4, 5))),
+            ("USER_WIREDS", ((8, 9), (9, 10))),
+        ]:
+            ks = string_to_keystrokes(safe, "us")
+            self.assertIsNotNone(ks)
+            self.assertIsNone(
+                self.det.suggest_minor_typo(ks, "us", mash_pairs=mp),
+                f"False positive sandwich-mash fix on {safe!r} mp={mp}",
+            )
+
+        # 3) ignore_words protection
+        orig_ignore = self.det.ignore_words
+        try:
+            for ignored in ("github_toiken", "toiken"):
+                self.det.ignore_words = {ignored}
+                ks = string_to_keystrokes("GITHUB_TOIKEN", "us")
+                self.assertIsNotNone(ks)
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(ks, "us", mash_pairs=((8, 9), (9, 10))),
+                    f"ignore_words={ignored!r} failed to protect 'GITHUB_TOIKEN'",
+                )
+        finally:
+            self.det.ignore_words = orig_ignore
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

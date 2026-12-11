@@ -5847,6 +5847,124 @@ class TestDaemonPassthrough(unittest.TestCase):
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe, "us"), trailing_space=True))
             self.assertEqual(ds.text, f"{safe} ", f"False positive replay on {safe!r}")
 
+    def test_report1_github_toiken_sandwich_mash_passthrough_replay_and_safety(self) -> None:
+        """End-to-end passthrough replay for Report #1 (Dec 11 11:13):
+        - Exact captured RightShift-held timing for 'GITHUB_TOIKEN' (O->I +23ms, I->K +1ms,
+          I hold 25ms) -> 'GITHUB_TOKEN' on idle pause and on Space boundary.
+        - Unseen generalizations: 'STRIPE_SECRERT' -> 'STRIPE_SECRET', 'github_toiken' ->
+          'github_token', 'TOIKEN' -> 'TOKEN' when hardware sandwich-mashed.
+        - Safety: deliberate non-mashed 'GITHUB_TOIKEN' (idle & Space), single-side overlap,
+          and code identifiers ('FUSE_STATFS', 'KEY_CLOSECD', 'strtoll_l', 'GitHub_Toiken',
+          'GITHUB_TOIKEN2') stay untouched."""
+        import dataclasses
+
+        def pe(desk: SimulatedPassthroughDesktop, code: int, val: int, ts: float) -> RawKeyEvent:
+            return dataclasses.replace(desk.physical_event(code, val), timestamp=ts)
+
+        def type_sandwich_word(
+            desk: SimulatedPassthroughDesktop,
+            dm: RetypeDaemon,
+            word: str,
+            sand_idx: int,
+            hold_shift: bool = False,
+            trailing_space: bool = False,
+        ) -> None:
+            ks_list = string_to_keystrokes(word, "us")
+            self.assertIsNotNone(ks_list)
+            t = time.monotonic()
+            evs: List[RawKeyEvent] = []
+            if hold_shift:
+                evs.append(pe(desk, KEY_RIGHTSHIFT, 1, t))
+                t += 0.060
+            i = 0
+            while i < len(ks_list):
+                if i == sand_idx - 1:
+                    k_prev, k_mid, k_next = ks_list[i], ks_list[i + 1], ks_list[i + 2]
+                    triple_shift = not hold_shift and (k_prev.shift or k_mid.shift or k_next.shift)
+                    if triple_shift:
+                        evs.append(pe(desk, KEY_LEFTSHIFT, 1, t))
+                        t += 0.010
+                    # 23ms prev->mid overlap, 1ms mid->next overlap, 25ms mid hold (Report #1 physics)
+                    evs.extend([
+                        pe(desk, k_prev.code, 1, t),
+                        pe(desk, k_mid.code, 1, t + 0.023),
+                        pe(desk, k_next.code, 1, t + 0.024),
+                        pe(desk, k_mid.code, 0, t + 0.048),
+                        pe(desk, k_prev.code, 0, t + 0.097),
+                        pe(desk, k_next.code, 0, t + 0.121),
+                    ])
+                    t += 0.145
+                    if triple_shift:
+                        evs.append(pe(desk, KEY_LEFTSHIFT, 0, t))
+                        t += 0.010
+                    i += 3
+                else:
+                    ks = ks_list[i]
+                    if not hold_shift and ks.shift:
+                        evs.append(pe(desk, KEY_LEFTSHIFT, 1, t))
+                        t += 0.010
+                    evs.append(pe(desk, ks.code, 1, t))
+                    evs.append(pe(desk, ks.code, 0, t + 0.080))
+                    t += 0.120
+                    if not hold_shift and ks.shift:
+                        evs.append(pe(desk, KEY_LEFTSHIFT, 0, t))
+                        t += 0.010
+                    i += 1
+            if hold_shift:
+                evs.append(pe(desk, KEY_RIGHTSHIFT, 0, t + 0.030))
+                t += 0.060
+            if trailing_space:
+                evs.append(pe(desk, KEY_SPACE, 1, t + 0.050))
+                evs.append(pe(desk, KEY_SPACE, 0, t + 0.110))
+            dm.process_events(evs)
+
+        # 1) Exact Report #1 idle-pause replay: RightShift-held 'GITHUB_TOIKEN' -> 'GITHUB_TOKEN'
+        d1, dm1 = self._make_daemon("us")
+        type_sandwich_word(d1, dm1, "GITHUB_TOIKEN", sand_idx=9, hold_shift=True, trailing_space=False)
+        self.assertEqual(d1.text, "GITHUB_TOIKEN")
+        self.assertIn((8, 9), dm1._word_mash_pairs)
+        self.assertIn((9, 10), dm1._word_mash_pairs)
+        self.assertTrue(dm1._try_idle_correction(now=dm1._last_key_time + 1.737))
+        self.assertEqual(d1.text, "GITHUB_TOKEN")
+        self.assertEqual(d1._uinput_held, set())
+
+        # 2) Space-boundary replay for 'GITHUB_TOIKEN ' -> 'GITHUB_TOKEN '
+        d2, dm2 = self._make_daemon("us")
+        type_sandwich_word(d2, dm2, "GITHUB_TOIKEN", sand_idx=9, hold_shift=True, trailing_space=True)
+        self.assertEqual(d2.text, "GITHUB_TOKEN ")
+
+        # 3) Unseen generalizations on idle pause
+        for word, sidx, hold_sh, exp in (
+            ("STRIPE_SECRERT", 12, True, "STRIPE_SECRET"),
+            ("github_toiken", 9, False, "github_token"),
+            ("TOIKEN", 2, True, "TOKEN"),
+        ):
+            dg, dmg = self._make_daemon("us")
+            type_sandwich_word(dg, dmg, word, sand_idx=sidx, hold_shift=hold_sh, trailing_space=False)
+            self.assertTrue(dmg._try_idle_correction(now=dmg._last_key_time + 0.60), f"Expected idle fix for {word!r}")
+            self.assertEqual(dg.text, exp)
+
+        # 4) Safety: deliberate non-mashed 'GITHUB_TOIKEN' stays untouched on both idle & Space
+        d_slow, dm_slow = self._make_daemon("us")
+        dm_slow.process_events(_tap_keystrokes(d_slow, string_to_keystrokes("GITHUB_TOIKEN", "us"), trailing_space=False))
+        self.assertFalse(dm_slow._try_idle_correction(now=dm_slow._last_key_time + 1.5))
+        self.assertEqual(d_slow.text, "GITHUB_TOIKEN")
+        dm_slow.process_events([d_slow.physical_event(KEY_SPACE, 1), d_slow.physical_event(KEY_SPACE, 0)])
+        self.assertEqual(d_slow.text, "GITHUB_TOIKEN ")
+
+        # 5) Safety: real code identifiers / mixed-case / alnum stay untouched even with overlapping timing
+        for safe_w, sidx, hold_sh in (
+            ("FUSE_STATFS", 9, True),
+            ("KEY_CLOSECD", 9, True),
+            ("strtoll_l", 3, False),
+            ("GitHub_Toiken", 9, False),
+            ("GITHUB_TOIKEN2", 9, False),
+        ):
+            ds, dms = self._make_daemon("us")
+            type_sandwich_word(ds, dms, safe_w, sand_idx=sidx, hold_shift=hold_sh, trailing_space=False)
+            self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 0.60), f"False positive idle fix on {safe_w!r}")
+            self.assertEqual(ds.text, safe_w)
+
 
 class TestEnglishOnlyMode(unittest.TestCase):
     """Single-layout English-only mode (['us']): local typo correction with zero layout switches."""

@@ -3423,6 +3423,129 @@ class LanguageDetector:
                                 to_zipf=tz_ql,
                             )
 
+        # Hardware-proven 3-key overlapping sandwich-mash recovery for US UPPER_SNAKE_CASE,
+        # lower_snake_case, and ALL_CAPS identifiers (e.g. 'GITHUB_TOIKEN' -> 'GITHUB_TOKEN',
+        # 'STRIPE_SECRERT' -> 'STRIPE_SECRET', 'github_toiken' -> 'github_token', 'TOIKEN' -> 'TOKEN')
+        # before NON_PROSE_CHARS filters out '_' and word.isupper() bails out. Requires both
+        # (wi-1, wi) and (wi, wi+1) in mash_pairs (<=30ms overlapping key-downs on both sides)
+        # where the middle key is physically adjacent to both neighbors on QWERTY and shares a
+        # touch-typing finger column with at least one neighbor, on a 5+ char strictly-OOV
+        # non-prefix, non-real-plural segment whose lowercase insert target passes suggest_minor_typo.
+        if (
+            layout == "us"
+            and mash_pairs
+            and len(mash_pairs) >= 2
+            and len(word) == len(keys)
+            and not word.startswith("-")
+            and not word.startswith(":")
+            and not any(c in NON_PROSE_CHARS and c != "_" for c in word)
+            and ("_" in word or word.isupper())
+        ):
+            core_sm = _strip_outer_punct(word, layout)
+            is_upper_sm = core_sm.isupper()
+            is_lower_snake_sm = ("_" in core_sm) and core_sm.islower()
+            if (
+                len(core_sm) >= 5
+                and (is_upper_sm or is_lower_snake_sm)
+                and not core_sm.startswith("_")
+                and not core_sm.endswith("_")
+                and "__" not in core_sm
+                and word.lower() not in self.ignore_words
+                and core_sm.lower() not in self.ignore_words
+            ):
+                segs_sm = core_sm.split("_")
+                if all(s and s.isascii() and s.isalpha() for s in segs_sm):
+                    core_off_sm = word.find(core_sm)
+                    if core_off_sm >= 0:
+                        mash_set_sm = set(mash_pairs)
+                        fixed_segs_sm: List[str] = []
+                        seg_fixes: List[Tuple[int, str, TypoDecision]] = []
+                        seg_pos_sm = core_off_sm
+                        for si_sm, raw_seg in enumerate(segs_sm):
+                            seg_low = raw_seg.lower()
+                            fixed_seg = raw_seg
+                            if (
+                                len(seg_low) >= 5
+                                and seg_low not in self.ignore_words
+                                and _single_token_zipf(seg_low, "en") == 0.0
+                                and not (
+                                    seg_low.endswith("s")
+                                    and _single_token_zipf(seg_low[:-1], "en") > 0.0
+                                )
+                            ):
+                                sand_idxs: List[int] = []
+                                for ci_sm in range(1, len(seg_low) - 1):
+                                    wi_sm = seg_pos_sm + ci_sm
+                                    if (
+                                        (wi_sm - 1, wi_sm) in mash_set_sm
+                                        and (wi_sm, wi_sm + 1) in mash_set_sm
+                                    ):
+                                        c_sm = seg_low[ci_sm]
+                                        p_sm = seg_low[ci_sm - 1]
+                                        n_sm = seg_low[ci_sm + 1]
+                                        adj_sm = _US_ADJ_KEYS.get(c_sm, ())
+                                        fg_sm = _US_FINGER_GROUP.get(c_sm, -1)
+                                        if (
+                                            c_sm != p_sm
+                                            and c_sm != n_sm
+                                            and p_sm in adj_sm
+                                            and n_sm in adj_sm
+                                            and (
+                                                fg_sm == _US_FINGER_GROUP.get(p_sm, -2)
+                                                or fg_sm == _US_FINGER_GROUP.get(n_sm, -2)
+                                            )
+                                        ):
+                                            sand_idxs.append(ci_sm)
+                                if sand_idxs:
+                                    seg_ks = string_to_keystrokes(seg_low, "us")
+                                    if seg_ks and not self.is_deep_prefix(seg_ks, "us"):
+                                        seg_mp = tuple(
+                                            (a - seg_pos_sm, b - seg_pos_sm)
+                                            for a, b in mash_pairs
+                                            if seg_pos_sm <= a and b < seg_pos_sm + len(seg_low)
+                                        )
+                                        sub_sm = self.suggest_minor_typo(
+                                            seg_ks, "us", mash_pairs=seg_mp
+                                        )
+                                        if (
+                                            sub_sm is not None
+                                            and sub_sm.kind == "insert"
+                                            and any(
+                                                sub_sm.to_text == seg_low[:ci_sm] + seg_low[ci_sm + 1 :]
+                                                for ci_sm in sand_idxs
+                                            )
+                                        ):
+                                            fixed_seg = (
+                                                sub_sm.to_text.upper()
+                                                if is_upper_sm
+                                                else sub_sm.to_text
+                                            )
+                                            seg_fixes.append((si_sm, fixed_seg, sub_sm))
+                            fixed_segs_sm.append(fixed_seg)
+                            seg_pos_sm += len(raw_seg) + 1
+                        if len(seg_fixes) == 1:
+                            _, _, sub_dec = seg_fixes[0]
+                            fixed_core_sm = "_".join(fixed_segs_sm)
+                            fixed_word_sm = (
+                                word[:core_off_sm]
+                                + fixed_core_sm
+                                + word[core_off_sm + len(core_sm) :]
+                            )
+                            fixed_keys_sm = string_to_keystrokes(fixed_word_sm, layout)
+                            if fixed_keys_sm and fixed_word_sm != word:
+                                return TypoDecision(
+                                    layout=layout,
+                                    from_text=word,
+                                    to_text=fixed_word_sm,
+                                    keys=fixed_keys_sm,
+                                    kind="insert",
+                                    reason=(
+                                        f"typo:insert(sandwich-mash:{sub_dec.from_text}->"
+                                        f"{sub_dec.to_text}, z:0.0->{sub_dec.to_zipf:.1f})"
+                                    ),
+                                    to_zipf=sub_dec.to_zipf,
+                                )
+
         if any(c in NON_PROSE_CHARS for c in word) or word.startswith("-"):
             return None
         if layout == "us" and word.startswith(":"):
