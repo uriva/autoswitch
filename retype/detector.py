@@ -6731,7 +6731,7 @@ class LanguageDetector:
                         cand_sd = low[:si_d] + low[si_d + 1 :]
                         if cand_sd in cands_ins:
                             bz_sd = _single_token_zipf(cand_sd, "he")
-                            if bz_sd >= 2.8:
+                            if bz_sd >= 2.0:
                                 he_prefs_sd = self._common_prefixes.get("il")
                                 split_l_sd = _single_token_zipf(low[: si_d + 1], "he")
                                 split_r_sd = low[si_d + 1 :]
@@ -6775,10 +6775,11 @@ class LanguageDetector:
                                         ),
                                         default=0.0,
                                     )
+                                    rival_cap_sd = 2.5 if bz_sd >= 2.8 else min(2.0, bz_sd - 0.8)
                                     rivals_sd_ok = (
-                                        (best_sub_sd < 2.5 or (bz_sd - best_sub_sd) >= 1.5)
-                                        and (other_del_sd < 2.5 or (bz_sd - other_del_sd) >= 1.5)
-                                        and (other_sw_sd < 2.5 or (bz_sd - other_sw_sd) >= 1.5)
+                                        (best_sub_sd < rival_cap_sd or (bz_sd - best_sub_sd) >= 1.5)
+                                        and (other_del_sd < rival_cap_sd or (bz_sd - other_del_sd) >= 1.5)
+                                        and (other_sw_sd < rival_cap_sd or (bz_sd - other_sw_sd) >= 1.5)
                                     )
                                     if rivals_sd_ok:
                                         core_sd_ks = string_to_keystrokes(low, "il")
