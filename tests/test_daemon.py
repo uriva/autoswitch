@@ -6247,6 +6247,32 @@ class TestDaemonPassthrough(unittest.TestCase):
             dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "il"), trailing_space=True))
         self.assertEqual(d3.text, "ראיתם עליהם שריתם הגדירם מבינם לאבירם פולירם מדיום ")
 
+    def test_anchored_swap_plus_omit_passthrough_synthetic_sentences(self) -> None:
+        """End-to-end passthrough replay for 6+ char OOV English anchored swap+omit typos
+        (e.g. 'referh' -> 'refresh', 'agasnt' -> 'against', 'insetd' -> 'instead') using
+        clean synthetic sentences, while leaving real words, code, TitleCase, filenames,
+        and foreign words untouched."""
+        for typed_sentence, expected in [
+            ("please referh the page", "please refresh the page "),
+            ("can you referh this", "can you refresh this "),
+            ("we are agasnt it insetd", "we are against it instead "),
+            (
+                "please refer to the referee and prefer href or defer in referh.txt",
+                "please refer to the referee and prefer href or defer in referh.txt ",
+            ),
+            (
+                "Referh and ensrud visited orgnac and desvres",
+                "Referh and ensrud visited orgnac and desvres ",
+            ),
+        ]:
+            with self.subTest(sentence=typed_sentence):
+                d, dm = self._make_daemon("us")
+                for w in typed_sentence.split(" "):
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d.text, expected)
+
 
 class TestEnglishOnlyMode(unittest.TestCase):
     """Single-layout English-only mode (['us']): local typo correction with zero layout switches."""

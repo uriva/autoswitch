@@ -8696,6 +8696,164 @@ class LanguageDetector:
                                 picked = (best_7so, best_z_7so, dlm_7so)
                                 kind = "edit2"
 
+        # Anchored internal adjacent-swap + 1-char-omission recovery for 6+ char strictly-OOV
+        # lowercase English words with collapsed word-ending phonotactics (e.g. 'referh' -> 'refresh',
+        # 'agasnt' -> 'against', 'insetd' -> 'instead', 'verisn' -> 'version', 'ceratn' -> 'certain',
+        # 'reletd' -> 'related', 'creetd' -> 'created', 'reahcd' -> 'reached').
+        # Uses O(1) lookup in `_en_anchor_vocab[(prefix3, len + 1)]` with matching final char,
+        # exact swap+omit verification (DL == 2), CharGRU ending collapse (`cur_end2 <= -9.50`
+        # vs clean target ending `tgt_end2 >= -6.50`, Δend2 >= +3.0), runner-up margin (>= 0.50),
+        # prefix/other-layout/morphology/compound/2-omit-rival guards, and zero physically
+        # plausible DL=1 English rivals (z >= 2.5).
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and not _filename_stem
+            and len(low) >= 6
+            and cur_z == 0.0
+            and low.isascii()
+            and low.isalpha()
+            and self._en_anchor_vocab
+            and cands_swap
+        ):
+            n_so = len(low)
+            bucket_so = self._en_anchor_vocab.get((low[:3], n_so + 1))
+            if bucket_so and not (
+                layout in self._common_prefixes and low in self._common_prefixes[layout]
+            ):
+                last_so = low[-1]
+                cands_so: List[Tuple[str, float]] = [
+                    (c_so, z_so)
+                    for c_so, z_so in bucket_so
+                    if c_so[-1] == last_so
+                    and c_so != low
+                    and _dl_le2(low, c_so) == 2
+                    and any(_is_subseq(sw_so, c_so) for sw_so in cands_swap)
+                ]
+                if cands_so:
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    if cur_lm <= -2.75:
+                        cur_end2 = (
+                            (n_so + 1) * cur_lm
+                            - (n_so - 1) * lm.prefix_mean_log_prob(low[:-1])
+                        )
+                        if cur_end2 <= -9.50:
+                            scored_so: List[Tuple[float, float, float, str]] = []
+                            all_scores_so: Dict[str, float] = {}
+                            for c_so, z_so in cands_so:
+                                clm_so = lm.mean_log_prob(c_so)
+                                dlm_so = clm_so - cur_lm
+                                sc_so = clm_so + self.zipf_weight * z_so
+                                all_scores_so[c_so] = sc_so
+                                tgt_end2 = (
+                                    (n_so + 2) * clm_so
+                                    - n_so * lm.prefix_mean_log_prob(c_so[:-1])
+                                )
+                                if (
+                                    clm_so >= -2.35
+                                    and dlm_so >= 0.50
+                                    and tgt_end2 >= -6.50
+                                    and (tgt_end2 - cur_end2) >= 3.0
+                                ):
+                                    scored_so.append((sc_so, z_so, dlm_so, c_so))
+                            if scored_so:
+                                scored_so.sort(reverse=True)
+                                best_sc_so, best_z_so, dlm_so, best_so = scored_so[0]
+                                margin_ok_so = all(
+                                    (best_sc_so - sc2_so) >= 0.50
+                                    for c2_so, sc2_so in all_scores_so.items()
+                                    if c2_so != best_so
+                                )
+                                if margin_ok_so and best_so not in self.ignore_words:
+                                    so_safe = True
+                                    if check_other_layout:
+                                        other_w_so = _strip_outer_punct(
+                                            render_keystrokes(keys, "il"), "il"
+                                        )
+                                        if other_w_so and _single_token_zipf(other_w_so, "he") >= 2.5:
+                                            so_safe = False
+                                    if so_safe and "us" in self._typo_engines:
+                                        from .typo_model import (
+                                            best_missing_space_split_zipf,
+                                            is_valid_morph_form,
+                                        )
+
+                                        w2z_so = self._typo_engines["us"].index.word_to_zipf
+                                        if (
+                                            is_valid_morph_form(low, "us", w2z_so)
+                                            or best_missing_space_split_zipf(low, "en", w2z_so) >= 3.3
+                                        ):
+                                            so_safe = False
+                                    if so_safe:
+                                        # Guard against truncations/2-char omissions of a stronger
+                                        # anchored word (e.g. 'champn' -> 'champion' vs 'chapman').
+                                        if any(
+                                            z2_so >= best_z_so
+                                            and c2_so[-1] == last_so
+                                            and _is_subseq(low, c2_so)
+                                            for c2_so, z2_so in self._en_anchor_vocab.get(
+                                                (low[:3], n_so + 2), ()
+                                            )
+                                        ):
+                                            so_safe = False
+                                    if so_safe:
+                                        # Guard against hijacking any physically plausible DL=1
+                                        # English typo (adjacent swap, 1-omit, dedup/adj/echo del,
+                                        # or adjacent-key sub with z >= 2.5).
+                                        has_dl1_so = any(
+                                            _single_token_zipf(sw_so, "en") >= 2.5
+                                            for sw_so in cands_swap
+                                        )
+                                        if not has_dl1_so:
+                                            has_dl1_so = any(
+                                                _single_token_zipf(om_so, "en") >= 2.5
+                                                for om_so in cands_omit
+                                            )
+                                        if not has_dl1_so and key_pos:
+                                            for j_so in range(n_so):
+                                                del_so = low[:j_so] + low[j_so + 1 :]
+                                                is_dbl_so = (
+                                                    (j_so > 0 and low[j_so] == low[j_so - 1])
+                                                    or (j_so + 1 < n_so and low[j_so] == low[j_so + 1])
+                                                )
+                                                is_adj_so = (
+                                                    (
+                                                        j_so > 0
+                                                        and _keys_adjacent(
+                                                            low[j_so], low[j_so - 1], key_pos
+                                                        )
+                                                    )
+                                                    or (
+                                                        j_so + 1 < n_so
+                                                        and _keys_adjacent(
+                                                            low[j_so], low[j_so + 1], key_pos
+                                                        )
+                                                    )
+                                                )
+                                                if (
+                                                    is_dbl_so or is_adj_so or low[j_so] in del_so
+                                                ) and _single_token_zipf(del_so, "en") >= 2.5:
+                                                    has_dl1_so = True
+                                                    break
+                                        if not has_dl1_so:
+                                            for j_so in range(n_so):
+                                                pre_so, post_so = low[:j_so], low[j_so + 1 :]
+                                                if any(
+                                                    _single_token_zipf(
+                                                        pre_so + ch_so + post_so, "en"
+                                                    )
+                                                    >= 2.5
+                                                    for ch_so in _US_ADJ_KEYS.get(low[j_so], ())
+                                                ):
+                                                    has_dl1_so = True
+                                                    break
+                                        if not has_dl1_so:
+                                            picked = (best_so, best_z_so, dlm_so)
+                                            kind = "edit2"
+
         # Pure double adjacent-swap fallback for 7-char severely garbled OOV English words
         # (e.g. 'deksotp' -> 'desktop', 'porbelm' -> 'problem', 'wroknig' -> 'working',
         # 'tsetnig' -> 'testing', 'exmalpe' -> 'example'). Requires Damerau-Levenshtein == 2,

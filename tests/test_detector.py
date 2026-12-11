@@ -6781,6 +6781,65 @@ class TestDetector(unittest.TestCase):
             "Filename stem 'somethinge' must stay untouched",
         )
 
+    def test_anchored_swap_plus_omit_typos_and_safety(self) -> None:
+        """6+ char strictly-OOV lowercase English internal swap + 1-char omission typos
+        with collapsed word-ending phonotactics (e.g. 'referh' -> 'refresh',
+        'agasnt' -> 'against', 'insetd' -> 'instead', 'verisn' -> 'version') must be
+        corrected while leaving real English words, code identifiers, foreign words/names,
+        TitleCase/filenames, and Hebrew-on-US keyboard strings untouched."""
+        for typed, expected in [
+            ("referh", "refresh"),
+            ("referh.", "refresh."),
+            ("(referh)", "(refresh)"),
+            ("agasnt", "against"),
+            ("insetd", "instead"),
+            ("verisn", "version"),
+            ("ceratn", "certain"),
+            ("reletd", "related"),
+            ("creetd", "created"),
+            ("reahcd", "reached"),
+            ("meeitg", "meeting"),
+            ("waiitg", "waiting"),
+            ("plaiyg", "playing"),
+            ("simalr", "similar"),
+        ]:
+            with self.subTest(typed=typed):
+                r = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(r, f"Expected swap+omit fix for {typed!r}")
+                assert r is not None
+                self.assertEqual(r.kind, "edit2")
+                self.assertEqual(r.to_text, expected)
+
+        # Zero false positives on real English words, neighbors, code identifiers,
+        # TitleCase/ALLCAPS, filenames, foreign words/names, and Hebrew-on-US strings
+        for safe in (
+            # Real English words & lexical neighbors
+            "refer", "refers", "referee", "href", "defer", "prefer", "prefers", "defers",
+            "refresh", "against", "instead", "version", "certain", "related", "created", "reached",
+            # TitleCase, ALLCAPS, and filenames/member access
+            "Referh", "REFERH", "Agasnt", "Verisn",
+            "referh.txt", "referh.h", "referh.py", "self.referh",
+            # Foreign words and European names/places
+            "ensrud", "fasett", "orgnac", "favrod", "assmus", "mamlas", "fredem",
+            "desvres", "welmoed", "sentaos", "vistir", "priamy", "basenie", "simpelt", "forige",
+            # Code identifiers
+            "basenc", "retsig", "fprintf", "sprintf", "strncpy", "memmove", "readdir", "pthread",
+            # Hebrew-on-US keyboard strings
+            "akuo", "cuer", "fnv", "tbh", "njacho", "chartk", "vgcusv", "thbyrby",
+        ):
+            with self.subTest(safe=safe):
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                    f"False positive swap+omit on {safe!r}",
+                )
+
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("referh", "us"), "us", _filename_stem=True
+            ),
+            "Filename stem 'referh' must stay untouched",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
