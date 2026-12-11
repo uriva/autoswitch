@@ -143,7 +143,8 @@
       }
 
       button:focus-visible,
-      a:focus-visible {
+      a:focus-visible,
+      summary:focus-visible {
         outline: 2px solid var(--invert-bg);
         outline-offset: 2px;
       }
@@ -662,43 +663,180 @@
         color: var(--invert-text);
       }
 
-      .copy-btn {
-        border: 0;
-        background: transparent;
+      .version-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.25rem;
+        font-size: 0.7rem;
         color: var(--text-muted);
-        font-family: inherit;
-        font-size: 0.75rem;
-        cursor: pointer;
-        padding: 0.24rem 0.5rem;
-        border-radius: 6px;
-        transition: color 0.15s ease, background 0.15s ease;
-      }
-
-      .copy-btn:hover {
-        color: var(--heading);
         background: var(--pill-subtle-bg);
+        padding: 0.2rem 0.52rem;
+        border-radius: 9999px;
+        text-decoration: none;
+        transition: color 0.15s ease, background 0.15s ease;
+        flex-shrink: 0;
       }
 
-      .cmd-pre {
+      .version-pill:hover {
+        color: var(--heading);
+      }
+
+      .download-body {
+        padding: 0.9rem 1rem 0.85rem;
+        display: flex;
+        flex-direction: column;
+        gap: 0.72rem;
+      }
+
+      .dl-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+        gap: 0.55rem;
+      }
+
+      .dl-grid.single {
+        grid-template-columns: 1fr;
+      }
+
+      @media (max-width: 420px) {
+        .dl-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .dl-btn {
+        display: flex;
+        align-items: center;
+        gap: 0.62rem;
+        padding: 0.62rem 0.85rem;
+        border-radius: 11px;
+        text-decoration: none;
+        transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        min-width: 0;
+      }
+
+      .dl-btn-primary {
+        background: var(--invert-bg);
+        color: var(--invert-text);
+        border: 1px solid var(--invert-bg);
+      }
+
+      .dl-btn-primary:hover {
+        background: var(--invert-bg-hover);
+        border-color: var(--invert-bg-hover);
+      }
+
+      .dl-btn-secondary {
+        background: var(--surface);
+        color: var(--text);
+        border: 1px solid var(--border);
+      }
+
+      .dl-btn-secondary:hover {
+        border-color: var(--border-hover);
+        background: var(--surface-hover);
+      }
+
+      .dl-btn-icon {
+        flex-shrink: 0;
+      }
+
+      .dl-btn-text {
+        display: flex;
+        flex-direction: column;
+        gap: 0.12rem;
+        min-width: 0;
+      }
+
+      .dl-btn-title {
+        font-size: 0.82rem;
+        font-weight: 500;
+        line-height: 1.2;
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .dl-btn-sub {
+        font-size: 0.68rem;
+        line-height: 1.2;
+        opacity: 0.72;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .dl-disclosure {
+        padding-top: 0.65rem;
+        border-top: 1px solid var(--border-subtle);
+        display: flex;
+        flex-direction: column;
+        gap: 0.42rem;
+      }
+
+      .first-open-note {
         margin: 0;
-        padding: 0.85rem 1rem;
-        font-size: 0.76rem;
-        line-height: 1.58;
-        color: var(--text-cmd);
-        overflow-x: auto;
-        white-space: pre;
+        font-size: 0.73rem;
+        line-height: 1.5;
+        color: var(--text-sub);
       }
 
-      /* Progressive disclosure inside install card */
+      .first-open-note strong {
+        font-weight: 500;
+        color: var(--text);
+      }
+
+      .first-open-note code {
+        color: var(--text-code);
+        font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+        font-size: 0.69rem;
+        background: var(--pill-subtle-bg);
+        padding: 0.05rem 0.24rem;
+        border-radius: 4px;
+      }
+
+      .trust-line {
+        font-size: 0.7rem;
+        color: var(--text-muted);
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 0.35rem;
+      }
+
+      .trust-line a {
+        color: var(--text-sub);
+        text-decoration: underline;
+        text-underline-offset: 2px;
+        transition: color 0.15s ease;
+      }
+
+      .trust-line a:hover {
+        color: var(--heading);
+      }
+
+      /* Collapsible source / terminal install */
+      details.source-details {
+        border-top: 1px solid var(--border-subtle);
+      }
+
+      details.source-details > summary {
+        list-style: none;
+      }
+
+      details.source-details > summary::-webkit-details-marker {
+        display: none;
+      }
+
       .details-toggle {
         width: 100%;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 0.5rem;
-        padding: 0.52rem 1rem;
+        padding: 0.56rem 1rem;
         border: 0;
-        border-top: 1px solid var(--border-subtle);
         background: transparent;
         color: var(--text-muted);
         font-family: inherit;
@@ -723,8 +861,49 @@
         color: var(--heading);
       }
 
-      .details-toggle[aria-expanded="true"] .details-chevron {
+      details.source-details[open] .details-chevron {
         transform: rotate(180deg);
+      }
+
+      .source-body {
+        border-top: 1px solid var(--border-subtle);
+        background: var(--surface-subtle);
+      }
+
+      .source-cmd-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 0.45rem 0.75rem 0.15rem 1rem;
+        font-size: 0.7rem;
+        color: var(--text-muted);
+      }
+
+      .copy-btn {
+        border: 0;
+        background: transparent;
+        color: var(--text-muted);
+        font-family: inherit;
+        font-size: 0.72rem;
+        cursor: pointer;
+        padding: 0.2rem 0.48rem;
+        border-radius: 6px;
+        transition: color 0.15s ease, background 0.15s ease;
+      }
+
+      .copy-btn:hover {
+        color: var(--heading);
+        background: var(--pill-subtle-bg);
+      }
+
+      .cmd-pre {
+        margin: 0;
+        padding: 0.4rem 1rem 0.75rem;
+        font-size: 0.74rem;
+        line-height: 1.56;
+        color: var(--text-cmd);
+        overflow-x: auto;
+        white-space: pre;
       }
 
       .os-note {
@@ -949,20 +1128,29 @@
             </p>
             <div class="actions">
               <a
+                id="hero-download-btn"
                 class="btn-primary"
+                href="#download"
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                  <polyline points="7 10 12 15 17 10" />
+                  <line x1="12" y1="15" x2="12" y2="3" />
+                </svg>
+                <span id="hero-download-label">Download Free</span>
+              </a>
+              <a
+                class="btn-secondary"
                 href="https://github.com/uriva/retype"
                 target="_blank"
                 rel="noopener noreferrer"
               >
                 <span>View on GitHub</span>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M7 17 17 7" />
                   <path d="M7 7h10v10" />
                 </svg>
               </a>
-              <button id="hero-copy-btn" class="btn-secondary" type="button">
-                <span id="hero-copy-label">Copy install</span>
-              </button>
             </div>
           </section>
 
@@ -1039,30 +1227,100 @@
             </div>
           </section>
 
-          <section id="install" class="install-card" aria-label="Install instructions">
+          <section id="download" class="install-card" aria-label="Download retype">
             <div class="os-tabs">
-              <div class="tab-group" role="tablist">
-                <button class="os-tab active" data-os="linux" role="tab" aria-selected="true" type="button">Linux</button>
-                <button class="os-tab" data-os="mac" role="tab" aria-selected="false" type="button">macOS</button>
+              <div class="tab-group" role="tablist" aria-label="Operating system">
+                <button class="os-tab active" data-os="mac" role="tab" aria-selected="true" type="button">macOS</button>
                 <button class="os-tab" data-os="windows" role="tab" aria-selected="false" type="button">Windows</button>
+                <button class="os-tab" data-os="linux" role="tab" aria-selected="false" type="button">Linux</button>
               </div>
-              <button id="copy-btn" class="copy-btn" type="button">Copy</button>
+              <a
+                id="release-version-link"
+                class="version-pill mono"
+                href="https://github.com/uriva/retype/releases/latest"
+                target="_blank"
+                rel="noopener noreferrer"
+                title="View releases on GitHub"
+              >
+                Releases
+              </a>
             </div>
-            <pre id="install-cmd" class="cmd-pre mono"></pre>
-            <button
-              id="install-details-btn"
-              class="details-toggle"
-              type="button"
-              aria-expanded="false"
-              aria-controls="install-details"
-            >
-              <span id="install-details-label">Linux notes, update &amp; uninstall</span>
-              <svg class="details-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="m6 9 6 6 6-6" />
-              </svg>
-            </button>
-            <div id="install-details" class="collapse">
-              <div class="collapse-inner">
+
+            <div class="download-body">
+              <div id="download-buttons" class="dl-grid" role="group" aria-label="Download installers">
+                <a
+                  class="dl-btn dl-btn-primary"
+                  href="https://github.com/uriva/retype/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <svg class="dl-btn-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span class="dl-btn-text">
+                    <span class="dl-btn-title">Apple Silicon</span>
+                    <span class="dl-btn-sub mono">macOS .dmg · M1–M4</span>
+                  </span>
+                </a>
+                <a
+                  class="dl-btn dl-btn-secondary"
+                  href="https://github.com/uriva/retype/releases/latest"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <svg class="dl-btn-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                    <polyline points="7 10 12 15 17 10" />
+                    <line x1="12" y1="15" x2="12" y2="3" />
+                  </svg>
+                  <span class="dl-btn-text">
+                    <span class="dl-btn-title">Intel Mac</span>
+                    <span class="dl-btn-sub mono">macOS .dmg · x64</span>
+                  </span>
+                </a>
+              </div>
+
+              <div class="dl-disclosure">
+                <p id="first-open-note" class="first-open-note">
+                  Drag <strong>Retype</strong> into <strong>Applications</strong>. Because this early release isn&rsquo;t Apple-signed yet, right-click <strong>Retype</strong> and pick <strong>Open</strong> (on macOS Sequoia, also click <strong>Open Anyway</strong> in <strong>System Settings &rarr; Privacy &amp; Security</strong>), then allow Accessibility.
+                </p>
+                <div class="trust-line">
+                  <span>MIT open source</span>
+                  <span aria-hidden="true">&middot;</span>
+                  <a
+                    href="https://github.com/uriva/retype/blob/main/SECURITY.md"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Security &amp; privacy
+                  </a>
+                  <span aria-hidden="true">&middot;</span>
+                  <a
+                    href="https://github.com/uriva/retype"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Source code
+                  </a>
+                </div>
+              </div>
+            </div>
+
+            <details id="source-details" class="source-details">
+              <summary class="details-toggle">
+                <span>Install from source / terminal</span>
+                <svg class="details-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              </summary>
+              <div class="source-body">
+                <div class="source-cmd-head">
+                  <span id="source-os-label">macOS (Terminal)</span>
+                  <button id="copy-btn" class="copy-btn" type="button">Copy</button>
+                </div>
+                <pre id="install-cmd" class="cmd-pre mono"></pre>
                 <div id="install-note" class="os-note"></div>
                 <div class="os-meta-row">
                   <div class="os-meta-left">
@@ -1079,7 +1337,7 @@
                   <button id="copy-uninstall-btn" class="mini-copy-btn" type="button">Copy</button>
                 </div>
               </div>
-            </div>
+            </details>
           </section>
         </div>
       </main>
@@ -1189,88 +1447,234 @@
         chip.addEventListener("click", () => setActiveFeat(chip.dataset.feat));
       });
 
-      const INSTALL_COMMANDS = {
-        linux: {
-          cmd: "git clone https://github.com/uriva/retype.git\ncd retype && ./install.sh",
-          detailsLabel: "Linux notes, update & uninstall",
-          note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Works with English alone or English + Hebrew. Installs systemd user service and udev rule, no logout needed.",
-          update: "retype update",
-          uninstall: "cd retype && ./uninstall.sh --purge",
-        },
+      const RELEASES_FALLBACK_URL = "https://github.com/uriva/retype/releases/latest";
+      const RELEASES_API_URL = "https://api.github.com/repos/uriva/retype/releases/latest";
+      const RELEASE_CACHE_KEY = "retype-latest-release-v1";
+      const RELEASE_CACHE_TTL_MS = 15 * 60 * 1000;
+
+      const DOWNLOAD_ICON_SVG =
+        '<svg class="dl-btn-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />' +
+        '<polyline points="7 10 12 15 17 10" />' +
+        '<line x1="12" y1="15" x2="12" y2="3" />' +
+        "</svg>";
+
+      const OS_CONFIG = {
         mac: {
+          heroLabel: "Download for macOS",
+          sourceLabel: "macOS (Terminal)",
+          buttons: [
+            {
+              key: "macArm64",
+              title: "Apple Silicon",
+              sub: "macOS .dmg · M1–M4",
+              variant: "primary",
+              match: /^Retype-.*-macos-arm64\.dmg$/i,
+            },
+            {
+              key: "macX64",
+              title: "Intel Mac",
+              sub: "macOS .dmg · x64",
+              variant: "secondary",
+              match: /^Retype-.*-macos-x64\.dmg$/i,
+            },
+          ],
+          firstOpenHtml:
+            "Drag <strong>Retype</strong> into <strong>Applications</strong>. Because this early release isn&rsquo;t Apple-signed yet, right-click <strong>Retype</strong> and pick <strong>Open</strong> (on macOS Sequoia, also click <strong>Open Anyway</strong> in <strong>System Settings &rarr; Privacy &amp; Security</strong>), then allow Accessibility.",
           cmd: "git clone https://github.com/uriva/retype.git\ncd retype && ./install.sh\nretype run",
-          detailsLabel: "Accessibility setup, update & uninstall",
-          note: "Native CoreGraphics + Carbon TIS. Works with English alone or English + Hebrew. Grant Accessibility to Terminal, click Quit & Reopen if prompted, then run `retype run` again (keep Terminal open/minimized).",
+          note: "Native CoreGraphics + Carbon TIS. Works with English alone or English + Hebrew. Grant Accessibility to Terminal, click Quit & Reopen if prompted, then run retype run again.",
           update: "retype update",
           uninstall: "cd retype && ./uninstall.sh --purge",
         },
         windows: {
+          heroLabel: "Download for Windows",
+          sourceLabel: "Windows (PowerShell)",
+          buttons: [
+            {
+              key: "winX64",
+              title: "Download for Windows",
+              sub: "Setup .exe · 64-bit · No admin",
+              variant: "primary",
+              match: /^Retype-Setup-.*-windows-x64\.exe$/i,
+            },
+          ],
+          firstOpenHtml:
+            "Double-click the installer to set up Retype (no admin password needed). Because this early release isn&rsquo;t signed yet, if Windows shows <strong>&ldquo;Windows protected your PC&rdquo;</strong>, click <strong>More info &rarr; Run anyway</strong>.",
           cmd: "git clone https://github.com/uriva/retype.git\ncd retype\npip install numpy wordfreq\npython -m retype run",
-          detailsLabel: "Windows notes, update & uninstall",
           note: "Native Win32 hook + SendInput + direct HKL layout switch. Works with English alone or English + Hebrew. No admin privileges required.",
           update: "cd retype && python -m retype update",
           uninstall: "rmdir /s /q retype",
         },
+        linux: {
+          heroLabel: "Download for Linux",
+          sourceLabel: "Linux (Terminal)",
+          buttons: [
+            {
+              key: "linuxDeb",
+              title: "Ubuntu / Debian",
+              sub: ".deb package · amd64",
+              variant: "primary",
+              match: /^retype_.*_amd64\.deb$/i,
+            },
+            {
+              key: "linuxTar",
+              title: "Other Linux",
+              sub: "Portable .tar.gz · x86_64",
+              variant: "secondary",
+              match: /^retype-.*-linux-x86_64\.tar\.gz$/i,
+            },
+          ],
+          firstOpenHtml:
+            "Double-click the <code>.deb</code> to install via Software Center, or run <code>sudo apt install ./retype_*.deb</code>. Works on Ubuntu and GNOME Wayland with English alone or English + Hebrew.",
+          cmd: "git clone https://github.com/uriva/retype.git\ncd retype && ./install.sh",
+          note: "Ubuntu / GNOME Wayland (evdev + uinput + IBus). Works with English alone or English + Hebrew. Installs systemd user service and udev rule, no logout needed.",
+          update: "retype update",
+          uninstall: "cd retype && ./uninstall.sh --purge",
+        },
       };
 
+      const downloadButtonsEl = document.getElementById("download-buttons");
+      const firstOpenNoteEl = document.getElementById("first-open-note");
+      const releaseVersionLink = document.getElementById("release-version-link");
+      const sourceDetailsEl = document.getElementById("source-details");
+      const sourceOsLabelEl = document.getElementById("source-os-label");
       const cmdEl = document.getElementById("install-cmd");
       const noteEl = document.getElementById("install-note");
       const updateEl = document.getElementById("install-update");
       const uninstallEl = document.getElementById("install-uninstall");
-      const detailsBtn = document.getElementById("install-details-btn");
-      const detailsLabelEl = document.getElementById("install-details-label");
-      const detailsPanel = document.getElementById("install-details");
       const copyBtn = document.getElementById("copy-btn");
       const copyUpdateBtn = document.getElementById("copy-update-btn");
       const copyUninstallBtn = document.getElementById("copy-uninstall-btn");
-      const heroCopyBtn = document.getElementById("hero-copy-btn");
-      const heroCopyLabel = document.getElementById("hero-copy-label");
-      const installCard = document.getElementById("install");
+      const heroDownloadBtn = document.getElementById("hero-download-btn");
+      const heroDownloadLabel = document.getElementById("hero-download-label");
+      const installCard = document.getElementById("download");
       const tabs = document.querySelectorAll(".os-tab");
-      let activeOs = "linux";
-
-      function setInstallDetailsOpen(open) {
-        detailsBtn.setAttribute("aria-expanded", String(open));
-        detailsPanel.classList.toggle("open", open);
-      }
-
-      detailsBtn.addEventListener("click", () => {
-        const isOpen = detailsBtn.getAttribute("aria-expanded") === "true";
-        setInstallDetailsOpen(!isOpen);
-      });
+      let activeOs = "mac";
+      let latestRelease = null;
 
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") {
           if (activeFeat) setActiveFeat(null);
-          if (detailsBtn.getAttribute("aria-expanded") === "true") {
-            setInstallDetailsOpen(false);
+          if (sourceDetailsEl && sourceDetailsEl.open) {
+            sourceDetailsEl.open = false;
           }
         }
       });
 
-      function detectOs() {
+      function detectDesktopOs() {
         const ua = navigator.userAgent || "";
+        if (/Android|iPhone|iPad|iPod|Mobile/i.test(ua)) return null;
         if (/Mac/i.test(ua)) return "mac";
         if (/Win/i.test(ua)) return "windows";
-        return "linux";
+        if (/Linux|X11/i.test(ua)) return "linux";
+        return null;
+      }
+
+      function findReleaseAsset(pattern) {
+        if (!latestRelease || !Array.isArray(latestRelease.assets)) return null;
+        return latestRelease.assets.find((a) => pattern.test(a.name)) || null;
+      }
+
+      function renderDownloadButtons(os) {
+        const cfg = OS_CONFIG[os] || OS_CONFIG.mac;
+        downloadButtonsEl.className = "dl-grid" + (cfg.buttons.length === 1 ? " single" : "");
+        downloadButtonsEl.innerHTML = "";
+        cfg.buttons.forEach((btn) => {
+          const asset = findReleaseAsset(btn.match);
+          const a = document.createElement("a");
+          a.className = "dl-btn " + (btn.variant === "primary" ? "dl-btn-primary" : "dl-btn-secondary");
+          a.dataset.assetKey = btn.key;
+          if (asset && asset.url) {
+            a.href = asset.url;
+            a.setAttribute("download", asset.name);
+            a.title = "Download " + asset.name;
+          } else {
+            a.href = (latestRelease && latestRelease.htmlUrl) || RELEASES_FALLBACK_URL;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            a.title = "View latest release on GitHub";
+          }
+          a.innerHTML =
+            DOWNLOAD_ICON_SVG +
+            '<span class="dl-btn-text">' +
+            '<span class="dl-btn-title"></span>' +
+            '<span class="dl-btn-sub mono"></span>' +
+            "</span>";
+          a.querySelector(".dl-btn-title").textContent = btn.title;
+          a.querySelector(".dl-btn-sub").textContent = btn.sub;
+          downloadButtonsEl.appendChild(a);
+        });
+      }
+
+      function updateReleaseBadge() {
+        if (latestRelease && latestRelease.tag) {
+          releaseVersionLink.textContent = latestRelease.tag;
+          releaseVersionLink.href = latestRelease.htmlUrl || RELEASES_FALLBACK_URL;
+          releaseVersionLink.title = "View " + latestRelease.tag + " release notes on GitHub";
+        } else {
+          releaseVersionLink.textContent = "Releases";
+          releaseVersionLink.href = RELEASES_FALLBACK_URL;
+          releaseVersionLink.title = "View releases on GitHub";
+        }
       }
 
       function selectOs(os) {
-        activeOs = os;
+        activeOs = OS_CONFIG[os] ? os : "mac";
+        const cfg = OS_CONFIG[activeOs];
         tabs.forEach((t) => {
-          const on = t.dataset.os === os;
+          const on = t.dataset.os === activeOs;
           t.classList.toggle("active", on);
           t.setAttribute("aria-selected", String(on));
         });
-        cmdEl.textContent = INSTALL_COMMANDS[os].cmd;
-        detailsLabelEl.textContent = INSTALL_COMMANDS[os].detailsLabel;
-        noteEl.textContent = INSTALL_COMMANDS[os].note;
-        updateEl.textContent = INSTALL_COMMANDS[os].update;
-        uninstallEl.textContent = INSTALL_COMMANDS[os].uninstall;
+        renderDownloadButtons(activeOs);
+        firstOpenNoteEl.innerHTML = cfg.firstOpenHtml;
+        sourceOsLabelEl.textContent = cfg.sourceLabel;
+        cmdEl.textContent = cfg.cmd;
+        noteEl.textContent = cfg.note;
+        updateEl.textContent = cfg.update;
+        uninstallEl.textContent = cfg.uninstall;
         copyBtn.textContent = "Copy";
         copyUpdateBtn.textContent = "Copy";
         copyUninstallBtn.textContent = "Copy";
-        heroCopyLabel.textContent = "Copy install";
+      }
+
+      async function loadLatestRelease() {
+        try {
+          const cachedRaw = sessionStorage.getItem(RELEASE_CACHE_KEY);
+          if (cachedRaw) {
+            const cached = JSON.parse(cachedRaw);
+            if (cached && cached.ts && Date.now() - cached.ts < RELEASE_CACHE_TTL_MS && cached.data) {
+              latestRelease = cached.data;
+              updateReleaseBadge();
+              renderDownloadButtons(activeOs);
+              return;
+            }
+          }
+        } catch {}
+
+        try {
+          const res = await fetch(RELEASES_API_URL, {
+            headers: { Accept: "application/vnd.github+json" },
+          });
+          if (!res.ok) return;
+          const json = await res.json();
+          if (!json || !json.tag_name) return;
+          const parsed = {
+            tag: String(json.tag_name),
+            htmlUrl: typeof json.html_url === "string" ? json.html_url : RELEASES_FALLBACK_URL,
+            assets: Array.isArray(json.assets)
+              ? json.assets
+                  .filter((a) => a && typeof a.name === "string" && typeof a.browser_download_url === "string")
+                  .map((a) => ({ name: a.name, url: a.browser_download_url }))
+              : [],
+          };
+          latestRelease = parsed;
+          try {
+            sessionStorage.setItem(RELEASE_CACHE_KEY, JSON.stringify({ ts: Date.now(), data: parsed }));
+          } catch {}
+          updateReleaseBadge();
+          renderDownloadButtons(activeOs);
+        } catch {}
       }
 
       async function copyText(text, btn) {
@@ -1283,33 +1687,42 @@
         }, 1400);
       }
 
-      async function copyInstallCommand(fromHero) {
-        try {
-          await navigator.clipboard.writeText(INSTALL_COMMANDS[activeOs].cmd);
-        } catch {}
-        copyBtn.textContent = "Copied";
-        heroCopyLabel.textContent = "Copied ✓";
-        installCard.classList.add("highlight");
-        if (fromHero) {
-          const rect = installCard.getBoundingClientRect();
-          const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
-          if (!inView) {
-            installCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
-          }
-        }
-        setTimeout(() => {
-          copyBtn.textContent = "Copy";
-          heroCopyLabel.textContent = "Copy install";
-          installCard.classList.remove("highlight");
-        }, 1600);
+      const detectedOs = detectDesktopOs();
+      if (detectedOs && OS_CONFIG[detectedOs]) {
+        heroDownloadLabel.textContent = OS_CONFIG[detectedOs].heroLabel;
+      } else {
+        heroDownloadLabel.textContent = "Download Free";
       }
 
+      heroDownloadBtn.addEventListener("click", (e) => {
+        e.preventDefault();
+        if (detectedOs && activeOs !== detectedOs) {
+          selectOs(detectedOs);
+        }
+        installCard.classList.add("highlight");
+        const rect = installCard.getBoundingClientRect();
+        const inView = rect.top >= 0 && rect.bottom <= window.innerHeight;
+        if (!inView) {
+          installCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        const firstBtn = downloadButtonsEl.querySelector("a.dl-btn");
+        if (firstBtn) {
+          try {
+            firstBtn.focus({ preventScroll: true });
+          } catch {}
+        }
+        setTimeout(() => {
+          installCard.classList.remove("highlight");
+        }, 1500);
+      });
+
       tabs.forEach((t) => t.addEventListener("click", () => selectOs(t.dataset.os)));
-      copyBtn.addEventListener("click", () => copyInstallCommand(false));
-      copyUpdateBtn.addEventListener("click", () => copyText(INSTALL_COMMANDS[activeOs].update, copyUpdateBtn));
-      copyUninstallBtn.addEventListener("click", () => copyText(INSTALL_COMMANDS[activeOs].uninstall, copyUninstallBtn));
-      heroCopyBtn.addEventListener("click", () => copyInstallCommand(true));
-      selectOs(detectOs());
+      copyBtn.addEventListener("click", () => copyText(OS_CONFIG[activeOs].cmd, copyBtn));
+      copyUpdateBtn.addEventListener("click", () => copyText(OS_CONFIG[activeOs].update, copyUpdateBtn));
+      copyUninstallBtn.addEventListener("click", () => copyText(OS_CONFIG[activeOs].uninstall, copyUninstallBtn));
+
+      selectOs(detectedOs || "mac");
+      loadLatestRelease();
 
       // Animated live typing demo (English-only autocorrect & English + Hebrew switching)
       const textEl = document.getElementById("demo-text");
