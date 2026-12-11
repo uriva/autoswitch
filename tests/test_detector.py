@@ -6419,6 +6419,57 @@ class TestDetector(unittest.TestCase):
             "Filename stem 'ohsuld' must stay untouched",
         )
 
+    def test_attested_ie_ei_vowel_transposition_swaps_and_safety(self) -> None:
+        """Lowercase 5+ char web-attested English ie<->ei vowel-transposition typos
+        ('peices' -> 'pieces', 'peice' -> 'piece', 'beleive' -> 'believe', 'freinds' -> 'friends',
+        'feild' -> 'field', 'cheif' -> 'chief', 'acheive' -> 'achieve', 'wieght' -> 'weight',
+        'bieng' -> 'being', 'protien' -> 'protein', 'sheild' -> 'shield') must be corrected while
+        keeping real word pairs, Title-Case surnames, foreign words, and code/filenames untouched."""
+        for typed, expected in [
+            ("peices", "pieces"),
+            ("peices.", "pieces."),
+            ("(peices)", "(pieces)"),
+            ("peice", "piece"),
+            ("bieng", "being"),
+            ("beleive", "believe"),
+            ("beleived", "believed"),
+            ("beleives", "believes"),
+            ("freinds", "friends"),
+            ("feild", "field"),
+            ("cheif", "chief"),
+            ("wieght", "weight"),
+            ("veiws", "views"),
+            ("acheive", "achieve"),
+            ("acheived", "achieved"),
+            ("releif", "relief"),
+            ("protien", "protein"),
+            ("breif", "brief"),
+            ("sheild", "shield"),
+        ]:
+            with self.subTest(typed=typed):
+                r = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(r, f"Expected ie/ei swap fix for {typed!r}")
+                self.assertEqual(r.kind, "swap")
+                self.assertEqual(r.to_text, expected)
+
+        # Zero false positives on real pairs, Title-Case names, ALL-CAPS, foreign words, and code
+        for safe in (
+            "weird", "wired", "their", "there", "quiet", "quite", "form", "from",
+            "trial", "trail", "angle", "angel", "causal", "casual", "diary", "dairy",
+            "martial", "marital", "board", "broad", "united", "untied", "filed", "field",
+            "piece", "pieces", "prices", "price", "feint", "seine", "reign", "heir",
+            "Peices", "Peice", "Feild", "Cheif", "Breif", "Sheild", "Beleive", "PEICES",
+            "preist", "deigo", "marei", "kieth", "freid", "viens", "thiers",
+            "klien", "stien", "wiess", "shiela", "neilsen",
+            "mein", "sein", "dein", "meir", "leib", "lieb", "seifer", "shpiel",
+            "peices.txt", "feild.py", "self.peices",
+        ):
+            with self.subTest(safe=safe):
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                    f"False positive ie/ei swap on {safe!r}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
