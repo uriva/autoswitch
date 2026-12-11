@@ -3679,6 +3679,8 @@ class RetypeDaemon:
     def _start_tray(self) -> None:
         if not self._owns_vkbd or not self.config.tray_enabled:
             return
+        from .autostart import is_autostart_enabled, is_autostart_supported, set_autostart
+
         ctrl = TrayController(
             get_state=lambda: {
                 "enabled": self.enabled,
@@ -3686,11 +3688,14 @@ class RetypeDaemon:
                 "toggle_hotkey": self.config.toggle_hotkey,
                 "layout": self.layout_mgr.get_current_layout(),
                 "switch_count": self._switch_count,
+                "autostart_supported": is_autostart_supported(),
+                "autostart_enabled": is_autostart_enabled(),
             },
             set_enabled=lambda v: self.set_enabled(v, source="tray"),
             set_minor_typo_correction=self.set_minor_typo_correction,
             set_toggle_hotkey=self.set_toggle_hotkey,
             request_quit=self.request_quit,
+            set_autostart=lambda v: set_autostart(v),
         )
         tray = create_tray(ctrl)
         if tray.start():
