@@ -376,6 +376,44 @@ class TestDaemonEndToEnd(unittest.TestCase):
         self.assertEqual(desktop2.text, "אני עובד על i think ")
         self.assertEqual(desktop2.layout, "us")
 
+    def test_mid_word_and_bilingual_switch_preserves_preceding_real_hebrew_word(self) -> None:
+        """Mid-sentence bilingual code-switching (e.g. Hebrew clause ending with real Hebrew
+        word 'עם'/'גם'/'אם'/'רק'/'מקבל' followed by an English word typed without switching
+        layouts) must switch ONLY the new English word and NEVER rewrite the preceding real
+        Hebrew word into 'go'/'do'/'to'/'re'/'neck' during mid-word or word-end switch,
+        while preserving sentence-start back-correction ('go home') and genuine mid-sentence
+        English bigrams ('אני עובד על go home')."""
+        for he_prefix, en_word, expected_text in [
+            (["אני", "עובד", "עם"], "openstack", "אני עובד עם openstack "),
+            (["אנחנו", "רצים", "עם"], "docker", "אנחנו רצים עם docker "),
+            (["אני", "עובד", "עם"], "github", "אני עובד עם github "),
+            (["אני", "רוצה", "גם"], "python", "אני רוצה גם python "),
+            (["תבדוק", "אם"], "docker", "תבדוק אם docker "),
+            (["זה", "עובד", "רק"], "typescript", "זה עובד רק typescript "),
+            (["אני", "מקבל"], "timeout", "אני מקבל timeout "),
+        ]:
+            with self.subTest(prefix=he_prefix, en_word=en_word):
+                desktop, daemon = self._make_daemon("il")
+                for hw in he_prefix:
+                    self._type_word(desktop, daemon, hw, "il")
+                self._type_word(desktop, daemon, en_word, "us")
+                self.assertEqual(desktop.text, expected_text)
+                self.assertEqual(desktop.layout, "us")
+
+        # Direct detector boundary guard unit checks
+        _, daemon_chk = self._make_daemon("il")
+        ks_im = string_to_keystrokes("עם", "il")
+        self.assertIsNotNone(daemon_chk.detector.back_correct_keys(ks_im, "il", "us", context_words=0))
+        self.assertIsNone(
+            daemon_chk.detector.back_correct_keys(ks_im, "il", "us", context_words=2, next_word=None)
+        )
+        self.assertIsNone(
+            daemon_chk.detector.back_correct_keys(ks_im, "il", "us", context_words=2, next_word="github")
+        )
+        self.assertIsNotNone(
+            daemon_chk.detector.back_correct_keys(ks_im, "il", "us", context_words=2, next_word="home")
+        )
+
     def test_backspace_editing_and_poisoned_buffer(self) -> None:
         desktop, daemon = self._make_daemon("us")
         # Type 'akuu' + Backspace + 'o ' -> 'שלום '
@@ -1306,6 +1344,27 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop.text, "כן לגמרי")
         self.assertEqual(desktop.layout, "il")
         self.assertEqual(desktop.switch_calls, 1)
+
+    def test_mid_word_preserves_preceding_real_hebrew_word_before_english_word(self) -> None:
+        """Typing an established Hebrew sentence ending in a real Hebrew word ('עם', 'גם', 'רק')
+        followed by an English word without switching layouts must switch ONLY the English word
+        mid-word and NEVER rewrite the preceding real Hebrew word into 'go'/'do'/'re'."""
+        for he_words, en_word, expected in [
+            (["אני", "עובד", "עם"], "openstack", "אני עובד עם openstack"),
+            (["אנחנו", "רצים", "עם"], "docker", "אנחנו רצים עם docker"),
+            (["אני", "רוצה", "גם"], "docker", "אני רוצה גם docker"),
+            (["זה", "עובד", "רק"], "typescript", "זה עובד רק typescript"),
+        ]:
+            with self.subTest(he_words=he_words, en_word=en_word):
+                desktop, daemon = self._make_daemon("il")
+                evs = []
+                for hw in he_words:
+                    evs += _tap_keystrokes(desktop, string_to_keystrokes(hw, "il"), trailing_space=True)
+                evs += _tap_keystrokes(desktop, string_to_keystrokes(en_word, "us"), trailing_space=False)
+                daemon.process_events(evs)
+                self.assertEqual(desktop.text, expected)
+                self.assertEqual(desktop.layout, "us")
+                self.assertEqual(desktop.switch_calls, 1)
 
     def test_mid_word_does_not_corrupt_same_layout_typos(self) -> None:
         """Same-layout minor typos like 'ahrd' (intended 'hard') or 'למןע' (intended

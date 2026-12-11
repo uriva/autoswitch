@@ -762,10 +762,13 @@ class RetypeDaemon:
         from_layout: str,
         to_layout: str,
         now: float,
+        context_words: int = 0,
+        next_word: Optional[str] = None,
     ) -> List[Tuple[CompletedWord, List[KeyStroke]]]:
         prefix_words: List[Tuple[CompletedWord, List[KeyStroke]]] = []
         ref_time = now
         total_chars = 0
+        cur_next_word = next_word
         for prev_word in reversed(prior_chain):
             trig_len = len(prev_word.all_triggers())
             word_chars = len(prev_word.keys) + trig_len
@@ -781,11 +784,15 @@ class RetypeDaemon:
                     from_layout,
                     to_layout,
                     allow_typo=self.config.minor_typo_correction,
+                    context_words=context_words,
+                    next_word=cur_next_word,
                 )
                 if bc_keys is not None:
                     prefix_words.append((prev_word, bc_keys))
                     total_chars += word_chars
                     ref_time = prev_word.timestamp
+                    if cur_next_word is not None:
+                        cur_next_word = render_keystrokes(bc_keys, to_layout)
                     continue
             break
         prefix_words.reverse()
@@ -818,7 +825,12 @@ class RetypeDaemon:
             return False
 
         prefix_words = self._collect_back_correct_prefixes(
-            prior_chain, decision.from_layout, decision.to_layout, now
+            prior_chain,
+            decision.from_layout,
+            decision.to_layout,
+            now,
+            context_words=context_words,
+            next_word=None,
         )
         replay_keys: List[KeyStroke] = []
         delete_count = len(self._word_buf)
@@ -2782,6 +2794,11 @@ class RetypeDaemon:
         extra_prefixes: List[Tuple[CompletedWord, List[KeyStroke]]] = []
         ref_time = seq_prefix_words[0].timestamp if seq_prefix_words else now
         total_prefix_chars = sum(len(pw.keys) + 1 for pw in seq_prefix_words)
+        next_to_word = (
+            render_keystrokes(seq_prefix_words[0].keys, decision.to_layout)
+            if seq_prefix_words
+            else decision.to_text
+        )
         for prev_word in reversed(remaining_prior):
             trig_len = len(prev_word.all_triggers())
             word_chars = len(prev_word.keys) + trig_len
@@ -2797,11 +2814,14 @@ class RetypeDaemon:
                     decision.from_layout,
                     decision.to_layout,
                     allow_typo=self.config.minor_typo_correction,
+                    context_words=context_words,
+                    next_word=next_to_word,
                 )
                 if bc_keys is not None:
                     extra_prefixes.append((prev_word, bc_keys))
                     total_prefix_chars += word_chars
                     ref_time = prev_word.timestamp
+                    next_to_word = render_keystrokes(bc_keys, decision.to_layout)
                     continue
             break
         extra_prefixes.reverse()

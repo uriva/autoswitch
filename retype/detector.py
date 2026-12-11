@@ -3411,6 +3411,8 @@ class LanguageDetector:
         from_layout: str,
         to_layout: str,
         allow_typo: bool = True,
+        context_words: int = 0,
+        next_word: Optional[str] = None,
     ) -> Optional[List[KeyStroke]]:
         """When the current word just triggered `from_layout -> to_layout`, decide whether
         an immediately preceding word (e.g. 'i'/'a', ambiguous 'do'/'גם', 'fi'/'כן',
@@ -3469,6 +3471,32 @@ class LanguageDetector:
                 and delta >= 2.5
             )
         ):
+            # Inside an established `from_layout` sentence (`context_words >= 1`), a high-frequency
+            # real `from_layout` word (e.g. Hebrew 'עם'/'גם'/'אם'/'רק'/'מקבל'/'נשמע' before an
+            # English technical word, or English 'do'/'to' before a Hebrew word) is usually a
+            # bilingual code-switch boundary rather than a wrong-layout prefix.
+            # - During mid-word switching (`next_word is None`), the new word is still an
+            #   incomplete prefix, so never rewrite the preceding real `from_layout` word.
+            # - At word completion (`next_word` known), only back-correct if `to_layout`'s
+            #   ContextGRU-LM confirms `(tgt_text, next_word)` is a natural `to_layout` phrase
+            #   (preserving e.g. 'אני עובד על go home' while keeping 'אני עובד עם github').
+            if context_words >= 1 and cur_sc.zipf >= 4.0:
+                if next_word is None:
+                    return None
+                resolver = self._ctx_resolvers.get(to_layout)
+                if resolver is None:
+                    return None
+                tgt_clean = _strip_outer_punct(tgt_text, to_layout)
+                next_clean = _strip_outer_punct(next_word, to_layout)
+                if to_layout == "us":
+                    tgt_clean = tgt_clean.lower()
+                    next_clean = next_clean.lower()
+                if not tgt_clean or not next_clean:
+                    return None
+                lp_pair = resolver.ctx_lm.score_candidates((tgt_clean,), (next_clean,), ())[0]
+                lp_base = resolver.ctx_lm.score_candidates((), (next_clean,), ())[0]
+                if not (lp_pair >= -6.5 or (lp_pair >= -8.5 and (lp_pair - lp_base) >= 0.0)):
+                    return None
             return list(keys)
 
         # Hebrew loanwords ending with a foreign-consonant geresh ("הקאץ'", "קאץ'", "שהקאץ'",
