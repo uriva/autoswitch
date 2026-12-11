@@ -7323,6 +7323,36 @@ class TestDetector(unittest.TestCase):
                 )
                 self.assertIsNone(res, f"False positive lead-echo fix on {prev} {safe!r}")
 
+    def test_hebrew_internal_sofit_graze_medium_zipf_zero_fp(self) -> None:
+        """7+ char OOV Hebrew words with a single strictly-internal impossible final-form
+        letter (sofit) adjacent to a neighbor recover medium-frequency Hebrew targets
+        (2.0 <= zipf < 2.8) while protecting Hebrew missing-space pairs, wrong-sofit
+        medial typos, and English words typed on the Israeli layout."""
+        positives = [
+            ("איקרוןס", "איקרוס"),
+            ("באיפךור", "באיפור"),
+            ("בברכתךו", "בברכתו"),
+            ("בדויוןת", "בדויות"),
+            ("בהסתךרת", "בהסתרת"),
+        ]
+        for typed, expected in positives:
+            with self.subTest(pos=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "il"), "il")
+                self.assertIsNotNone(res, f"Expected Hebrew internal-sofit graze fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        negatives = [
+            "שלוםלך",
+            "איןבעיה",
+            "םישנא",
+            "ןמזה",
+        ]
+        for safe in negatives:
+            with self.subTest(neg=safe):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(safe, "il"), "il")
+                self.assertIsNone(res, f"False positive Hebrew sofit-graze fix on {safe!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
