@@ -6208,6 +6208,25 @@ class TestDaemonPassthrough(unittest.TestCase):
             dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
         self.assertEqual(d3.text, "sorry i wasn't here. do it again for em plz ")
 
+    def test_attested_ie_ei_swap_passthrough_synthetic_sentences(self) -> None:
+        """End-to-end passthrough replay for web-attested English ie<->ei vowel-transposition
+        typos using clean synthetic sentences, while leaving real pairs untouched."""
+        d1, dm1 = self._make_daemon("us")
+        for w in ("some", "peices", "of", "the", "puzzle", "are", "missing"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "some pieces of the puzzle are missing ")
+
+        d2, dm2 = self._make_daemon("us")
+        for w in ("i", "beleive", "my", "freinds", "can", "acheive", "this"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d2.text, "i believe my friends can achieve this ")
+
+        # Real word pairs and Title-Case names stay untouched
+        d3, dm3 = self._make_daemon("us")
+        for w in ("weird", "wired", "quiet", "quite", "filed", "field", "Peice", "Feild"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d3.text, "weird wired quiet quite filed field Peice Feild ")
+
 
 class TestEnglishOnlyMode(unittest.TestCase):
     """Single-layout English-only mode (['us']): local typo correction with zero layout switches."""
