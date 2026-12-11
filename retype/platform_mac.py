@@ -393,13 +393,23 @@ if sys.platform == "darwin":
             # Check Accessibility upfront so we never silently run with dropped events
             should_prompt = not bool(os.environ.get("CI"))
             if not is_accessibility_trusted(prompt=should_prompt):
+                from .paths import is_frozen
+
                 self._tap_failed = True
-                self.permission_errors = [
-                    "macOS Accessibility permission is required.\n"
-                    "  1. Open System Settings -> Privacy & Security -> Accessibility\n"
-                    "  2. Enable your terminal app (Terminal / iTerm / etc.)\n"
-                    "  3. If macOS asks to 'Quit & Reopen', click it, then run 'retype run' again."
-                ]
+                if is_frozen():
+                    self.permission_errors = [
+                        "macOS Accessibility permission is required.\n"
+                        "  1. Open System Settings -> Privacy & Security -> Accessibility\n"
+                        "  2. Enable Retype in the list\n"
+                        "  3. Retype will start automatically as soon as permission is enabled."
+                    ]
+                else:
+                    self.permission_errors = [
+                        "macOS Accessibility permission is required.\n"
+                        "  1. Open System Settings -> Privacy & Security -> Accessibility\n"
+                        "  2. Enable your terminal app (Terminal / iTerm / etc.)\n"
+                        "  3. If macOS asks to 'Quit & Reopen', click it, then run 'retype run' again."
+                    ]
                 self._ready.set()
                 return
 

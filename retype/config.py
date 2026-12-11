@@ -4,21 +4,31 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Set
 
 
 def config_dir() -> Path:
-    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     p = Path(base) / "retype"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
 
 def runtime_dir() -> Path:
-    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/retype-{os.getuid()}"
-    p = Path(base)
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()
+        p = Path(base) / "retype" / "run"
+    else:
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/retype-{uid}"
+        p = Path(base)
     p.mkdir(parents=True, exist_ok=True)
     return p
 

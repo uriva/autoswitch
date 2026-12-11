@@ -40,7 +40,20 @@ See **[SECURITY.md](SECURITY.md)** for full details, including honest per-OS pas
 
 ## Install
 
-### Linux (Ubuntu / GNOME Wayland)
+### Download an installer (no terminal required)
+
+Grab the latest prebuilt installer from **[GitHub Releases](https://github.com/uriva/retype/releases)**:
+
+- **macOS (Apple Silicon & Intel):** Download `Retype-<version>-macos-arm64.dmg` (Apple Silicon) or `Retype-<version>-macos-x64.dmg` (Intel), open it, and drag **Retype** into **Applications**.
+  - **First-time opening (unsigned early release):** Right-click **Retype** in **Applications** and choose **Open** → **Open**. On macOS Sequoia (15+) or if macOS still blocks it, open **System Settings → Privacy & Security**, scroll down to Security, and click **Open Anyway** (fallback if needed: run `xattr -cr /Applications/Retype.app` in Terminal).
+  - When Retype launches, enable **Accessibility** permission when prompted (Retype guides you from the menu bar). If you use Hebrew layout switching, make sure your Hebrew input source is standard **Hebrew** or **Hebrew - PC** (not Hebrew - QWERTY).
+- **Windows (64-bit):** Download `Retype-Setup-<version>-windows-x64.exe` and double-click to install (no administrator password required).
+  - **First-time opening (unsigned early release):** If Windows SmartScreen says **"Windows protected your PC"**, click **More info** → **Run anyway**.
+- **Linux (Ubuntu / Debian):** Download `retype_<version>_amd64.deb` and double-click to install via Software Center (or run `sudo apt install ./retype_<version>_amd64.deb`). For other Linux distros, use `retype-<version>-linux-x86_64.tar.gz`.
+
+### From source (developers)
+
+#### Linux (Ubuntu / GNOME Wayland)
 ```bash
 git clone https://github.com/uriva/retype.git
 cd retype
@@ -48,7 +61,7 @@ cd retype
 ```
 This sets up a local Python venv (`numpy` + `wordfreq`), installs `~/.local/bin/retype`, adds a `70-retype.rules` udev rule (no logout needed, daemon runs unprivileged), and enables `retype.service`.
 
-### macOS
+#### macOS
 ```bash
 git clone https://github.com/uriva/retype.git
 cd retype
@@ -57,7 +70,7 @@ retype run
 ```
 Grant Accessibility permission to your terminal in **System Settings → Privacy & Security → Accessibility**. If macOS asks to **Quit & Reopen** Terminal, reopen it and run `retype run` again (keep that Terminal window open or minimized while using it). Make sure your Hebrew input source is standard **Hebrew** or **Hebrew - PC** (not Hebrew - QWERTY).
 
-### Windows
+#### Windows
 ```powershell
 git clone https://github.com/uriva/retype.git
 cd retype

@@ -319,8 +319,8 @@ def _cmd_update(args: argparse.Namespace) -> int:
     if repo_dir is None:
         print(
             "Error: retype is not running from a git checkout.\n"
-            "Update manually by re-cloning https://github.com/uriva/retype.git "
-            "or upgrading via pip.",
+            "Download the latest installer from https://github.com/uriva/retype/releases/latest\n"
+            "or update manually by re-cloning https://github.com/uriva/retype.git.",
             file=sys.stderr,
         )
         return 1
@@ -484,9 +484,17 @@ def _cmd_systemd(action: str) -> int:
 
 
 def main(argv: Optional[list[str]] = None) -> int:
+    from . import __version__
+
     parser = argparse.ArgumentParser(
         prog="retype",
         description="Automatic keyboard layout switcher (Linux, macOS, Windows).",
+    )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 

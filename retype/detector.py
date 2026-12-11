@@ -1806,7 +1806,9 @@ class LanguageDetector:
         self.ignore_words: Set[str] = load_ignore_words()
 
         if models_dir is None:
-            models_dir = Path(__file__).resolve().parent.parent / "models"
+            from .paths import default_models_dir
+
+            models_dir = default_models_dir()
         self._models_dir = models_dir
         self._lms: Dict[str, NeuralCharLM] = {}
         self._prefixes: Dict[str, Set[str]] = {}

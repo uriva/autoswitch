@@ -152,12 +152,16 @@ class TrayController:
         set_minor_typo_correction: Callable[[bool], None],
         set_toggle_hotkey: Callable[[str], None],
         request_quit: Callable[[], None],
+        set_autostart: Optional[Callable[[bool], Any]] = None,
+        open_accessibility_settings: Optional[Callable[[], None]] = None,
     ) -> None:
         self.get_state = get_state
         self.set_enabled = set_enabled
         self.set_minor_typo_correction = set_minor_typo_correction
         self.set_toggle_hotkey = set_toggle_hotkey
         self.request_quit = request_quit
+        self.set_autostart = set_autostart
+        self.open_accessibility_settings = open_accessibility_settings
 
 
 class BaseTray:
@@ -276,6 +280,8 @@ _ID_TYPOS = 4
 _ID_HOTKEY_MENU = 5
 _ID_SEP2 = 6
 _ID_QUIT = 7
+_ID_AUTOSTART = 8
+_ID_OPEN_ACCESSIBILITY = 9
 _ID_HOTKEY_BASE = 100  # 100 + index in TOGGLE_HOTKEY_OPTIONS
 
 
@@ -422,6 +428,12 @@ class LinuxStatusNotifierTray(BaseTray):
                 "children-display": GLib.Variant("s", "submenu"),
                 "enabled": GLib.Variant("b", True),
             },
+            _ID_AUTOSTART: {
+                "label": GLib.Variant("s", "Start at Login"),
+                "toggle-type": GLib.Variant("s", "checkmark"),
+                "toggle-state": GLib.Variant("i", 1 if st.get("autostart_enabled", False) else 0),
+                "enabled": GLib.Variant("b", True),
+            },
             _ID_SEP2: {"type": GLib.Variant("s", "separator")},
             _ID_QUIT: {
                 "label": GLib.Variant("s", "Quit retype"),
@@ -444,15 +456,17 @@ class LinuxStatusNotifierTray(BaseTray):
         if depth != 0:
             next_depth = depth - 1 if depth > 0 else -1
             if item_id == _ID_ROOT:
+                st = self._ctrl.get_state()
                 child_ids = [
                     _ID_STATUS,
                     _ID_TOGGLE_ENABLED,
                     _ID_SEP1,
                     _ID_TYPOS,
                     _ID_HOTKEY_MENU,
-                    _ID_SEP2,
-                    _ID_QUIT,
                 ]
+                if self._ctrl.set_autostart is not None and st.get("autostart_supported"):
+                    child_ids.append(_ID_AUTOSTART)
+                child_ids.extend([_ID_SEP2, _ID_QUIT])
                 children = [
                     GLib.Variant("(ia{sv}av)", self._build_layout_variant(cid, next_depth, items))
                     for cid in child_ids
@@ -520,6 +534,9 @@ class LinuxStatusNotifierTray(BaseTray):
             self.refresh()
         elif item_id == _ID_TYPOS:
             self._ctrl.set_minor_typo_correction(not bool(st.get("minor_typo_correction", True)))
+            self.refresh()
+        elif item_id == _ID_AUTOSTART and self._ctrl.set_autostart is not None:
+            self._ctrl.set_autostart(not bool(st.get("autostart_enabled", False)))
             self.refresh()
         elif item_id == _ID_QUIT:
             self._ctrl.request_quit()
@@ -739,21 +756,33 @@ class MacMenuBarTray(BaseTray):
                 sep = msg(NSMenuItem, b"separatorItem")
                 msg(parent_menu, b"addItem:", sep, restype=None, argtypes=(ctypes.c_void_p,))
 
-            add_item(_ID_STATUS, "retype — Active", menu, clickable=False)
-            add_item(_ID_TOGGLE_ENABLED, "Pause retype", menu)
-            add_sep(menu)
-            add_item(_ID_TYPOS, "Minor Typo Fixes", menu)
+            initial_state = self._ctrl.get_state()
+            needs_acc = bool(initial_state.get("needs_accessibility", False))
 
-            hk_parent = add_item(_ID_HOTKEY_MENU, "Toggle Key", menu, clickable=False)
-            msg(hk_parent, b"setEnabled:", True, restype=None, argtypes=(ctypes.c_bool,))
-            submenu = msg(msg(NSMenu, b"alloc"), b"init")
-            msg(submenu, b"setAutoenablesItems:", False, restype=None, argtypes=(ctypes.c_bool,))
-            for idx, (_hk_id, hk_label) in enumerate(TOGGLE_HOTKEY_OPTIONS):
-                add_item(_ID_HOTKEY_BASE + idx, hk_label, submenu)
-            msg(hk_parent, b"setSubmenu:", submenu, restype=None, argtypes=(ctypes.c_void_p,))
+            if needs_acc:
+                add_item(_ID_STATUS, "retype — Accessibility permission needed", menu, clickable=False)
+                add_item(_ID_OPEN_ACCESSIBILITY, "Open Accessibility Settings…", menu)
+                add_sep(menu)
+                add_item(_ID_QUIT, "Quit retype", menu)
+            else:
+                add_item(_ID_STATUS, "retype — Active", menu, clickable=False)
+                add_item(_ID_TOGGLE_ENABLED, "Pause retype", menu)
+                add_sep(menu)
+                add_item(_ID_TYPOS, "Minor Typo Fixes", menu)
 
-            add_sep(menu)
-            add_item(_ID_QUIT, "Quit retype", menu)
+                hk_parent = add_item(_ID_HOTKEY_MENU, "Toggle Key", menu, clickable=False)
+                msg(hk_parent, b"setEnabled:", True, restype=None, argtypes=(ctypes.c_bool,))
+                submenu = msg(msg(NSMenu, b"alloc"), b"init")
+                msg(submenu, b"setAutoenablesItems:", False, restype=None, argtypes=(ctypes.c_bool,))
+                for idx, (_hk_id, hk_label) in enumerate(TOGGLE_HOTKEY_OPTIONS):
+                    add_item(_ID_HOTKEY_BASE + idx, hk_label, submenu)
+                msg(hk_parent, b"setSubmenu:", submenu, restype=None, argtypes=(ctypes.c_void_p,))
+
+                if self._ctrl.set_autostart is not None and initial_state.get("autostart_supported"):
+                    add_item(_ID_AUTOSTART, "Start at Login", menu)
+
+                add_sep(menu)
+                add_item(_ID_QUIT, "Quit retype", menu)
 
             msg(self._status_item, b"setMenu:", menu, restype=None, argtypes=(ctypes.c_void_p,))
             self._menu = menu
@@ -767,11 +796,16 @@ class MacMenuBarTray(BaseTray):
 
     def _handle_action(self, tag: int) -> None:
         st = self._ctrl.get_state()
-        if tag == _ID_TOGGLE_ENABLED:
+        if tag == _ID_OPEN_ACCESSIBILITY and self._ctrl.open_accessibility_settings is not None:
+            self._ctrl.open_accessibility_settings()
+        elif tag == _ID_TOGGLE_ENABLED:
             self._ctrl.set_enabled(not bool(st.get("enabled", True)))
             self.refresh()
         elif tag == _ID_TYPOS:
             self._ctrl.set_minor_typo_correction(not bool(st.get("minor_typo_correction", True)))
+            self.refresh()
+        elif tag == _ID_AUTOSTART and self._ctrl.set_autostart is not None:
+            self._ctrl.set_autostart(not bool(st.get("autostart_enabled", False)))
             self.refresh()
         elif tag == _ID_QUIT:
             self._ctrl.request_quit()
@@ -787,12 +821,16 @@ class MacMenuBarTray(BaseTray):
         msg = self._msg
         nsstr = self._nsstr
         st = self._ctrl.get_state()
+        button = msg(self._status_item, b"button")
+        if st.get("needs_accessibility"):
+            if button:
+                msg(button, b"setTitle:", nsstr("אA !"), restype=None, argtypes=(ctypes.c_void_p,))
+            return
         enabled = bool(st.get("enabled", True))
         typos = bool(st.get("minor_typo_correction", True))
         hotkey = str(st.get("toggle_hotkey", "double_rshift"))
         layout = str(st.get("layout") or "?")
 
-        button = msg(self._status_item, b"button")
         if button:
             title = "אA" if enabled else "⏸ אA"
             msg(button, b"setTitle:", nsstr(title), restype=None, argtypes=(ctypes.c_void_p,))
@@ -824,6 +862,14 @@ class MacMenuBarTray(BaseTray):
             restype=None,
             argtypes=(ctypes.c_void_p,),
         )
+        if _ID_AUTOSTART in self._items:
+            msg(
+                self._items[_ID_AUTOSTART],
+                b"setState:",
+                1 if st.get("autostart_enabled", False) else 0,
+                restype=None,
+                argtypes=(ctypes.c_long,),
+            )
         for idx, (hk_id, _hk_label) in enumerate(TOGGLE_HOTKEY_OPTIONS):
             msg(
                 self._items[_ID_HOTKEY_BASE + idx],
@@ -885,6 +931,7 @@ class WindowsSystemTray(BaseTray):
         self._ctrl = ctrl
         self._hwnd = 0
         self._thread: Optional[threading.Thread] = None
+        self._stopping = False
         self._WM_TRAY = 0x0400 + 20
         self._WM_REFRESH = 0x0400 + 21
 
@@ -974,6 +1021,9 @@ class WindowsSystemTray(BaseTray):
                 WM_RBUTTONUP = 0x0205
                 WM_LBUTTONUP = 0x0202
                 WM_DESTROY = 0x0002
+                WM_CLOSE = 0x0010
+                WM_QUERYENDSESSION = 0x0011
+                WM_ENDSESSION = 0x0016
                 MF_STRING = 0x0000
                 MF_SEPARATOR = 0x0800
                 MF_GRAYED = 0x0001
@@ -1035,6 +1085,13 @@ class WindowsSystemTray(BaseTray):
                         hsub,
                         f"Toggle Key ({toggle_hotkey_label(hotkey)})",
                     )
+                    if self._ctrl.set_autostart is not None and st.get("autostart_supported"):
+                        user32.AppendMenuW(
+                            hmenu,
+                            MF_STRING | (MF_CHECKED if st.get("autostart_enabled", False) else 0),
+                            _ID_AUTOSTART,
+                            "Start at Login",
+                        )
                     user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
                     user32.AppendMenuW(hmenu, MF_STRING, _ID_QUIT, "Quit retype")
 
@@ -1053,6 +1110,9 @@ class WindowsSystemTray(BaseTray):
                     elif cmd == _ID_TYPOS:
                         self._ctrl.set_minor_typo_correction(not typos)
                         update_nid(hwnd, NIM_MODIFY)
+                    elif cmd == _ID_AUTOSTART and self._ctrl.set_autostart is not None:
+                        self._ctrl.set_autostart(not bool(st.get("autostart_enabled", False)))
+                        update_nid(hwnd, NIM_MODIFY)
                     elif cmd == _ID_QUIT:
                         self._ctrl.request_quit()
                     elif _ID_HOTKEY_BASE <= cmd < _ID_HOTKEY_BASE + len(TOGGLE_HOTKEY_OPTIONS):
@@ -1065,6 +1125,17 @@ class WindowsSystemTray(BaseTray):
                         return 0
                     if msg_id == self._WM_REFRESH:
                         update_nid(hwnd, NIM_MODIFY)
+                        return 0
+                    if msg_id == WM_QUERYENDSESSION:
+                        return 1
+                    if msg_id == WM_ENDSESSION:
+                        if wparam:
+                            self._ctrl.request_quit()
+                        return 0
+                    if msg_id == WM_CLOSE:
+                        if not self._stopping:
+                            self._ctrl.request_quit()
+                        user32.DestroyWindow(hwnd)
                         return 0
                     if msg_id == WM_DESTROY:
                         nid = NOTIFYICONDATAW()
@@ -1121,6 +1192,7 @@ class WindowsSystemTray(BaseTray):
 
     def stop(self) -> None:
         if self._hwnd and sys.platform == "win32":
+            self._stopping = True
             try:
                 import ctypes
 
