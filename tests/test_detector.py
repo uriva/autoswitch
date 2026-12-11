@@ -6364,6 +6364,61 @@ class TestDetector(unittest.TestCase):
                 f"False positive context fix on {prev_w} {w1!r} {w2!r}",
             )
 
+    def test_three_char_reversal_rollover_and_safety(self) -> None:
+        """3-char reversal (non-adjacent swap across 1 letter: abc -> cba) recovery
+        for strictly-OOV lowercase English words ('ohsuld' -> 'should', 'uowld' -> 'would',
+        'orpject' -> 'project', 'orpblem' -> 'problem', 'ihwch' -> 'which', 'ehwre' -> 'where'),
+        while strictly protecting TitleCase/UPPER/filenames, real words, slang, names,
+        Hebrew transliterations, foreign/rare words, ambiguous DL=1 rivals, and code IDs."""
+        for typed, exp in [
+            ("ohsuld", "should"),
+            ("ohsuld.", "should."),
+            ("(ohsuld)", "(should)"),
+            ("shluod", "should"),
+            ("uowld", "would"),
+            ("uocld", "could"),
+            ("ihwch", "which"),
+            ("ihtnk", "think"),
+            ("ihtng", "thing"),
+            ("ehwre", "where"),
+            ("ehtir", "their"),
+            ("orpject", "project"),
+            ("orpblem", "problem"),
+            ("devepol", "develop"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected 3-char reversal fix for {typed!r} -> {exp!r}")
+            self.assertEqual(res.kind, "rollover")
+            self.assertEqual(res.to_text, exp)
+
+        for safe in (
+            # TitleCase / ALL-CAPS / filenames
+            "Ohsuld", "OHSULD", "ohsuld.py", "ohsuld.md",
+            "Uowld", "UOWLD", "uowld.txt",
+            "Orpject", "ORPJECT", "orpject.json",
+            # Real words, slang, Hebrew transliterations, and names
+            "should", "sababa", "yalla", "balagan", "tachles", "chutzpa",
+            "shakshuka", "neshama", "nitzan", "yonatan", "herzliya", "raanana",
+            # Borderline foreign/rare/proper names & ambiguous DL=1 rivals
+            "deveci", "domnia", "engega", "poleci", "bronek", "inveti",
+            "sedert", "cemara", "joiden", "macera", "aludt", "velel",
+            "siyang", "waldek", "samter", "aelst", "rerutn", "ehtre",
+            # Productive morphology and code identifiers
+            "prerape", "actsers", "fgets", "fstat", "ctime", "uinput",
+            "duckdb", "instantdb", "pthread", "strtok", "memcpy", "ioctl", "sysctl",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                f"False positive 3-char reversal fix on {safe!r}",
+            )
+
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("ohsuld", "us"), "us", _filename_stem=True
+            ),
+            "Filename stem 'ohsuld' must stay untouched",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
