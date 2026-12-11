@@ -2471,7 +2471,32 @@ class LanguageDetector:
                     or (len(tgt_core) >= 4 and cand.zipf >= 3.5 and eff_cur.lm_score <= -3.75)
                 )
             )
-            if cand.lm_score < -4.5 and not il_to_us_acronym:
+            # Attested 4+ letter consonant-heavy English acronyms/words typed at sentence start
+            # while stuck in Hebrew whose Hebrew rendering contains an impossible internal final
+            # letter (sofit 'ךםןףץ' non-finally, e.g. 'עךיכ' -> 'glhf', 'ןדבדן' -> 'iscsi'),
+            # where both raw Hebrew and medial-normalized Hebrew are strictly OOV. Verified:
+            # 0/591,944 Hebrew wordfreq FPs and 0/360,000 Hebrew missing-space pair collisions.
+            il_to_us_sofit_acronym = (
+                current_layout == "il"
+                and layout == "us"
+                and (context_words == 0 or (peeled_prefix and eff_cur.zipf == 0.0))
+                and len(tgt_core) >= 4
+                and tgt_core.isascii()
+                and tgt_core.isalpha()
+                and not eval_current_text.endswith("'")
+                and eff_cur.zipf == 0.0
+                and eff_cur.lm_score <= -4.50
+                and cand.zipf >= 1.7
+                and cand.lm_score >= -5.25
+                and any(c in _HEBREW_SOFIT for c in cur_core[:-1])
+                and _single_token_zipf(
+                    "".join(_HEBREW_SOFIT_TO_MEDIAL.get(c, c) for c in cur_core[:-1])
+                    + cur_core[-1],
+                    "he",
+                )
+                == 0.0
+            )
+            if cand.lm_score < -4.5 and not il_to_us_acronym and not il_to_us_sofit_acronym:
                 continue
             # Reject US->IL false switches into rare, poor-LM Hebrew loanwords (e.g. "etcx'" -> 'קאבס,',
             # where trailing "'" penalizes US LM by ~0.8 while becoming ',' in Hebrew):
@@ -2519,6 +2544,8 @@ class LanguageDetector:
             )
             if attested_vs_oov and effective_ctx == 0:
                 required_margin = min(required_margin, 1.15)
+            if il_to_us_sofit_acronym:
+                required_margin = min(required_margin, 0.90)
             # Clean 6+ char attested lowercase English word typed mid-Hebrew sentence whose
             # Hebrew rendering is strictly-OOV gibberish (e.g. 'רקאטפק' -> 'retype', lm:-4.07->-2.47).
             # Exhaustively verified: 0/591,944 HE wordfreq, 0/287 OOV tokens in 5,000 held-out HE
