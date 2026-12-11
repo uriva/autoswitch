@@ -6359,6 +6359,22 @@ class TestEnglishOnlyMode(unittest.TestCase):
         self.assertIn("-> 'you'", out)
         self.assertIn("[us typo:", out)
 
+    def test_three_char_reversal_rollover_daemon_replay_and_safety(self) -> None:
+        """End-to-end daemon replay for 3-char reversal rollovers (abc -> cba) using
+        clean synthetic sentences, while preserving TitleCase, slang, and filenames."""
+        for typed_sentence, expected in [
+            ("this new plan ohsuld work cleanly", "this new plan should work cleanly "),
+            ("we uowld fix this orpblem fast", "we would fix this problem fast "),
+            ("Ohsuld and sababa stay in ohsuld.py", "Ohsuld and sababa stay in ohsuld.py "),
+        ]:
+            with self.subTest(sentence=typed_sentence):
+                d, dm = self._make_single_layout_daemon(passthrough=True)
+                for w in typed_sentence.split(" "):
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d.text, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
