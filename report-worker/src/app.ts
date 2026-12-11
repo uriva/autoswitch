@@ -4,6 +4,7 @@ import {
   type ChaffScreeningConfig,
 } from "./screening.ts";
 import type {
+  LatestReleaseInfo,
   ReportRecord,
   ReportStatus,
   ReportStore,
@@ -16,11 +17,13 @@ import {
   validateReportPayload,
   ValidationError,
 } from "./validation.ts";
+import { buildReleaseInfo, isVersionOutdated } from "./version.ts";
 
 export interface AppConfig {
   rateLimitSalt: string;
   maxReportsPerHourPerIp: number;
   maxReportsPerDayPerIp: number;
+  minAppVersion?: string;
   chaff: ChaffScreeningConfig;
 }
 
@@ -29,6 +32,7 @@ export interface AppDeps {
   config: AppConfig;
   now?: () => Date;
   generateId?: () => string;
+  getLatestRelease?: () => Promise<LatestReleaseInfo | null>;
   screenReport?: (
     payload: ValidatedReportPayload,
     config: ChaffScreeningConfig,
@@ -188,6 +192,34 @@ export async function handleRequest(
     return jsonResponse(
       { ok: false, error: "invalid_payload", message: "Invalid request payload" },
       400,
+    );
+  }
+
+  // 2b. Reject outdated app versions BEFORE dedup, AI screening, or D1 storage
+  // so users are prompted to update first (zero background checks during normal typing).
+  let latestRelease: LatestReleaseInfo | null = null;
+  if (deps.getLatestRelease) {
+    try {
+      latestRelease = await deps.getLatestRelease();
+    } catch {
+      latestRelease = null;
+    }
+  } else if (deps.config.minAppVersion) {
+    latestRelease = buildReleaseInfo(deps.config.minAppVersion);
+  }
+  if (latestRelease && isVersionOutdated(payload.app_version, latestRelease.version)) {
+    return jsonResponse(
+      {
+        ok: false,
+        status: "outdated_version",
+        error: "outdated_version",
+        current_version: payload.app_version,
+        latest_version: latestRelease.version,
+        download_url: latestRelease.download_url,
+        release_url: latestRelease.release_url,
+        message: `Please update retype to ${latestRelease.version} before reporting — this issue may already be fixed.`,
+      },
+      426,
     );
   }
 

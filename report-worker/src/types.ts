@@ -105,6 +105,12 @@ export interface ReportStore {
   ): Promise<RateLimitResult>;
 }
 
+export interface LatestReleaseInfo {
+  version: string;
+  download_url: string;
+  release_url: string;
+}
+
 export interface WorkerEnv {
   REPORTS_DB: D1Database;
   GEMINI_API_KEY?: string;
@@ -114,4 +120,6 @@ export interface WorkerEnv {
   RATE_LIMIT_SALT?: string;
   MAX_REPORTS_PER_HOUR_PER_IP?: string;
   MAX_REPORTS_PER_DAY_PER_IP?: string;
+  RELEASE_REPO?: string;
+  MIN_APP_VERSION?: string;
 }

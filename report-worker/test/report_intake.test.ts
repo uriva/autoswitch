@@ -21,6 +21,13 @@ import {
 } from "../src/screening.ts";
 import { MemoryReportStore } from "../src/store.ts";
 import { validateReportPayload } from "../src/validation.ts";
+import {
+  clearReleaseCache,
+  compareSemver,
+  getCachedLatestRelease,
+  isVersionOutdated,
+  parseSemver,
+} from "../src/version.ts";
 
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
@@ -599,15 +606,21 @@ test("screening context covers Hebrew typos and mixed English/Hebrew layout mist
   })();
 });
 
-test("structural privacy guard: worker source contains zero GitHub API code and wrangler.jsonc keeps placeholder DB ID", () => {
+test("structural privacy guard: worker never posts user reports to GitHub and wrangler.jsonc keeps placeholder DB ID", () => {
   const srcDir = fileURLToPath(new URL("../src", import.meta.url));
   const files = fs.readdirSync(srcDir);
   assert.equal(files.includes("github.ts"), false, "src/github.ts must not exist");
   for (const file of files) {
     const content = fs.readFileSync(path.join(srcDir, file), "utf8");
-    assert.equal(content.includes("api.github.com"), false, `${file} must not reference GitHub API`);
+    if (file !== "version.ts") {
+      assert.equal(content.includes("api.github.com"), false, `${file} must not reference GitHub API`);
+    } else {
+      assert.equal(content.includes("/releases/latest"), true, "version.ts may only read latest release metadata");
+      assert.equal(content.includes("POST"), false, "version.ts must be strictly read-only GET");
+    }
     assert.equal(content.includes("GITHUB_TOKEN"), false, `${file} must not reference GITHUB_TOKEN`);
     assert.equal(content.includes("GITHUB_REPO"), false, `${file} must not reference GITHUB_REPO`);
+    assert.equal(/\/issues\b/.test(content), false, `${file} must not call GitHub issues endpoint`);
   }
   const wranglerConfig = fs.readFileSync(
     fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)),
@@ -618,6 +631,7 @@ test("structural privacy guard: worker source contains zero GitHub API code and 
     "wrangler.jsonc must keep REPLACE_WITH_D1_DATABASE_ID placeholder",
   );
   assert.equal(wranglerConfig.includes("GITHUB_REPO"), false);
+  assert.equal(wranglerConfig.includes("GITHUB_TOKEN"), false);
 });
 
 test("accepts exact retype/report_client.py wire payload including empty recent_decisions_summary and charset header", async () => {
@@ -840,4 +854,160 @@ test("high-genuine low-risk report is not rejected on uncertain spam_or_irreleva
     const saved = store.listAll()[2];
     assert.equal(saved?.status, "rejected_spam");
   })();
+});
+
+test("semver comparison and GitHub latest release cache work and fail open on errors", async () => {
+  clearReleaseCache();
+  assert.deepEqual(parseSemver("v0.2.0"), [0, 2, 0]);
+  assert.equal(compareSemver([0, 1, 0], [0, 2, 0]), -1);
+  assert.equal(compareSemver([0, 2, 0], [0, 2, 0]), 0);
+  assert.equal(compareSemver([0, 2, 1], [0, 2, 0]), 1);
+  assert.equal(isVersionOutdated("0.1.0", "0.2.0"), true);
+  assert.equal(isVersionOutdated("0.2.0", "0.2.0"), false);
+  assert.equal(isVersionOutdated("0.3.0", "0.2.0"), false);
+  assert.equal(isVersionOutdated("dev-build", "0.2.0"), false);
+
+  let fetchCalls = 0;
+  const mockFetch = (async () => {
+    fetchCalls += 1;
+    return new Response(
+      JSON.stringify({
+        tag_name: "v0.2.0",
+        html_url: "https://github.com/uriva/retype/releases/tag/v0.2.0",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as unknown as typeof fetch;
+
+  const r1 = await getCachedLatestRelease("uriva/retype", { fetchImpl: mockFetch, nowMs: 1_000 });
+  const r2 = await getCachedLatestRelease("uriva/retype", { fetchImpl: mockFetch, nowMs: 2_000 });
+  assert.equal(fetchCalls, 1);
+  assert.equal(r1?.version, "0.2.0");
+  assert.equal(r2?.release_url, "https://github.com/uriva/retype/releases/tag/v0.2.0");
+
+  // After TTL expires, failing upstream falls back to stale cached release
+  const failingFetch = (async () => {
+    throw new Error("network down");
+  }) as unknown as typeof fetch;
+  const r3 = await getCachedLatestRelease("uriva/retype", {
+    fetchImpl: failingFetch,
+    nowMs: 1_000 + 11 * 60 * 1000,
+  });
+  assert.equal(r3?.version, "0.2.0");
+
+  // Fresh cache miss on network error fails open (returns null)
+  clearReleaseCache();
+  const r4 = await getCachedLatestRelease("uriva/retype", { fetchImpl: failingFetch, nowMs: 5_000 });
+  assert.equal(r4, null);
+});
+
+test("outdated app_version returns HTTP 426 without calling AI screening or writing to D1", async () => {
+  const store = new MemoryReportStore();
+  let screenCalls = 0;
+  const deps: AppDeps = {
+    store,
+    config: makeConfig(),
+    getLatestRelease: async () => ({
+      version: "0.2.0",
+      release_url: "https://github.com/uriva/retype/releases/tag/v0.2.0",
+      download_url: "https://retype.uriv.me",
+    }),
+    screenReport: async () => {
+      screenCalls += 1;
+      return {
+        accepted: true,
+        verdict: "safe",
+        reason: "ok",
+        category: "missed_typo",
+      };
+    },
+  };
+
+  // Outdated 0.1.0 is blocked cleanly before AI screening & D1 storage
+  const oldRes = await handleRequest(
+    makeReportRequest(
+      {
+        sentence: "this typo was missed",
+        layout: "us",
+        app_version: "0.1.0",
+        os: "linux",
+        pii_verified_local: true,
+      },
+      { ip: "198.51.100.111" },
+    ),
+    deps,
+  );
+  assert.equal(oldRes.status, 426);
+  const oldBody = (await oldRes.json()) as Record<string, unknown>;
+  assert.equal(oldBody.ok, false);
+  assert.equal(oldBody.status, "outdated_version");
+  assert.equal(oldBody.error, "outdated_version");
+  assert.equal(oldBody.latest_version, "0.2.0");
+  assert.equal(oldBody.download_url, "https://retype.uriv.me");
+  assert.equal(screenCalls, 0);
+  assert.equal(store.listAll().length, 0);
+
+  // Current 0.2.0 proceeds normally through screening and storage
+  const curRes = await handleRequest(
+    makeReportRequest(
+      {
+        sentence: "this typo was missed on latest",
+        layout: "us",
+        app_version: "0.2.0",
+        os: "linux",
+        pii_verified_local: true,
+      },
+      { ip: "198.51.100.112" },
+    ),
+    deps,
+  );
+  assert.equal(curRes.status, 201);
+  assert.equal(screenCalls, 1);
+  assert.equal(store.listAll().length, 1);
+
+  // Newer dev version 0.3.0 also proceeds normally
+  const devRes = await handleRequest(
+    makeReportRequest(
+      {
+        sentence: "testing from newer dev version",
+        layout: "us",
+        app_version: "0.3.0",
+        os: "macos",
+        pii_verified_local: true,
+      },
+      { ip: "198.51.100.113" },
+    ),
+    deps,
+  );
+  assert.equal(devRes.status, 201);
+  assert.equal(screenCalls, 2);
+});
+
+test("version gate fails open when latest release lookup returns null", async () => {
+  const store = new MemoryReportStore();
+  const res = await handleRequest(
+    makeReportRequest(
+      {
+        sentence: "release lookup unavailable right now",
+        layout: "us",
+        app_version: "0.1.0",
+        os: "windows",
+        pii_verified_local: true,
+      },
+      { ip: "198.51.100.114" },
+    ),
+    {
+      store,
+      config: makeConfig(),
+      getLatestRelease: async () => null,
+      screenReport: async () => ({
+        accepted: true,
+        verdict: "safe",
+        reason: "ok",
+        category: "missed_typo",
+      }),
+    },
+  );
+  assert.equal(res.status, 201);
+  assert.equal(store.listAll().length, 1);
 });

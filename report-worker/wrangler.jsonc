@@ -12,6 +12,7 @@
   ],
   "vars": {
     "DECISION_PROVIDER": "gemini",
+    "RELEASE_REPO": "uriva/retype",
     "MAX_REPORTS_PER_HOUR_PER_IP": "10",
     "MAX_REPORTS_PER_DAY_PER_IP": "30"
   },

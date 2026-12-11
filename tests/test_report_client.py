@@ -22,7 +22,9 @@ from retype.pii import check_pii, is_safe_to_upload
 from retype.report_client import (
     DEFAULT_REPORT_ENDPOINT,
     REPORT_ENV_VAR,
+    ReportUploadResult,
     build_report_payload,
+    format_update_notification,
     prepare_report_upload,
     resolve_report_endpoint,
     submit_report,
@@ -631,6 +633,79 @@ class TestDaemonZeroNetworkAndUsageHint(unittest.TestCase):
             with mock.patch.dict(os.environ, {}, clear=True):
                 # Should not raise in headless/CI environments
                 daemon._send_notification("test notification")
+
+    def test_outdated_version_http_426_parses_and_prompts_user_to_update(self) -> None:
+        class _OutdatedHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("Content-Length", "0"))
+                _ = self.rfile.read(length)
+                body = json.dumps({
+                    "ok": False,
+                    "status": "outdated_version",
+                    "error": "outdated_version",
+                    "current_version": "0.1.0",
+                    "latest_version": "0.2.0",
+                    "release_url": "https://github.com/uriva/retype/releases/tag/v0.2.0",
+                    "download_url": "https://retype.uriv.me",
+                    "message": "Please update retype to 0.2.0 before reporting — this issue may already be fixed.",
+                }).encode("utf-8")
+                self.send_response(426)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), _OutdatedHandler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            endpoint = f"http://127.0.0.1:{server.server_address[1]}/v1/report"
+            res = submit_report(
+                {
+                    "sentence": "this typo was missed",
+                    "layout": "us",
+                    "app_version": "0.1.0",
+                    "os": "linux",
+                    "recent_decisions_summary": "",
+                },
+                endpoint=endpoint,
+                timeout=3.0,
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+
+        self.assertFalse(res.uploaded)
+        self.assertEqual(res.status, "outdated_version")
+        self.assertEqual(res.http_status, 426)
+        self.assertEqual(res.latest_version, "0.2.0")
+        self.assertEqual(res.download_url, "https://retype.uriv.me")
+
+        installer_msg = format_update_notification(res, current_version="0.1.0", frozen=True)
+        self.assertIn("0.2.0", installer_msg)
+        self.assertIn("https://retype.uriv.me", installer_msg)
+
+        git_msg = format_update_notification(
+            res, current_version="0.1.0", frozen=False, platform_str="linux"
+        )
+        self.assertIn("retype update", git_msg)
+
+        win_git_msg = format_update_notification(
+            res, current_version="0.1.0", frozen=False, platform_str="win32"
+        )
+        self.assertIn("python -m retype update", win_git_msg)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            notices: list[tuple[str, int]] = []
+            daemon, _, _ = self._make_daemon(tmpdir, reporting_enabled=True)
+            daemon._notify = lambda msg, timeout_ms=1500: notices.append((msg, timeout_ms))
+            daemon._on_report_upload_done(res)
+            self.assertEqual(len(notices), 1)
+            self.assertIn("0.2.0", notices[0][0])
+            self.assertGreaterEqual(notices[0][1], 5000)
 
 
 if __name__ == "__main__":
