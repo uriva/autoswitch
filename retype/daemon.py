@@ -27,7 +27,12 @@ from .config import (
 )
 from .detector import LanguageDetector, TypoDecision
 from .input_io import RawKeyEvent
-from .report_client import prepare_report_upload, submit_report_async
+from .report_client import (
+    ReportUploadResult,
+    format_update_notification,
+    prepare_report_upload,
+    submit_report_async,
+)
 from .keycodes import (
     ALT_KEYS,
     CTRL_KEYS,
@@ -3229,7 +3234,11 @@ class RetypeDaemon:
                 self._report_uploader(prep.payload, prep.endpoint)
                 upload_status = "submitted"
             elif self._owns_vkbd:
-                submit_report_async(prep.payload, endpoint=prep.endpoint)
+                submit_report_async(
+                    prep.payload,
+                    endpoint=prep.endpoint,
+                    on_done=self._on_report_upload_done,
+                )
                 upload_status = "queued"
             else:
                 upload_status = "local_only"
@@ -3251,6 +3260,12 @@ class RetypeDaemon:
         else:
             self._notify(f"Saved issue #{saved['id']} ({n_dec} dec, {n_ev} ev): {saved['summary']}")
         return saved
+
+    def _on_report_upload_done(self, result: ReportUploadResult) -> None:
+        if result.status == "outdated_version":
+            prompt = format_update_notification(result)
+            log.info("Update required before reporting: %s", prompt)
+            self._notify(prompt, timeout_ms=8000)
 
     def _track_double_tap_state(
         self, hotkey_id: str, state: _DoubleTapState, code: int, val: int

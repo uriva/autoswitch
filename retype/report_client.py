@@ -23,12 +23,14 @@ from typing import Any, Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
 from . import __version__
+from .paths import is_frozen
 from .pii import check_decision_summary_pii, check_pii
 from .reports import extract_contextual_sentence, summarize_recent_decisions
 
 log = logging.getLogger("retype.report_client")
 
 DEFAULT_REPORT_ENDPOINT = "https://reports.retype.uriv.me/v1/report"
+DEFAULT_DOWNLOAD_URL = "https://retype.uriv.me"
 REPORT_TIMEOUT_S = 5.0
 REPORT_ENV_VAR = "RETYPE_REPORT_URL"
 MAX_WIRE_SENTENCE_CHARS = 500
@@ -48,10 +50,69 @@ class ReportPreparation:
 @dataclass(frozen=True)
 class ReportUploadResult:
     uploaded: bool
-    status: str  # "uploaded", "blocked_pii", "empty", "invalid_endpoint", "http_error", "network_error"
+    status: str  # "uploaded", "outdated_version", "blocked_pii", "empty", "invalid_endpoint", "http_error", "network_error"
     http_status: Optional[int] = None
     error: str = ""
     pii_reasons: List[str] = field(default_factory=list)
+    latest_version: str = ""
+    download_url: str = ""
+    server_message: str = ""
+
+
+def format_update_notification(
+    result: ReportUploadResult,
+    *,
+    current_version: Optional[str] = None,
+    frozen: Optional[bool] = None,
+    platform_str: Optional[str] = None,
+) -> str:
+    """Build a clear desktop notification when report intake asks the user to update first."""
+    latest = (result.latest_version or "").strip()
+    url = (result.download_url or DEFAULT_DOWNLOAD_URL).strip()
+    cur = (current_version or __version__).strip()
+    is_pkg = is_frozen() if frozen is None else bool(frozen)
+    plat = sys.platform if platform_str is None else platform_str
+    ver_label = f"v{latest}" if latest and not latest.lower().startswith("v") else (latest or "a newer version")
+    if is_pkg:
+        return (
+            f"Retype {ver_label} is available (you have {cur}). "
+            f"Download the latest installer at {url} and report again if this still happens."
+        )
+    cmd = "python -m retype update" if plat == "win32" else "retype update"
+    return (
+        f"Retype {ver_label} is available (you have {cur}). "
+        f"Run '{cmd}' (or download at {url}) and report again if this still happens."
+    )
+
+
+def _parse_outdated_response(raw_bytes: bytes, status_code: Optional[int]) -> Optional[ReportUploadResult]:
+    if not raw_bytes:
+        if status_code == 426:
+            return ReportUploadResult(
+                uploaded=False,
+                status="outdated_version",
+                http_status=426,
+                download_url=DEFAULT_DOWNLOAD_URL,
+            )
+        return None
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    except (ValueError, TypeError):
+        parsed = None
+    if isinstance(parsed, dict) and (
+        parsed.get("status") == "outdated_version"
+        or parsed.get("error") == "outdated_version"
+        or status_code == 426
+    ):
+        return ReportUploadResult(
+            uploaded=False,
+            status="outdated_version",
+            http_status=int(status_code) if status_code is not None else None,
+            latest_version=str(parsed.get("latest_version") or "").strip(),
+            download_url=str(parsed.get("download_url") or DEFAULT_DOWNLOAD_URL).strip(),
+            server_message=str(parsed.get("message") or "").strip(),
+        )
+    return None
 
 
 def normalized_os_name(platform_str: Optional[str] = None) -> str:
@@ -224,6 +285,16 @@ def submit_report(
     try:
         with urllib.request.urlopen(req, timeout=float(timeout)) as resp:
             status_code = getattr(resp, "status", None) or resp.getcode()
+            raw_resp = b""
+            try:
+                raw_resp = resp.read(4096) or b""
+            except Exception:
+                raw_resp = b""
+            outdated = _parse_outdated_response(
+                raw_resp, int(status_code) if status_code is not None else None
+            )
+            if outdated is not None:
+                return outdated
             if status_code is not None and 200 <= int(status_code) < 300:
                 return ReportUploadResult(
                     uploaded=True,
@@ -237,6 +308,18 @@ def submit_report(
                 error=f"Unexpected HTTP status {status_code}",
             )
     except urllib.error.HTTPError as exc:
+        err_body = b""
+        try:
+            err_body = exc.read(4096) or b""
+        except Exception:
+            err_body = b""
+        outdated = _parse_outdated_response(err_body, int(exc.code))
+        if outdated is not None:
+            log.info(
+                "Issue report skipped: newer retype version available (%s)",
+                outdated.latest_version or "unknown",
+            )
+            return outdated
         log.debug("Issue report upload returned HTTP %s: %s", exc.code, exc)
         return ReportUploadResult(
             uploaded=False,
