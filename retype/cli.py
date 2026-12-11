@@ -483,7 +483,18 @@ def _cmd_systemd(action: str) -> int:
     return rc
 
 
+def _ensure_utf8_stdio() -> None:
+    """Reconfigure stdout/stderr to UTF-8 so Hebrew output works on Windows cp1252."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: Optional[list[str]] = None) -> int:
+    _ensure_utf8_stdio()
     from . import __version__
 
     parser = argparse.ArgumentParser(

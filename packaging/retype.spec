@@ -140,7 +140,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=is_linux,
-    disable_windowed_traceback=False,
+    disable_windowed_traceback=True,
     argv_emulation=False,
     icon=icon_path,
 )
