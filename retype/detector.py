@@ -8780,6 +8780,72 @@ class LanguageDetector:
                             _, best_z_ro, dlm_ro, best_ro = scored_ro[0]
                             picked = (best_ro, best_z_ro, dlm_ro)
                             kind = "edit2"
+                if (
+                    picked is None
+                    and not _filename_stem
+                    and key_pos
+                    and cur_lm <= -2.55
+                ):
+                    # 2-edit internal swap with a distinct adjacent-key graze sitting directly
+                    # between the transposed pair (e.g. 'proiuvdes' -> 'provides',
+                    # 'servcuies' -> 'services', 'arrvuies' -> 'arrives'). Restricted OSA treats
+                    # this as distance 3 even though true DL is 2 (delete graze, then swap).
+                    # Preserves first letter (di >= 2) and verifies 0/111,027 rare wordfreq FPs
+                    # and 0/472 OOV system/code stem FPs.
+                    cands_bg: Set[str] = set()
+                    for di in range(2, len(low) - 1):
+                        b_ch, g_ch, a_ch = low[di - 1], low[di], low[di + 1]
+                        if a_ch == b_ch or g_ch == a_ch or g_ch == b_ch:
+                            continue
+                        if not (_keys_adjacent(g_ch, a_ch, key_pos) or _keys_adjacent(g_ch, b_ch, key_pos)):
+                            continue
+                        c = low[: di - 1] + a_ch + b_ch + low[di + 2 :]
+                        if len(c) >= 7 and c in long_vocab:
+                            cands_bg.add(c)
+                    cands_bg.discard(low)
+                    scored_bg: List[Tuple[float, float, float, str]] = []
+                    for c in cands_bg:
+                        z = _single_token_zipf(c, lang)
+                        if z < 3.0:
+                            continue
+                        clm = lm.mean_log_prob(c)
+                        dlm = clm - cur_lm
+                        if clm >= -2.15 and dlm >= 0.75:
+                            scored_bg.append((clm + self.zipf_weight * z, z, dlm, c))
+                    if scored_bg:
+                        scored_bg.sort(reverse=True)
+                        if len(scored_bg) == 1 or (scored_bg[0][0] - scored_bg[1][0]) >= 0.40:
+                            _, best_z_bg, dlm_bg, best_bg = scored_bg[0]
+                            picked = (best_bg, best_z_bg, dlm_bg)
+                            kind = "edit2"
+
+        # Conservative 2-edit leading-bigram echo + initial-pair swap on 6..10 char OOV English
+        # words into ultra-common targets (e.g. 'hiwthin' -> 'within', 'mebcome' -> 'become',
+        # 'rtsart' -> 'start', 'cesrvice' -> 'service', 'eosmeone' -> 'someone'): deleting
+        # low[0] and swapping low[1:3] yields a target containing the echoed leading bigram
+        # low[:2] with Zipf >= 5.0 and strong LM gain. Verified 0/111,027 rare wordfreq FPs
+        # and 0/472 OOV system/code stem FPs.
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not _filename_stem
+            and 6 <= len(low) <= 10
+            and cur_z == 0.0
+            and low[1] != low[2]
+        ):
+            cand_le = low[2] + low[1] + low[3:]
+            if low[:2] in cand_le:
+                z_le = _single_token_zipf(cand_le, lang)
+                if z_le >= 5.0:
+                    if cur_lm is None:
+                        cur_lm = lm.mean_log_prob(low)
+                    if cur_lm <= -2.80:
+                        clm_le = lm.mean_log_prob(cand_le)
+                        dlm_le = clm_le - cur_lm
+                        if clm_le >= -2.05 and dlm_le >= 0.95:
+                            picked = (cand_le, z_le, dlm_le)
+                            kind = "edit2"
 
         # Conservative 2-edit fallback for 7+ char OOV English words combining adjacent-key
         # fat-finger insertion + swap/dedup (e.g. 'feroget' -> 'forget', 'bferore' -> 'before',

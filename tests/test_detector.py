@@ -7161,5 +7161,43 @@ class TestDetector(unittest.TestCase):
                 dec = self.det.detect(ks, "il", ["us", "il"], context_words=ctx)
                 self.assertIsNone(dec, f"False positive IL->US switch on {il_safe!r} (ctx={ctx})")
 
+    def test_between_graze_swap_and_lead_echo_head_swap_zero_fp(self) -> None:
+        """2-edit typos combining an internal swap with a between-pair adjacent-key graze
+        (e.g. 'proiuvdes' -> 'provides') or a leading-bigram echo + initial-pair swap
+        (e.g. 'hiwthin' -> 'within', 'mebcome' -> 'become') recover cleanly while
+        strictly protecting foreign surnames, rare English words, filenames, and code."""
+        positives = [
+            ("proiuvdes", "provides"),
+            ("arrvuies", "arrives"),
+            ("servcuies", "services"),
+            ("devcuies", "devices"),
+            ("survvuies", "survives"),
+            ("hiwthin", "within"),
+            ("mebcome", "become"),
+            ("rtsart", "start"),
+            ("eosmeone", "someone"),
+            ("ieblieve", "believe"),
+            ("cesrvice", "service"),
+            ("vesveral", "several"),
+        ]
+        for typed, expected in positives:
+            with self.subTest(pos=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(res, f"Expected 2-edit recovery for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        negatives = [
+            "huttner", "haselton", "oilwell", "marinho", "dazedly",
+            "figueras", "krisztina", "candeias", "delporte", "efteling", "cerastes",
+            "proiuvdes.py", "hiwthin.md", "PROIUVDES", "HIWTHIN",
+        ]
+        for safe in negatives:
+            with self.subTest(safe=safe):
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                    f"False positive 2-edit fix on {safe!r}",
+                )
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
