@@ -2,18 +2,25 @@
 
 `retype` runs as a local background keyboard utility, so you should be able to verify exactly what it sees, what it stores, and what it never sends anywhere.
 
-## 1. Zero Network Calls in the Daemon
+## 1. 100% Offline Normal Typing (Zero Background Network Calls)
 
-- **100% offline inference:** The daemon (`retype/daemon.py`), language detector (`retype/detector.py`), and pure-NumPy neural models (`retype/typo_model.py`, `retype/context_lm.py`, `models/*.npz`) make **zero** HTTP, TCP, or UDP network calls.
-- **No telemetry, no analytics, no cloud fallback:** Nothing you type ever leaves your machine.
-- **Local-only IPC:** On Unix systems, the daemon binds a local `AF_UNIX` control socket with owner-only `0o600` permissions (`retype/daemon.py`) strictly for local CLI commands (`retype status`, `retype toggle`, `retype pause`, `retype resume`).
-- **Explicit updates only:** The only command that touches the network is `retype update` (`retype/cli.py`), which runs `git pull --ff-only` when you explicitly invoke it.
+- **100% offline inference:** During normal typing, the daemon (`retype/daemon.py`), language detector (`retype/detector.py`), and pure-NumPy neural models (`retype/typo_model.py`, `retype/context_lm.py`, `models/*.npz`) make **zero** HTTP, TCP, or UDP network calls.
+- **No background telemetry, no analytics, no cloud fallback:** Nothing you type ever leaves your machine automatically.
+- **Local-only IPC:** On Unix systems, the daemon binds a local `AF_UNIX` control socket with owner-only `0o600` permissions (`retype/daemon.py`) strictly for local CLI commands (`retype status`, `retype toggle`, `retype pause`, `retype resume`, `retype reporting off`).
+- **Explicit user-triggered network actions only:** The only times `retype` touches the network are when you explicitly trigger:
+  1. **An issue report** via the report hotkey (**Double-tap Right Ctrl**, or `retype report`), and only after strict local privacy verification passes (details below).
+  2. **`retype update`** (`retype/cli.py`), which runs `git pull --ff-only` when you explicitly invoke it.
 
-## 2. Purely In-Memory Ring Buffer (Nothing Written to Disk by Default)
+## 2. In-Memory Ring Buffer & Explicit Hotkey Issue Reporting
 
 - While running, `retype` keeps a short, rolling **in-memory** buffer (`FlightRecorder` in `retype/reports.py`: capped at 480 raw key events / 80 decisions / 60 seconds) strictly in RAM.
-- **Nothing is written to disk** during normal typing.
-- The only time recent events are saved to disk is when **you explicitly trigger an issue capture** (Double-tap Right Ctrl, or `retype report`), which appends a local snapshot to `~/.config/retype/reports.jsonl` for your own inspection. It is never uploaded automatically.
+- **No typed text is written to disk** during normal typing. (`~/.config/retype/state.json` stores only a local correction counter and a boolean flag so the one-time notification introducing the report hotkey is shown at most once.)
+- When **you explicitly trigger an issue report** (Double-tap Right Ctrl or `retype report`):
+  1. A full local snapshot is appended to `~/.config/retype/reports.jsonl` for your own inspection.
+  2. Before any upload is attempted, `retype` extracts only a **bounded sentence snippet** around the recent word/mistake plus a concise summary of recent detector decisions, layout, OS, and app version — **never** the raw 60-second keystroke dump.
+  3. A **strict local personal-info verifier** (`retype/pii.py`) checks the snippet completely offline and **refuses upload** (keeping the report local-only) if it detects emails, phone numbers (international or Israeli), credit card numbers, Israeli IDs, SSNs, IP addresses, URLs with query/auth parameters, API keys/JWTs/secrets, user home paths, IBANs, or high-entropy password-like tokens.
+  4. Only if local verification passes — and `reporting_enabled` is enabled — is that minimal JSON snippet sent over HTTPS with a 5-second timeout in a background thread (`retype/report_client.py`).
+- **Disable uploads anytime:** Run `retype reporting off` (or set `"reporting_enabled": false` in `~/.config/retype/config.json`) to keep all explicit reports 100% local-only. You can also override the destination endpoint via `report_endpoint` in config or the `RETYPE_REPORT_URL` environment variable.
 
 ## 3. Honest Password-Field Behavior by OS
 

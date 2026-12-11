@@ -41,6 +41,54 @@ def reports_path() -> Path:
     return config_dir() / "reports.jsonl"
 
 
+def usage_state_path() -> Path:
+    return config_dir() / "state.json"
+
+
+REPORT_HINT_CORRECTION_THRESHOLD = 50
+
+
+@dataclass
+class UsageState:
+    """Minimal local-only usage state (counts only; never stores typed text)."""
+
+    correction_count: int = 0
+    report_hint_shown: bool = False
+
+    @classmethod
+    def load(cls, path: Path | None = None) -> "UsageState":
+        target = usage_state_path() if path is None else path
+        if not target.is_file():
+            return cls()
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except Exception:
+            return cls()
+        if not isinstance(data, dict):
+            return cls()
+        try:
+            count = max(0, int(data.get("correction_count", 0)))
+        except (TypeError, ValueError):
+            count = 0
+        shown = bool(data.get("report_hint_shown", False))
+        return cls(correction_count=count, report_hint_shown=shown)
+
+    def save(self, path: Path | None = None) -> None:
+        target = usage_state_path() if path is None else path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(target.suffix + ".tmp")
+        payload = {
+            "correction_count": int(self.correction_count),
+            "report_hint_shown": bool(self.report_hint_shown),
+        }
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, target)
+
+
 # Keyboard-only toggle hotkeys (shown in taskbar/tray menu and selectable via config/CLI)
 TOGGLE_HOTKEY_OPTIONS: list[tuple[str, str]] = [
     ("double_rshift", "Double-tap Right Shift"),
@@ -81,6 +129,10 @@ class Config:
     toggle_hotkey: str = "double_rshift"
     # Customizable keyboard-only issue-capture hotkey (saves rolling flight-recorder snapshot locally)
     report_hotkey: str = "double_rctrl"
+    # Upload sanitized, PII-verified sentence snippet ONLY when the user explicitly hits the report hotkey
+    reporting_enabled: bool = True
+    # Optional custom report submission endpoint (empty = RETYPE_REPORT_URL env var or default endpoint)
+    report_endpoint: str = ""
     # Legacy flag kept for backwards compatibility with older config.json files
     manual_hotkey_enabled: bool = True
     manual_hotkey_window_ms: int = 380
@@ -113,6 +165,8 @@ class Config:
             cfg.toggle_hotkey = "double_rshift"
         if cfg.report_hotkey not in VALID_TOGGLE_HOTKEYS:
             cfg.report_hotkey = "double_rctrl"
+        cfg.reporting_enabled = bool(cfg.reporting_enabled)
+        cfg.report_endpoint = str(cfg.report_endpoint or "").strip()
         if not cfg.manual_hotkey_enabled and "toggle_hotkey" not in data:
             cfg.toggle_hotkey = "none"
         return cfg
@@ -129,6 +183,8 @@ class Config:
             "minor_typo_correction": self.minor_typo_correction,
             "toggle_hotkey": self.toggle_hotkey,
             "report_hotkey": self.report_hotkey,
+            "reporting_enabled": bool(self.reporting_enabled),
+            "report_endpoint": str(self.report_endpoint or "").strip(),
             "manual_hotkey_enabled": self.toggle_hotkey != "none",
             "manual_hotkey_window_ms": self.manual_hotkey_window_ms,
             "tray_enabled": self.tray_enabled,

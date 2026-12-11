@@ -11,11 +11,27 @@ from pathlib import Path
 from typing import Any, Callable, Deque, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from .config import reports_path
-from .keycodes import KeyStroke, keycode_name, render_keystrokes
+from .keycodes import (
+    KEY_BACKSPACE,
+    KEY_ENTER,
+    KEY_KPENTER,
+    KEY_SPACE,
+    PRINTABLE_KEYS,
+    KeyStroke,
+    keycode_name,
+    render_keystrokes,
+)
 
 MAX_RAW_EVENTS = 480
 MAX_DECISIONS = 80
 CAPTURE_WINDOW_S = 60.0
+DEFAULT_SENTENCE_MAX_WORDS = 20
+DEFAULT_SENTENCE_MAX_CHARS = 240
+DEFAULT_DECISION_SUMMARY_ITEMS = 5
+DEFAULT_DECISION_SUMMARY_CHARS = 320
+_SENTENCE_END_PUNCT = frozenset({".", "!", "?"})
+_ATTACHED_PUNCT = frozenset({",", ";", ":"})
+_COMMON_ABBREVS = frozenset({"e.g.", "i.e.", "etc.", "mr.", "mrs.", "ms.", "dr.", "vs."})
 
 
 @dataclass(frozen=True)
@@ -390,6 +406,258 @@ def _recent_phrase_preview(
         joined = joined[-(max_chars - 1) :]
         clipped = True
     return ("…" + joined) if clipped else joined
+
+
+def _bound_sentence_words(
+    words: Sequence[str],
+    max_words: int = DEFAULT_SENTENCE_MAX_WORDS,
+    max_chars: int = DEFAULT_SENTENCE_MAX_CHARS,
+) -> str:
+    if not words or max_words <= 0 or max_chars <= 0:
+        return ""
+    tail = list(words[-max_words:])
+    joined = " ".join(tail).strip()
+    while len(joined) > max_chars and len(tail) > 1:
+        tail = tail[1:]
+        joined = " ".join(tail).strip()
+    if len(joined) > max_chars:
+        joined = joined[-max_chars:].strip()
+    return joined
+
+
+def _fallback_sentence_from_events(
+    events: Sequence[Dict[str, Any]],
+    fallback_layout: Optional[str],
+    max_words: int,
+    max_chars: int,
+) -> str:
+    """Reconstruct only the latest bounded sentence from keydown events when no decisions exist."""
+    chars: List[str] = []
+    for ev in events:
+        if ev.get("val") != 1 or ev.get("is_pointer"):
+            continue
+        if ev.get("mods"):
+            continue
+        code = ev.get("code")
+        if not isinstance(code, int):
+            continue
+        if code == KEY_BACKSPACE:
+            if chars:
+                chars.pop()
+            continue
+        if code in (KEY_ENTER, KEY_KPENTER):
+            chars.append("\n")
+            continue
+        if code == KEY_SPACE:
+            chars.append(" ")
+            continue
+        if code in PRINTABLE_KEYS:
+            lay = str(ev.get("layout") or fallback_layout or "us")
+            shift = bool(ev.get("shift", False))
+            rendered = render_keystrokes([KeyStroke(code, shift)], lay)
+            if rendered:
+                chars.append(rendered)
+    raw = "".join(chars).strip()
+    if not raw:
+        return ""
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    latest_line = lines[-1]
+    tokens = latest_line.split()
+    sentences: List[List[str]] = [[]]
+    for tok in tokens:
+        sentences[-1].append(tok)
+        if tok and tok[-1] in _SENTENCE_END_PUNCT and tok.lower() not in _COMMON_ABBREVS:
+            sentences.append([])
+    chosen = next((s for s in reversed(sentences) if s), [])
+    return _bound_sentence_words(chosen, max_words=max_words, max_chars=max_chars)
+
+
+def extract_contextual_sentence(
+    snapshot: Dict[str, Any],
+    *,
+    max_words: int = DEFAULT_SENTENCE_MAX_WORDS,
+    max_chars: int = DEFAULT_SENTENCE_MAX_CHARS,
+) -> str:
+    """Extract a clean, bounded sentence around the recent uncorrected word or layout mistake.
+
+    Uses captured decisions plus any active unsubmitted word buffer (never dumping the raw
+    60-second keystroke timeline) and splits on sentence boundaries so only the relevant
+    sentence is returned.
+    """
+    decisions = snapshot.get("decisions") or []
+    state = snapshot.get("state") or {}
+    current_layout = snapshot.get("current_layout") or snapshot.get("initial_layout")
+
+    sentences: List[List[str]] = [[]]
+    prev_kind = ""
+
+    for dec in decisions:
+        kind = str(dec.get("kind", ""))
+        if kind in ("shortcut_switch", "double_space_fix"):
+            continue
+        cur = sentences[-1]
+        extra = dec.get("extra") or {}
+        ft = str(dec.get("from_text") or "").strip()
+        tt = str(dec.get("to_text") or "").strip()
+
+        if kind == "hebrew_comma":
+            if cur and cur[-1].endswith("'"):
+                cur[-1] = cur[-1][:-1] + ","
+            elif cur and not cur[-1].endswith(","):
+                cur[-1] = cur[-1] + ","
+            prev_kind = kind
+            continue
+
+        if kind == "typo_undo":
+            if tt and cur and (cur[-1] == ft or cur[-1].rstrip(".,!?;:") == ft):
+                suffix = cur[-1][len(ft) :] if cur[-1].startswith(ft) else ""
+                cur[-1] = tt + suffix
+            prev_kind = kind
+            continue
+
+        tok = tt or ft
+        if not tok:
+            continue
+
+        if (
+            kind == "keep"
+            and prev_kind in ("mid_word_switch", "idle_typo_fix", "idle_switch")
+            and cur
+            and (tok == cur[-1] or tok.startswith(cur[-1]))
+        ):
+            cur[-1] = tok
+        else:
+            if extra.get("replaced_prev_word") and cur:
+                cur.pop()
+            elif kind in ("switch", "mid_word_switch", "seq_switch") and " " in ft and cur:
+                ft_parts = ft.split()
+                n_back = len(ft_parts) - 1
+                if n_back > 0 and len(cur) >= n_back and cur[-n_back:] == ft_parts[:n_back]:
+                    del cur[-n_back:]
+            cur.extend(tok.split())
+
+        started_new = False
+        trigger = dec.get("trigger")
+        if isinstance(trigger, dict):
+            t_code = trigger.get("code")
+            t_shift = bool(trigger.get("shift", False))
+            if t_code in (KEY_ENTER, KEY_KPENTER):
+                if cur:
+                    sentences.append([])
+                    started_new = True
+            elif isinstance(t_code, int) and t_code in PRINTABLE_KEYS:
+                t_layout = str(dec.get("to_layout") or dec.get("from_layout") or current_layout or "us")
+                trig_ch = render_keystrokes([KeyStroke(t_code, t_shift)], t_layout)
+                if trig_ch in _SENTENCE_END_PUNCT:
+                    if cur and not cur[-1].endswith(trig_ch):
+                        cur[-1] = cur[-1] + trig_ch
+                    if cur and cur[-1].lower() not in _COMMON_ABBREVS:
+                        sentences.append([])
+                        started_new = True
+                elif trig_ch in _ATTACHED_PUNCT:
+                    if cur and not cur[-1].endswith(trig_ch):
+                        cur[-1] = cur[-1] + trig_ch
+
+        if (
+            not started_new
+            and cur
+            and cur[-1][-1] in _SENTENCE_END_PUNCT
+            and cur[-1].lower() not in _COMMON_ABBREVS
+        ):
+            sentences.append([])
+
+        prev_kind = kind
+
+    # If decisions didn't populate words (or a partial snapshot has a richer word_chain),
+    # use state["word_chain"] before appending the active word buffer.
+    decision_words = sum(len(s) for s in sentences)
+    word_chain = state.get("word_chain") or []
+    if word_chain and decision_words < len(word_chain):
+        sentences = [[]]
+        for entry in word_chain:
+            if not isinstance(entry, dict):
+                continue
+            wtxt = str(entry.get("text") or "").strip()
+            if not wtxt:
+                continue
+            sentences[-1].extend(wtxt.split())
+            if (
+                sentences[-1]
+                and sentences[-1][-1][-1] in _SENTENCE_END_PUNCT
+                and sentences[-1][-1].lower() not in _COMMON_ABBREVS
+            ):
+                sentences.append([])
+
+    buf_rendered = state.get("word_buf_rendered") or {}
+    buf_txt = ""
+    if current_layout and buf_rendered.get(current_layout):
+        buf_txt = str(buf_rendered[current_layout]).strip()
+    elif buf_rendered:
+        buf_txt = str(next(iter(buf_rendered.values()))).strip()
+    if buf_txt:
+        cur = sentences[-1]
+        if (
+            prev_kind in ("mid_word_switch", "idle_typo_fix", "idle_switch")
+            and cur
+            and buf_txt.startswith(cur[-1])
+        ):
+            cur[-1] = buf_txt
+        else:
+            cur.extend(buf_txt.split())
+
+    chosen = next((s for s in reversed(sentences) if s), [])
+    if chosen:
+        return _bound_sentence_words(chosen, max_words=max_words, max_chars=max_chars)
+
+    events = snapshot.get("events") or []
+    if events:
+        return _fallback_sentence_from_events(
+            events,
+            fallback_layout=current_layout,
+            max_words=max_words,
+            max_chars=max_chars,
+        )
+    return ""
+
+
+def summarize_recent_decisions(
+    decisions: Sequence[Dict[str, Any]],
+    *,
+    max_items: int = DEFAULT_DECISION_SUMMARY_ITEMS,
+    max_chars: int = DEFAULT_DECISION_SUMMARY_CHARS,
+) -> str:
+    """Build a compact, bounded summary of the most recent retype decisions for upload."""
+    if not decisions or max_items <= 0 or max_chars <= 0:
+        return ""
+    tail = list(decisions[-max_items:])
+    parts: List[str] = []
+    for dec in tail:
+        kind = str(dec.get("kind") or "unknown")
+        fl = str(dec.get("from_layout") or "?")
+        tl = str(dec.get("to_layout") or fl)
+        ft = str(dec.get("from_text") or "").strip()
+        tt = str(dec.get("to_text") or "").strip()
+        reason = str(dec.get("reason") or "").strip()
+        arrow = f"{fl}->{tl}" if fl != tl else fl
+        if ft != tt or fl != tl:
+            item = f"{kind}[{arrow}]:{ft}->{tt}"
+            if reason:
+                item += f"({reason})"
+        else:
+            item = f"{kind}[{fl}]:{ft or tt}"
+            if reason and kind != "keep":
+                item += f"({reason})"
+        parts.append(item)
+
+    joined = "; ".join(parts)
+    while len(joined) > max_chars and len(parts) > 1:
+        parts = parts[1:]
+        joined = "; ".join(parts)
+    if len(joined) > max_chars:
+        joined = joined[-max_chars:]
+    return joined
 
 
 def _build_summary(
