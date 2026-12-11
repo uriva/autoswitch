@@ -6256,6 +6256,114 @@ class TestDetector(unittest.TestCase):
             "Filename stem 'autnomously' must stay untouched",
         )
 
+    def test_reports1_to_3_usure_theq_uota_qutoa_implementit_sory_and_safety(self) -> None:
+        """Reports #1-#3 (Dec 11 13:48-14:11):
+        - #1: Hardware-confirmed cross-hand leading anticipation echo ('usure' -> 'sure')
+        - #2a: Strictly-OOV dual-half space-shift ('theq uota' -> 'the quota')
+        - #2b: 5-char severely un-English OOV cross-hand swap ('qutoa' -> 'quota')
+        - #2c: 9+ char lowercase OOV '<word>it' missing-space split ('implementit)' -> 'implement it)')
+        - #3a: 4-char lowercase US web-noise doubled-letter omission with right context
+               ('sory i' -> 'sorry i', 'it sems like' -> 'it seems like'); protects
+               'tell me a sory about', 'read the sory now', 'go to boks now', and 'for em'."""
+        # #1: usure -> sure (only with hardware-confirmed cross-hand (0,1) mash)
+        r_usure = self.det.suggest_minor_typo(
+            string_to_keystrokes("usure", "us"), "us", mash_pairs=((0, 1),)
+        )
+        self.assertIsNotNone(r_usure)
+        self.assertEqual(r_usure.kind, "insert")
+        self.assertEqual(r_usure.to_text, "sure")
+        # Without mash, TitleCase, or non-echo prefix ('uinput') must stay untouched
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("usure", "us"), "us"))
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("Usure", "us"), "us", mash_pairs=((0, 1),)
+            )
+        )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("uinput", "us"), "us", mash_pairs=((0, 1),)
+            )
+        )
+
+        # #2a: theq uota -> the quota (strictly OOV dual-half space-shift)
+        r_ss = self.det.suggest_space_shift_typo(
+            string_to_keystrokes("theq", "us"),
+            string_to_keystrokes("uota", "us"),
+            "us",
+        )
+        self.assertIsNotNone(r_ss)
+        self.assertEqual(r_ss.kind, "space")
+        self.assertEqual(r_ss.to_text, "the quota")
+
+        # #2b: qutoa -> quota (only with hardware-confirmed cross-hand (2,3) mash)
+        r_qutoa = self.det.suggest_minor_typo(
+            string_to_keystrokes("qutoa", "us"), "us", mash_pairs=((2, 3),)
+        )
+        self.assertIsNotNone(r_qutoa)
+        self.assertEqual(r_qutoa.kind, "swap")
+        self.assertEqual(r_qutoa.to_text, "quota")
+        self.assertIsNone(self.det.suggest_minor_typo(string_to_keystrokes("qutoa", "us"), "us"))
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("Qutoa", "us"), "us", mash_pairs=((2, 3),)
+            )
+        )
+
+        # #2c: implementit) -> implement it)
+        for typed_it, exp_it in [
+            ("implementit", "implement it"),
+            ("implementit)", "implement it)"),
+            ("rememberit", "remember it"),
+            ("downloadit", "download it"),
+        ]:
+            r_it = self.det.suggest_missing_space_typo(string_to_keystrokes(typed_it, "us"), "us")
+            self.assertIsNotNone(r_it, f"Expected <word>it split for {typed_it!r}")
+            self.assertEqual(r_it.kind, "split")
+            self.assertEqual(r_it.to_text, exp_it)
+        for safe_it in ("explicit", "implicit", "revisit", "Implementit", "IMPLEMENTIT"):
+            self.assertIsNone(
+                self.det.suggest_missing_space_typo(string_to_keystrokes(safe_it, "us"), "us"),
+                f"False positive <word>it split on {safe_it!r}",
+            )
+
+        # #3a: sory i -> sorry i & it sems like -> it seems like
+        r_sory = self.det.suggest_context_typo(
+            string_to_keystrokes("sory", "us"),
+            string_to_keystrokes("i", "us"),
+            "us",
+        )
+        self.assertIsNotNone(r_sory)
+        self.assertTrue(r_sory[1])
+        self.assertEqual(r_sory[0].to_text, "sorry i")
+
+        r_sems = self.det.suggest_context_typo(
+            string_to_keystrokes("sems", "us"),
+            string_to_keystrokes("like", "us"),
+            "us",
+            prev_context_words=("it",),
+        )
+        self.assertIsNotNone(r_sems)
+        self.assertTrue(r_sems[1])
+        self.assertEqual(r_sems[0].to_text, "seems like")
+
+        # Safety: confusable contexts ('tell me a sory about', 'read the sory now', 'go to boks now')
+        # and real word 'em' ('for em') stay untouched
+        for prev_w, w1, w2 in [
+            (("tell", "me", "a"), "sory", "about"),
+            (("read", "the"), "sory", "now"),
+            (("go", "to"), "boks", "now"),
+            (("do", "it", "again"), "for", "em"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_context_typo(
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=prev_w,
+                ),
+                f"False positive context fix on {prev_w} {w1!r} {w2!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

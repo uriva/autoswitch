@@ -6123,6 +6123,91 @@ class TestDaemonPassthrough(unittest.TestCase):
             )
             self.assertEqual(d4.text, safe_idle)
 
+    def test_reports1_to_3_dec11_passthrough_replays_and_safety(self) -> None:
+        """End-to-end passthrough replays for Reports #1-#3 (Dec 11 13:48-14:11):
+        - #1: 'yes for usure<Enter>' with 20ms overlapping u+s rollover -> 'yes for sure\\n'
+        - #2a: 'about theq uota ' -> 'about the quota '
+        - #2b: 'qutoa ' with 10ms overlapping t+o rollover -> 'quota '
+        - #2c: idle pause after '(first ofc implementit)' -> '(first ofc implement it)'
+        - #3a: 'sory i wasn't here.' -> 'sorry i wasn't here.'
+        - #3b safety: 'do it again for em plz' leaves real word 'em' untouched."""
+        from retype.keycodes import (
+            KEY_A,
+            KEY_E,
+            KEY_ENTER,
+            KEY_O,
+            KEY_Q,
+            KEY_R,
+            KEY_S,
+            KEY_SPACE,
+            KEY_T,
+            KEY_U,
+        )
+
+        def _ev(code: int, value: int, ts: float) -> RawKeyEvent:
+            return RawKeyEvent(code=code, value=value, is_pointer=False, device_name="SimPassthroughKbd", timestamp=ts)
+
+        # #1: 'yes for usure<Enter>' with exact 20ms overlapping u+s rollover
+        d1, dm1 = self._make_daemon("us")
+        for w in ("yes", "for"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        t = dm1._last_key_time + 0.12
+        dm1.process_events([
+            _ev(KEY_U, 1, t),
+            _ev(KEY_S, 1, t + 0.020),
+            _ev(KEY_U, 0, t + 0.138),
+            _ev(KEY_S, 0, t + 0.157),
+            _ev(KEY_U, 1, t + 0.191),
+            _ev(KEY_R, 1, t + 0.322),
+            _ev(KEY_U, 0, t + 0.351),
+            _ev(KEY_E, 1, t + 0.373),
+            _ev(KEY_R, 0, t + 0.485),
+            _ev(KEY_E, 0, t + 0.531),
+            _ev(KEY_ENTER, 1, t + 0.650),
+            _ev(KEY_ENTER, 0, t + 0.700),
+        ])
+        self.assertEqual(d1.text, "yes for sure\n")
+
+        # #2a: 'about theq uota ' -> 'about the quota '
+        d2a, dm2a = self._make_daemon("us")
+        for w in ("about", "theq", "uota"):
+            dm2a.process_events(_tap_keystrokes(d2a, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d2a.text, "about the quota ")
+
+        # #2b: 'qutoa ' with exact 10ms overlapping t+o rollover -> 'quota '
+        d2b, dm2b = self._make_daemon("us")
+        t2 = 200.0
+        dm2b.process_events([
+            _ev(KEY_Q, 1, t2),
+            _ev(KEY_Q, 0, t2 + 0.116),
+            _ev(KEY_U, 1, t2 + 0.174),
+            _ev(KEY_T, 1, t2 + 0.241),
+            _ev(KEY_O, 1, t2 + 0.251),
+            _ev(KEY_U, 0, t2 + 0.294),
+            _ev(KEY_A, 1, t2 + 0.335),
+            _ev(KEY_O, 0, t2 + 0.348),
+            _ev(KEY_T, 0, t2 + 0.369),
+            _ev(KEY_A, 0, t2 + 0.476),
+            _ev(KEY_SPACE, 1, t2 + 0.576),
+            _ev(KEY_SPACE, 0, t2 + 0.610),
+        ])
+        self.assertEqual(d2b.text, "quota ")
+
+        # #2c: idle pause after '(first ofc implementit)' -> '(first ofc implement it)'
+        d2c, dm2c = self._make_daemon("us")
+        for w in ("(first", "ofc"):
+            dm2c.process_events(_tap_keystrokes(d2c, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm2c.process_events(_tap_keystrokes(d2c, string_to_keystrokes("implementit)", "us"), trailing_space=False))
+        self.assertEqual(d2c.text, "(first ofc implementit)")
+        self.assertTrue(dm2c._try_idle_correction(now=dm2c._last_key_time + 0.85))
+        self.assertEqual(d2c.text, "(first ofc implement it)")
+
+        # #3a + #3b safety: 'sory i wasn't here. do it again for em plz '
+        d3, dm3 = self._make_daemon("us")
+        for w in ("sory", "i", "wasn't", "here.", "do", "it", "again", "for", "em", "plz"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d3.text, "sorry i wasn't here. do it again for em plz ")
+
 
 class TestEnglishOnlyMode(unittest.TestCase):
     """Single-layout English-only mode (['us']): local typo correction with zero layout switches."""

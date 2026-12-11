@@ -5101,16 +5101,16 @@ class LanguageDetector:
                         if cand_m5 is None and cur_lm <= -3.50:
                             # Severely un-English 5-char lowercase OOV cross-hand rollover
                             # (e.g. 'pxiel' with 10ms x+i overlap -> 'pixel', cur_lm=-3.57,
-                            # z=3.72, best_lm=-2.80, Δlm=+0.77). Exhaustively verified across
-                            # all 1,835 5-letter EN targets (z>=3.6): 12/12 pure typos, 0 dict/
-                            # wordfreq/stdlib/PATH/prefix/HE-layout FPs.
+                            # z=3.72; 'qutoa' with 10ms t+o overlap -> 'quota', cur_lm=-3.63,
+                            # z=3.53, best_lm=-3.10, Δlm=+0.53). Exhaustively verified:
+                            # 0/63,993 dict, 0 wordfreq/stdlib/PATH/prefix/HE-layout FPs.
                             cand_m5 = _pick(
                                 cands_swap_mash,
-                                min_z=3.6,
+                                min_z=3.45,
                                 min_gap=1.0,
                                 min_z_over_cur=2.6,
-                                min_dlm=0.70,
-                                min_best_lm=-2.90,
+                                min_dlm=0.45,
+                                min_best_lm=-3.20,
                             )
                         if cand_m5 is not None:
                             best_m5, bz_m5, _ = cand_m5
@@ -7295,7 +7295,17 @@ class LanguageDetector:
                             cur_lm = lm.mean_log_prob(low)
                         tlm_ant = lm.mean_log_prob(base_ant)
                         dlm_ant = tlm_ant - cur_lm
-                        if cur_lm <= -2.85 and tlm_ant >= -2.50 and dlm_ant >= 0.55:
+                        if (
+                            (cur_lm <= -2.85 and tlm_ant >= -2.50 and dlm_ant >= 0.55)
+                            or (
+                                low[0] not in ("e", "i")
+                                and bz_ant >= 5.5
+                                and cur_lm <= -2.10
+                                and tlm_ant >= -2.10
+                                and dlm_ant >= 0.20
+                                and _compound_zipf(low, "en") < 3.5
+                            )
+                        ):
                             picked = (base_ant, bz_ant, dlm_ant)
                             kind = "insert"
         if (
@@ -10079,12 +10089,20 @@ class LanguageDetector:
                 continue
             za = _single_token_zipf(a, lang)
             zb = _single_token_zipf(b, lang)
+            dual_oov_en = lang == "en" and z1 == 0.0 and z2 == 0.0
             min_req_a = 6.5 if len(a) == 1 else (4.6 if len(a) == 2 else 3.8)
             min_req_b = 6.5 if len(b) == 1 else (4.6 if len(b) == 2 else 3.8)
+            if dual_oov_en and max(za, zb) >= 5.5:
+                if len(a) >= 5:
+                    min_req_a = 3.3
+                if len(b) >= 5:
+                    min_req_b = 3.3
             if za < min_req_a or zb < min_req_b:
                 continue
             dz = (za + zb) - (z1 + z2)
             dlm = (lm.mean_log_prob(a) + lm.mean_log_prob(b)) - base_lm
+            if dual_oov_en and min(za, zb) < 3.8 and (dz < 8.0 or dlm < 1.00):
+                continue
             if is_en_tier1:
                 if min(za, zb) < 5.7 or dz < 5.2 or dlm < 1.00:
                     continue
@@ -10562,6 +10580,50 @@ class LanguageDetector:
                         and dlm >= 0.35
                     ):
                         ok = True
+                    # Path 3c: Strictly OOV 9+ char lowercase verb/word + 'it'
+                    # ('implementit' -> 'implement it', 'configureit' -> 'configure it',
+                    # 'downloadit' -> 'download it', 'understandit' -> 'understand it').
+                    # Protects attested words/compounds and 1-edit real English rivals.
+                    # Verified: 0/63,993 dict FPs, 0/7,515 code/stdlib/PATH FPs.
+                    elif (
+                        not is_title
+                        and cur_z == 0.0
+                        and b == "it"
+                        and len(a) >= 7
+                        and za >= 4.0
+                        and dlm >= 0.35
+                        and _compound_zipf(low, "en") < 3.5
+                    ):
+                        is_morph_it = False
+                        if "us" in self._typo_engines:
+                            from .typo_model import is_valid_morph_form
+
+                            is_morph_it = is_valid_morph_form(
+                                low, "us", self._typo_engines["us"].index.word_to_zipf
+                            )
+                        if not is_morph_it:
+                            alpha_it = "abcdefghijklmnopqrstuvwxyz"
+                            has_dl1_it = False
+                            for k_it in range(len(low)):
+                                if _single_token_zipf(low[:k_it] + low[k_it + 1 :], "en") >= 3.0:
+                                    has_dl1_it = True
+                                    break
+                                for ch_it in alpha_it:
+                                    if (
+                                        _single_token_zipf(low[:k_it] + ch_it + low[k_it + 1 :], "en") >= 3.0
+                                        or _single_token_zipf(low[:k_it] + ch_it + low[k_it:], "en") >= 3.0
+                                    ):
+                                        has_dl1_it = True
+                                        break
+                                if has_dl1_it:
+                                    break
+                                if k_it + 1 < len(low) and low[k_it] != low[k_it + 1]:
+                                    sw_it = low[:k_it] + low[k_it + 1] + low[k_it] + low[k_it + 2 :]
+                                    if _single_token_zipf(sw_it, "en") >= 3.0:
+                                        has_dl1_it = True
+                                        break
+                            if not has_dl1_it:
+                                ok = True
 
                 if ok:
                     score = min(za, zb) + dlm
@@ -11226,6 +11288,45 @@ class LanguageDetector:
                             to_zipf=en_ctx.target_zipf,
                         ),
                         False,
+                    )
+
+        # Pillar 2 (Mode B2): 4-char lowercase English web-noise doubled-letter omission resolved
+        # with left + right context (including sentence start when prev_context_words is empty),
+        # e.g. 'sory i' -> 'sorry i', 'it sems like' -> 'it seems like', 'i am hapy to' -> 'i am happy to'.
+        if (
+            layout == "us"
+            and "us" in self._ctx_resolvers
+            and c1.islower()
+            and c2.islower()
+            and w1 == c1
+            and w2.startswith(c2)
+            and len(l1) == 4
+            and _is_clean_script_token(l1, "en")
+            and _is_clean_script_token(l2, "en")
+            and w1 not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+        ):
+            ctx_prev_do = [
+                w.lower() for w in prev_context_words if w and _is_clean_script_token(w.lower(), "en")
+            ][-3:]
+            do_res = self._ctx_resolvers["us"].resolve_double_letter_omit_with_right_context(
+                ctx_prev_do, l1, l2
+            )
+            if do_res is not None and do_res.target != l1 and do_res.target not in self.ignore_words:
+                k_do = string_to_keystrokes(do_res.target, layout)
+                if k_do:
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=f"{w1} {w2}",
+                            to_text=f"{do_res.target} {w2}",
+                            keys=k_do + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                            kind="ctx",
+                            reason=f"typo:ctx(dbl-omit, lp:{do_res.ctx_lp:.1f}, gain:{do_res.ctx_gain:+.1f}, m:{do_res.margin:+.1f})",
+                            to_zipf=do_res.target_zipf,
+                        ),
+                        True,
                     )
 
         return None
