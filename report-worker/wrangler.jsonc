@@ -11,12 +11,9 @@
     }
   ],
   "vars": {
-    "GITHUB_REPO": "uriva/retype",
-    "GITHUB_ISSUE_LABEL": "user-report",
     "DECISION_PROVIDER": "gemini",
     "MAX_REPORTS_PER_HOUR_PER_IP": "10",
-    "MAX_REPORTS_PER_DAY_PER_IP": "30",
-    "MAX_DAILY_GITHUB_ISSUES": "25"
+    "MAX_REPORTS_PER_DAY_PER_IP": "30"
   },
   "d1_databases": [
     {

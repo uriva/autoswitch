@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import http from "node:http";
+import path from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   injectDecisionModel,
   injectDecisionProvider,
@@ -10,21 +13,16 @@ import {
   type DecisionQuestion,
 } from "@uriv/chaff";
 import { handleRequest, type AppConfig, type AppDeps } from "../src/app.ts";
-import { buildGithubIssueContent, createSafeGithubIssue } from "../src/github.ts";
 import { scanTextForPii } from "../src/pii.ts";
-import { screenReportWithChaff } from "../src/screening.ts";
+import { buildScreeningState, screenReportWithChaff } from "../src/screening.ts";
 import { MemoryReportStore } from "../src/store.ts";
 import { validateReportPayload } from "../src/validation.ts";
 
 function makeConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   return {
-    githubRepo: "uriva/retype",
-    githubToken: "test-gh-token",
-    githubIssueLabel: "user-report",
     rateLimitSalt: "test-salt-2026",
     maxReportsPerHourPerIp: 10,
     maxReportsPerDayPerIp: 30,
-    maxDailyGithubIssues: 25,
     chaff: {
       geminiApiKey: "test-gemini-key",
       provider: "gemini",
@@ -57,7 +55,7 @@ function makeReportRequest(
 }
 
 function safeAnswers(
-  category: "missed_typo" | "wrong_layout" | "false_positive" = "wrong_layout",
+  category: "missed_typo" | "missed_layout_switch" | "wrong_layout" | "false_positive" = "missed_layout_switch",
 ): Record<string, DecisionAnswer> {
   return {
     prompt_injection: { type: "noul", noul: 0.02 },
@@ -199,10 +197,9 @@ test("server-side deterministic PII scanner blocks emails, phones, URLs, secrets
   }
 });
 
-test("deterministic PII rejection redacts stored sentence and skips @uriv/chaff and GitHub completely", async () => {
+test("deterministic PII rejection redacts stored sentence and skips @uriv/chaff completely", async () => {
   const store = new MemoryReportStore();
   let chaffCalls = 0;
-  let ghCalls = 0;
 
   await injectDecisionModel(async () => {
     chaffCalls += 1;
@@ -220,10 +217,6 @@ test("deterministic PII rejection redacts stored sentence and skips @uriv/chaff 
       {
         store,
         config: makeConfig(),
-        createGithubIssue: async () => {
-          ghCalls += 1;
-          return { number: 999, url: "https://github.com/uriva/retype/issues/999" };
-        },
       },
     );
 
@@ -232,7 +225,6 @@ test("deterministic PII rejection redacts stored sentence and skips @uriv/chaff 
     assert.equal(body.ok, false);
     assert.equal(body.status, "rejected_pii");
     assert.equal(chaffCalls, 0);
-    assert.equal(ghCalls, 0);
 
     const rows = store.listAll();
     assert.equal(rows.length, 1);
@@ -240,13 +232,14 @@ test("deterministic PII rejection redacts stored sentence and skips @uriv/chaff 
     assert.equal(rows[0]?.pii_ok, false);
     assert.equal(rows[0]?.sentence, "[REDACTED_PII]");
     assert.equal(rows[0]?.recent_decisions_summary, null);
+    assert.equal(rows[0]?.github_issue_number, null);
+    assert.equal(rows[0]?.github_issue_url, null);
     assert.equal(JSON.stringify(rows[0]).includes("example.com"), false);
   })();
 });
 
-test("@uriv/chaff prompt-injection rejection blocks GitHub issue creation and gives neutral 202 response", async () => {
+test("@uriv/chaff prompt-injection rejection stores rejected_injection and gives neutral 202 response", async () => {
   const store = new MemoryReportStore();
-  let ghCalls = 0;
   let capturedQuestions: Record<string, DecisionQuestion> | null = null;
 
   await injectDecisionModel(async (_state, questions) => {
@@ -270,17 +263,12 @@ test("@uriv/chaff prompt-injection rejection blocks GitHub issue creation and gi
       {
         store,
         config: makeConfig(),
-        createGithubIssue: async () => {
-          ghCalls += 1;
-          return { number: 1, url: "https://github.com/uriva/retype/issues/1" };
-        },
       },
     );
 
     assert.equal(res.status, 202);
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal(body.status, "held_for_review");
-    assert.equal(ghCalls, 0);
     assert.ok(capturedQuestions && "prompt_injection" in capturedQuestions);
 
     const rows = store.listAll();
@@ -288,6 +276,7 @@ test("@uriv/chaff prompt-injection rejection blocks GitHub issue creation and gi
     assert.equal(rows[0]?.status, "rejected_injection");
     assert.equal(rows[0]?.injection_verdict, "prompt_injection");
     assert.equal(rows[0]?.github_issue_number, null);
+    assert.equal(rows[0]?.github_issue_url, null);
   })();
 });
 
@@ -340,9 +329,8 @@ test("conservative threshold blocks borderline prompt injection (noul=0.30 >= 0.
   })();
 });
 
-test("fails closed when @uriv/chaff screening throws an error (never opens GitHub issue)", async () => {
+test("fails closed when @uriv/chaff screening throws an error (never marks pending_fix)", async () => {
   const store = new MemoryReportStore();
-  let ghCalls = 0;
 
   await injectDecisionModel(async () => {
     throw new Error("Gemini Decisions API 503 Service Unavailable");
@@ -358,54 +346,35 @@ test("fails closed when @uriv/chaff screening throws an error (never opens GitHu
       {
         store,
         config: makeConfig(),
-        createGithubIssue: async () => {
-          ghCalls += 1;
-          return { number: 10, url: "https://github.com/uriva/retype/issues/10" };
-        },
       },
     );
 
     assert.equal(res.status, 202);
-    assert.equal(ghCalls, 0);
     assert.equal(store.listAll()[0]?.status, "screening_failed");
     assert.equal(store.listAll()[0]?.injection_verdict, "error");
+    assert.equal(store.listAll()[0]?.github_issue_number, null);
   })();
 });
 
-test("happy path creates safe GitHub issue with untrusted-data framing and deduplicates identical reports", async () => {
+test("happy path stores safe report privately in D1 as pending_fix and deduplicates identical reports", async () => {
   const store = new MemoryReportStore();
   let chaffCalls = 0;
-  const ghRequests: Array<{ url: string; body: Record<string, unknown> }> = [];
-
-  const mockFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-    ghRequests.push({ url, body });
-    return new Response(
-      JSON.stringify({
-        number: 42,
-        html_url: "https://github.com/uriva/retype/issues/42",
-      }),
-      { status: 201, headers: { "Content-Type": "application/json" } },
-    );
-  }) as typeof fetch;
 
   const deps: AppDeps = {
     store,
     config: makeConfig(),
     generateId: () => "11111111-2222-4333-8444-555555555555",
-    createGithubIssue: (p) => createSafeGithubIssue({ ...p, fetchFn: mockFetch }),
   };
 
   await injectDecisionModel(async () => {
     chaffCalls += 1;
-    return safeAnswers("wrong_layout");
+    return safeAnswers("missed_layout_switch");
   })(async () => {
-    // First submission: screened via @uriv/chaff -> creates GitHub issue #42
+    // First submission: screened via @uriv/chaff -> stored privately as pending_fix
     const first = await handleRequest(
       makeReportRequest(
         {
-          sentence: "akuo ,usv/ @grok ```tick``` <!-- comment -->",
+          sentence: "akuo ,usv/ missed switch",
           layout: "us",
           app_version: "0.1.0",
           os: "darwin",
@@ -419,31 +388,26 @@ test("happy path creates safe GitHub issue with untrusted-data framing and dedup
 
     assert.equal(first.status, 201);
     const firstBody = (await first.json()) as Record<string, unknown>;
-    assert.equal(firstBody.ok, true);
-    assert.equal(firstBody.status, "issue_created");
-    assert.equal(firstBody.report_id, "11111111-2222-4333-8444-555555555555");
-    assert.equal(firstBody.github_issue_number, 42);
+    assert.deepEqual(firstBody, {
+      ok: true,
+      status: "accepted",
+      report_id: "11111111-2222-4333-8444-555555555555",
+    });
     assert.equal(chaffCalls, 1);
-    assert.equal(ghRequests.length, 1);
 
-    // Verify GitHub issue framing & safety
-    const sent = ghRequests[0]!;
-    assert.equal(sent.url, "https://api.github.com/repos/uriva/retype/issues");
-    assert.deepEqual(sent.body.labels, ["user-report"]);
-    const issueBody = String(sent.body.body);
-    assert.ok(issueBody.includes("untrusted user data"));
-    assert.ok(issueBody.includes("11111111-2222-4333-8444-555555555555"));
-    assert.ok(issueBody.includes("@\u200Bgrok"), "Must neutralize @mentions");
-    assert.ok(issueBody.includes("````text"), "Must use longer fence when sentence contains triple backticks");
-    assert.equal(issueBody.includes("<!-- comment -->"), false, "Must strip HTML comments");
-    assert.equal(issueBody.includes("203.0.113.99"), false, "Must never expose user IP");
-    assert.ok(issueBody.includes("retype test "));
+    const rows = store.listAll();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0]?.status, "pending_fix");
+    assert.equal(rows[0]?.injection_verdict, "safe");
+    assert.equal(rows[0]?.github_issue_number, null);
+    assert.equal(rows[0]?.github_issue_url, null);
+    assert.equal(JSON.stringify(rows[0]).includes("203.0.113.99"), false, "Must never expose user IP");
 
     // Second submission with whitespace/casing variation -> deduplicated!
     const dup = await handleRequest(
       makeReportRequest(
         {
-          sentence: "  AKUO   ,usv/ @grok ```tick``` <!-- comment -->  ",
+          sentence: "  AKUO   ,usv/ missed switch  ",
           layout: "US",
           app_version: "0.1.0",
           os: "macos",
@@ -456,11 +420,13 @@ test("happy path creates safe GitHub issue with untrusted-data framing and dedup
 
     assert.equal(dup.status, 200);
     const dupBody = (await dup.json()) as Record<string, unknown>;
-    assert.equal(dupBody.status, "duplicate");
-    assert.equal(dupBody.report_count, 2);
-    assert.equal(dupBody.github_issue_number, 42);
+    assert.deepEqual(dupBody, {
+      ok: true,
+      status: "duplicate",
+      report_id: "11111111-2222-4333-8444-555555555555",
+      report_count: 2,
+    });
     assert.equal(chaffCalls, 1, "Duplicate must NOT invoke @uriv/chaff again");
-    assert.equal(ghRequests.length, 1, "Duplicate must NOT open another GitHub issue");
   })();
 });
 
@@ -469,10 +435,6 @@ test("rate limiting returns 429 with Retry-After and isolates per IP without sto
   const deps: AppDeps = {
     store,
     config: makeConfig({ maxReportsPerHourPerIp: 2, maxReportsPerDayPerIp: 10 }),
-    createGithubIssue: async () => ({
-      number: 7,
-      url: "https://github.com/uriva/retype/issues/7",
-    }),
   };
 
   await injectDecisionModel(async () => safeAnswers("missed_typo"))(async () => {
@@ -578,7 +540,7 @@ test("real @uriv/chaff Gemini Decisions wire protocol works end-to-end against l
       ),
     )();
 
-    assert.equal(result.allowGithubIssue, true);
+    assert.equal(result.accepted, true);
     assert.equal(result.verdict, "safe");
     assert.equal(result.category, "missed_typo");
     assert.equal(captured.length, 1);
@@ -594,64 +556,68 @@ test("real @uriv/chaff Gemini Decisions wire protocol works end-to-end against l
   }
 });
 
-test("daily global GitHub issue cap holds extra valid reports in DB without creating more issues", async () => {
-  const store = new MemoryReportStore();
-  let ghCalls = 0;
-
-  const deps: AppDeps = {
-    store,
-    config: makeConfig({ maxDailyGithubIssues: 1 }),
-    createGithubIssue: async () => {
-      ghCalls += 1;
-      return { number: ghCalls, url: `https://github.com/uriva/retype/issues/${ghCalls}` };
-    },
-  };
-
-  await injectDecisionModel(async () => safeAnswers("missed_typo"))(async () => {
-    const r1 = await handleRequest(
-      makeReportRequest(
-        { sentence: "first typo wroks", layout: "us", app_version: "0.1.0", os: "linux", pii_verified_local: true },
-        { ip: "198.51.100.10" },
-      ),
-      deps,
-    );
-    assert.equal(r1.status, 201);
-    assert.equal(ghCalls, 1);
-
-    const r2 = await handleRequest(
-      makeReportRequest(
-        { sentence: "second typo definately", layout: "us", app_version: "0.1.0", os: "linux", pii_verified_local: true },
-        { ip: "198.51.100.11" },
-      ),
-      deps,
-    );
-    assert.equal(r2.status, 202);
-    assert.equal(ghCalls, 1);
-    const second = store.listAll()[1];
-    assert.equal(second?.status, "capped_for_review");
-  })();
-});
-
-test("buildGithubIssueContent escapes single quotes safely for retype test command", async () => {
+test("screening context covers Hebrew typos and mixed English/Hebrew layout mistakes and stores pending_fix", async () => {
   const payload = await validateReportPayload({
-    sentence: "don't wroks 'here'",
-    layout: "us",
+    sentence: "רציתי לשעות את זה היום",
+    layout: "il",
     app_version: "0.1.0",
     os: "macos",
     pii_verified_local: true,
   });
-  const { title, body } = buildGithubIssueContent({
-    reportId: "abcdef12-3456-4789-8abc-def012345678",
-    category: "missed_typo",
-    payload,
-  });
-  assert.ok(title.startsWith("[user-report] missed typo fix (us, macos) [abcdef12]"));
-  assert.ok(body.includes("retype test 'don'\\''t wroks '\\''here'\\'''"));
+  const state = buildScreeningState(payload);
+  const contextText = String(state.product_context ?? "");
+  assert.ok(contextText.includes("Hebrew"), "Screening context must explicitly cover Hebrew autocorrect");
+  assert.ok(contextText.includes("transposed"), "Screening context must describe transposed Hebrew typos");
+
+  const store = new MemoryReportStore();
+  await injectDecisionModel(async () => safeAnswers("missed_typo"))(async () => {
+    const res = await handleRequest(
+      makeReportRequest(
+        {
+          sentence: "רציתי לשעות את זה היום",
+          layout: "il",
+          app_version: "0.1.0",
+          os: "macos",
+          pii_verified_local: true,
+        },
+        { ip: "198.51.100.10" },
+      ),
+      { store, config: makeConfig() },
+    );
+    assert.equal(res.status, 201);
+    const body = (await res.json()) as Record<string, unknown>;
+    assert.equal(body.ok, true);
+    assert.equal(body.status, "accepted");
+    const row = store.listAll()[0];
+    assert.equal(row?.status, "pending_fix");
+    assert.equal(row?.github_issue_number, null);
+    assert.equal(row?.github_issue_url, null);
+  })();
+});
+
+test("structural privacy guard: worker source contains zero GitHub API code and wrangler.jsonc keeps placeholder DB ID", () => {
+  const srcDir = fileURLToPath(new URL("../src", import.meta.url));
+  const files = fs.readdirSync(srcDir);
+  assert.equal(files.includes("github.ts"), false, "src/github.ts must not exist");
+  for (const file of files) {
+    const content = fs.readFileSync(path.join(srcDir, file), "utf8");
+    assert.equal(content.includes("api.github.com"), false, `${file} must not reference GitHub API`);
+    assert.equal(content.includes("GITHUB_TOKEN"), false, `${file} must not reference GITHUB_TOKEN`);
+    assert.equal(content.includes("GITHUB_REPO"), false, `${file} must not reference GITHUB_REPO`);
+  }
+  const wranglerConfig = fs.readFileSync(
+    fileURLToPath(new URL("../wrangler.jsonc", import.meta.url)),
+    "utf8",
+  );
+  assert.ok(
+    wranglerConfig.includes("REPLACE_WITH_D1_DATABASE_ID"),
+    "wrangler.jsonc must keep REPLACE_WITH_D1_DATABASE_ID placeholder",
+  );
+  assert.equal(wranglerConfig.includes("GITHUB_REPO"), false);
 });
 
 test("accepts exact retype/report_client.py wire payload including empty recent_decisions_summary and charset header", async () => {
   const store = new MemoryReportStore();
-  let createdTitle = "";
 
   await injectDecisionModel(async () => safeAnswers("missed_typo"))(async () => {
     const req = new Request("https://reports.retype.uriv.me/v1/report", {
@@ -674,23 +640,21 @@ test("accepts exact retype/report_client.py wire payload including empty recent_
     const res = await handleRequest(req, {
       store,
       config: makeConfig(),
-      createGithubIssue: async (p) => {
-        createdTitle = buildGithubIssueContent(p).title;
-        return { number: 88, url: "https://github.com/uriva/retype/issues/88" };
-      },
     });
 
     assert.equal(res.status, 201);
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal(body.ok, true);
-    assert.equal(body.status, "issue_created");
-    assert.equal(body.github_issue_number, 88);
-    assert.ok(createdTitle.includes("(unknown, macos)"));
+    assert.equal(body.status, "accepted");
+    assert.equal("github_issue_number" in body, false);
 
     const saved = store.listAll()[0];
+    assert.equal(saved?.status, "pending_fix");
     assert.equal(saved?.recent_decisions_summary, null);
     assert.equal(saved?.layout, "unknown");
     assert.equal(saved?.os, "macos");
+    assert.equal(saved?.github_issue_number, null);
+    assert.equal(saved?.github_issue_url, null);
   })();
 });
 
@@ -712,16 +676,12 @@ test("handles concurrent duplicate insert race cleanly without throwing 500", as
       }
       await screeningGate;
       return {
-        allowGithubIssue: true,
+        accepted: true,
         verdict: "safe",
         reason: "ok",
         category: "missed_typo",
       };
     },
-    createGithubIssue: async () => ({
-      number: 99,
-      url: "https://github.com/uriva/retype/issues/99",
-    }),
   };
 
   const payload = {
@@ -740,5 +700,6 @@ test("handles concurrent duplicate insert race cleanly without throwing 500", as
   const statuses = [r1.status, r2.status].sort((a, b) => a - b);
   assert.deepEqual(statuses, [200, 201]);
   assert.equal(store.listAll().length, 1);
+  assert.equal(store.listAll()[0]?.status, "pending_fix");
   assert.equal(store.listAll()[0]?.report_count, 2);
 });

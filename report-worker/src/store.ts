@@ -119,30 +119,6 @@ export class D1ReportStore implements ReportStore {
       .run();
   }
 
-  async updateGithubIssue(
-    id: string,
-    issueNumber: number | null,
-    issueUrl: string | null,
-    status: ReportStatus,
-  ): Promise<void> {
-    await this.db
-      .prepare(
-        "UPDATE reports SET github_issue_number = ?, github_issue_url = ?, status = ? WHERE id = ?",
-      )
-      .bind(issueNumber, issueUrl, status, id)
-      .run();
-  }
-
-  async countIssuesCreatedSince(sinceIso: string): Promise<number> {
-    const row = await this.db
-      .prepare(
-        "SELECT COUNT(*) AS cnt FROM reports WHERE status = 'issue_created' AND created_at >= ?",
-      )
-      .bind(sinceIso)
-      .first<{ cnt: number }>();
-    return Number(row?.cnt ?? 0);
-  }
-
   async consumeRateLimit(
     bucketKey: string,
     limit: number,
@@ -214,29 +190,6 @@ export class MemoryReportStore implements ReportStore {
     };
     this.recordsByHash.set(copy.sentence_hash, copy);
     this.recordsById.set(copy.id, copy);
-  }
-
-  async updateGithubIssue(
-    id: string,
-    issueNumber: number | null,
-    issueUrl: string | null,
-    status: ReportStatus,
-  ): Promise<void> {
-    const found = this.recordsById.get(id);
-    if (!found) return;
-    found.github_issue_number = issueNumber;
-    found.github_issue_url = issueUrl;
-    found.status = status;
-  }
-
-  async countIssuesCreatedSince(sinceIso: string): Promise<number> {
-    let count = 0;
-    for (const r of this.recordsById.values()) {
-      if (r.status === "issue_created" && r.created_at >= sinceIso) {
-        count += 1;
-      }
-    }
-    return count;
   }
 
   async consumeRateLimit(

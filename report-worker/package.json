@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Cloudflare Worker + D1 report intake, PII verification, @uriv/chaff prompt-injection screening, and safe GitHub issue creation service for uriva/retype.",
+  "description": "Cloudflare Worker + D1 private report intake, PII verification, and @uriv/chaff prompt-injection screening service for uriva/retype.",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
