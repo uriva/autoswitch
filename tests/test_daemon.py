@@ -5740,6 +5740,70 @@ class TestDaemonPassthrough(unittest.TestCase):
             dmr.process_events(_tap_keystrokes(dr, string_to_keystrokes(merged, "il"), trailing_space=True))
             self.assertEqual(dr.text, expected, f"Expected HE missing-space replay split on {merged!r}")
 
+    def test_report1_ctrl_t_oov_hebrew_idle_and_boundary_replay(self) -> None:
+        """Report #1 (Dec 11 10:30): after typing OOV Hebrew 'רינפושה' + Enter in 'il' and
+        pressing Ctrl+T (shortcut_switch il->us), immediately typing 'rhbpuav' without Space
+        must idle-switch cleanly to 'רינפושה' and restore 'il'. Unseen OOV Hebrew words
+        ('xytrytphxyho' -> 'סטארטאפיסטים', 'bypkhexho' -> 'נטפליקסים') also switch on Space
+        and idle, while mid-sentence English, Title/UPPER case, 2-edit EN typos, and
+        tech/transliterated tokens stay untouched in 'us'."""
+        # 1) Exact passthrough replay of Report #1: 'רינפושה' + Enter, Ctrl+T, 'rhbpuav' + idle pause
+        d, dm = self._make_daemon("il")
+        t_code = string_to_keystrokes("t", "us")[0].code
+        evs = _tap_keystrokes(d, string_to_keystrokes("רינפושה", "il"), trailing_space=False)
+        evs.extend([d.physical_event(KEY_ENTER, 1), d.physical_event(KEY_ENTER, 0)])
+        # Ctrl+T switches il -> us (non-restorable tab shortcut)
+        evs.extend([
+            d.physical_event(KEY_LEFTCTRL, 1),
+            d.physical_event(t_code, 1),
+            d.physical_event(t_code, 0),
+            d.physical_event(KEY_LEFTCTRL, 0),
+        ])
+        evs.extend(_tap_keystrokes(d, string_to_keystrokes("rhbpuav", "us"), trailing_space=False))
+        dm.process_events(evs)
+        self.assertEqual(d.layout, "us")
+        self.assertEqual(d.text, "רינפושה\nrhbpuav")
+        self.assertEqual(d.shortcuts_seen, [(frozenset({KEY_LEFTCTRL}), False, "t", "us")])
+        # After >=350ms typing pause, idle_switch recovers 'rhbpuav' -> 'רינפושה' and layout 'il'
+        self.assertTrue(dm._try_idle_correction(now=dm._last_key_time + 1.0))
+        self.assertEqual(d.layout, "il")
+        self.assertEqual(d.text, "רינפושה\nרינפושה")
+        self.assertEqual(d._uinput_held, set())
+
+        # 2) Unseen OOV Hebrew words typed in 'us' switch cleanly on Space/Enter
+        for us_typed, expected_he in (
+            ("xytrytphxyho", "סטארטאפיסטים"),
+            ("bypkhexho", "נטפליקסים"),
+        ):
+            d2, dm2 = self._make_daemon("us")
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(us_typed, "us"), trailing_space=True))
+            self.assertEqual(d2.layout, "il")
+            self.assertEqual(d2.text, f"{expected_he} ")
+
+        # 3) Safety: mid-sentence English ('the rhbpuav ') stays in 'us'
+        d_mid, dm_mid = self._make_daemon("us")
+        dm_mid.process_events(_tap_keystrokes(d_mid, string_to_keystrokes("the", "us"), trailing_space=True))
+        dm_mid.process_events(_tap_keystrokes(d_mid, string_to_keystrokes("rhbpuav", "us"), trailing_space=False))
+        self.assertFalse(dm_mid._try_idle_correction(now=dm_mid._last_key_time + 1.0))
+        dm_mid.process_events([d_mid.physical_event(KEY_SPACE, 1), d_mid.physical_event(KEY_SPACE, 0)])
+        self.assertEqual(d_mid.layout, "us")
+        self.assertEqual(d_mid.text, "the rhbpuav ")
+
+        # 4) Safety: Title/UPPER case, 2-edit EN typos, German word, and tech/transliterated tokens stay in 'us'
+        for safe in ("Rhbpuav", "RHBPUAV", "cauhghr", "vfugnus", "abfahrt", "rinpoche", "polymarket", "kubectl"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe, "us"), trailing_space=False))
+            self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 1.0))
+            dms.process_events([ds.physical_event(KEY_SPACE, 1), ds.physical_event(KEY_SPACE, 0)])
+            self.assertEqual(ds.layout, "us", f"False positive layout switch replay on {safe!r}")
+            self.assertEqual(ds.text, f"{safe} ", f"False positive replay on {safe!r}")
+
+        # 5) Safety: fixable 2-edit EN typo 'keybprd' fixes to 'keyboard' in 'us' (never switches to IL)
+        dk, dmk = self._make_daemon("us")
+        dmk.process_events(_tap_keystrokes(dk, string_to_keystrokes("keybprd", "us"), trailing_space=True))
+        self.assertEqual(dk.layout, "us")
+        self.assertEqual(dk.text, "keyboard ")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

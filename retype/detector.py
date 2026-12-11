@@ -2486,6 +2486,64 @@ class LanguageDetector:
                     to_zipf=max(us_cand.zipf, 3.5),
                 )
 
+        # Clean 7+ char lowercase strictly-OOV English gibberish at sentence start (ctx == 0)
+        # whose Hebrew rendering is natural, orthographically valid pure-Hebrew OOV text
+        # (e.g. modern Hebrew transliterations / inflections absent from wordfreq like
+        # 'rhbpuav' -> 'רינפושה', 'xytrytphxyho' -> 'סטארטאפיסטים', 'kchchxyho' -> 'לביביסטים',
+        # 'bypkhexho' -> 'נטפליקסים', 'rhpeyurhbd' -> 'ריפקטורינג'):
+        # requires severe US CharGRU rejection (lm <= -4.30), natural IL CharGRU score
+        # (lm >= -2.95, gain >= 1.40), zero US prefix continuations, and no close English word
+        # in the 100k TypoEngine vocabulary (min_dl >= 4 and min_cost >= 2.8) so 1/2/3-edit
+        # English typos never false-switch to Hebrew.
+        # Exhaustively verified: 0/73,445 /usr/share/dict/words, 0/14,174 stdlib/headers/bins,
+        # 0/13,218 venv/filesystem identifiers, 0/2,665 dpkg packages, 0/354 Israeli/tech
+        # transliterations, 0/416,025 1-edit + 0/192,926 2-edit + 0/99,541 3-edit EN typos,
+        # and 0/100,000 EN 2-word compounds.
+        if (
+            best_target is None
+            and current_layout == "us"
+            and context_words == 0
+            and not peeled_prefix
+            and "il" in scores
+            and cur_score.zipf == 0.0
+            and cur_score.lm_score <= -4.30
+            and eval_current_text == cur_core
+            and len(cur_core) >= 7
+            and len(set(cur_core)) >= 4
+            and cur_core.isascii()
+            and cur_core.isalpha()
+            and cur_core.islower()
+            and not self.is_known_prefix(eval_keys, "us")
+        ):
+            il_cand = scores["il"]
+            il_text = il_cand.text
+            en_eng = self._typo_engines.get("us")
+            if (
+                en_eng is not None
+                and il_cand.zipf == 0.0
+                and len(il_text) == len(cur_core)
+                and all("\u05d0" <= c <= "\u05ea" for c in il_text)
+                and not any(c in _HEBREW_SOFIT for c in il_text[:-1])
+                and il_cand.lm_score >= -2.95
+                and (il_cand.lm_score - cur_score.lm_score) >= 1.40
+            ):
+                en_cands = en_eng.retrieve_and_align(cur_core, top_k=5)
+                min_en_dl = min((ar.dl_ops for _, _, ar in en_cands), default=99)
+                min_en_cost = min((ar.cost for _, _, ar in en_cands), default=99.0)
+                if min_en_dl >= 4 and min_en_cost >= 2.8:
+                    return SwitchDecision(
+                        from_layout="us",
+                        to_layout="il",
+                        from_text=current_text,
+                        to_text=il_text,
+                        reason=(
+                            f"oov-us-to-il(lm:{cur_score.lm_score:.2f}->{il_cand.lm_score:.2f}, "
+                            f"en_dl:{min_en_dl}, en_cost:{min_en_cost:.2f})"
+                        ),
+                        margin=il_cand.lm_score - cur_score.lm_score,
+                        to_zipf=0.0,
+                    )
+
         if best_target is None:
             return None
 

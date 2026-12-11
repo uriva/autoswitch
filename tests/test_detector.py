@@ -5889,6 +5889,91 @@ class TestDetector(unittest.TestCase):
             self.assertIsNotNone(res, f"Expected HE missing-space split for {merged!r}")
             self.assertEqual(res.to_text, expected)
 
+    def test_report1_oov_us_to_il_wrong_layout_and_safety(self) -> None:
+        """Report #1 (Dec 11 10:30): 7+ char lowercase strictly-OOV US gibberish at sentence
+        start (ctx == 0) whose Hebrew rendering is natural, orthographically valid pure-Hebrew
+        OOV text ('rhbpuav' -> 'רינפושה', 'xytrytphxyho' -> 'סטארטאפיסטים', 'kchchxyho' ->
+        'לביביסטים', 'bypkhexho' -> 'נטפליקסים', 'rhpeyurhbd' -> 'ריפקטורינג', etc.) switches
+        US->IL cleanly while protecting mid-sentence English (ctx >= 1), Title/UPPER/camelCase,
+        short tokens (<7 chars), 1/2/3-edit English typos, German/foreign words, code/tech/brand
+        identifiers, Israeli Latin transliterations, non-final Hebrew sofit, and keyboard mashes."""
+        # 1) Positive cases at sentence start (ctx == 0)
+        for us_typed, expected_he in (
+            ("rhbpuav", "רינפושה"),
+            ("xytrytphxyho", "סטארטאפיסטים"),
+            ("kchchxyho", "לביביסטים"),
+            ("bypkhexho", "נטפליקסים"),
+            ("uukuuho", "וולווים"),
+            ("rhpeyurhbd", "ריפקטורינג"),
+            ("uvfhpurho", "והכיפורים"),
+            ("uveurubv", "והקורונה"),
+            ("usvhhbu", "ודהיינו"),
+        ):
+            ks = string_to_keystrokes(us_typed, "us")
+            self.assertIsNotNone(ks)
+            dec = self.det.detect(ks, "us", ["us", "il"], context_words=0)
+            self.assertIsNotNone(dec, f"Expected OOV US->IL switch for {us_typed!r} -> {expected_he!r}")
+            self.assertEqual(dec.to_layout, "il")
+            self.assertEqual(dec.to_text, expected_he)
+            self.assertTrue(dec.reason.startswith("oov-us-to-il("), dec.reason)
+
+        # 2) Safety: mid-sentence English (ctx >= 1) must NOT switch OOV US->IL
+        self.assertIsNone(
+            self.det.detect(string_to_keystrokes("rhbpuav", "us"), "us", ["us", "il"], context_words=1)
+        )
+
+        # 3) Safety: Title/UPPER/camelCase, short tokens, 1/2/3-edit EN typos, German words,
+        #    code/tech/Israeli transliterations, sigils/digits/underscores, non-final sofit, mashes
+        for safe in (
+            "Rhbpuav",
+            "RHBPUAV",
+            "rhbPuav",
+            "rhbpua",
+            "xxcvv",
+            # 1-edit and 2-edit English typos whose IL rendering happens to score well
+            "nauyhty",
+            "vrntrue",
+            "cfrunfh",
+            "vfugnus",
+            "adrhtur",
+            "avbsutd",
+            "cauhghr",
+            "keybprd",
+            # Foreign/German words with closer EN neighbors
+            "abfahrt",
+            "anfahrt",
+            # Code / CLI / tech / brand / Israeli Latin transliterations
+            "kubectl",
+            "systemd",
+            "rinpoche",
+            "netanyahu",
+            "shakshuka",
+            "valevski",
+            "autoswitch",
+            "supergreen",
+            "composio",
+            "polymarket",
+            "prompt2bot",
+            # Sigils, digits, underscores, internal non-final Hebrew sofit ('i'->'ן')
+            "@rhbpuav",
+            "#rhbpuav",
+            "rhbpuav2",
+            "rhbpuav_x",
+            "rhbipav",
+            # Keyboard mashes
+            "asdfghj",
+            "zxcvbnm",
+            "hjklhjk",
+            "jjjjjjj",
+            "vcvcvcv",
+        ):
+            ks = string_to_keystrokes(safe, "us")
+            self.assertIsNotNone(ks)
+            self.assertIsNone(
+                self.det.detect(ks, "us", ["us", "il"], context_words=0),
+                f"False positive OOV US->IL switch on {safe!r}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
