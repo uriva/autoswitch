@@ -1,0 +1,30 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "retype-report-intake",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-11-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "routes": [
+    {
+      "pattern": "reports.retype.uriv.me",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "GITHUB_REPO": "uriva/retype",
+    "GITHUB_ISSUE_LABEL": "user-report",
+    "DECISION_PROVIDER": "gemini",
+    "MAX_REPORTS_PER_HOUR_PER_IP": "10",
+    "MAX_REPORTS_PER_DAY_PER_IP": "30",
+    "MAX_DAILY_GITHUB_ISSUES": "25"
+  },
+  "d1_databases": [
+    {
+      "binding": "REPORTS_DB",
+      "database_name": "retype-reports",
+      // Replace with the UUID returned by `npx wrangler d1 create retype-reports`
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
