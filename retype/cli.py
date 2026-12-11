@@ -124,12 +124,14 @@ def _cmd_status(_args: argparse.Namespace) -> int:
     typos = "ON" if resp.get("minor_typo_correction", True) else "OFF"
     hotkey = toggle_hotkey_label(str(resp.get("toggle_hotkey", "double_rshift")))
     report_hk = toggle_hotkey_label(str(resp.get("report_hotkey", "double_rctrl")))
+    reporting = "ON" if resp.get("reporting_enabled", True) else "OFF (local-only)"
     saved_reports = len(load_reports())
     print(f"Status:       {state} (pid {resp['pid']}, uptime {resp['uptime_s']}s)")
     print(f"Layout:       {resp['current_layout']} (sources: {', '.join(resp['gnome_sources'])})")
     print(f"Switch key:   {resp['switch_method']}")
     print(f"Toggle key:   {hotkey}")
     print(f"Report key:   {report_hk}")
+    print(f"Reporting:    {reporting}")
     print(f"Typo fixes:   {typos}")
     print(f"Model:        {resp.get('model', 'unknown')}")
     print(f"Keyboards:    {', '.join(resp['keyboards']) or 'none'}")
@@ -194,6 +196,16 @@ def _cmd_report_hotkey(args: argparse.Namespace) -> int:
     cfg.save()
     _send_ipc(f"report_hotkey {args.hotkey}")
     print(f"Report key set to: {toggle_hotkey_label(args.hotkey)} ({args.hotkey})")
+    return 0
+
+
+def _cmd_reporting(args: argparse.Namespace) -> int:
+    enabled = args.state == "on"
+    cfg = Config.load()
+    cfg.reporting_enabled = enabled
+    cfg.save()
+    _send_ipc(f"reporting {args.state}")
+    print(f"Explicit hotkey report upload: {'ON' if enabled else 'OFF (local-only)'}")
     return 0
 
 
@@ -534,6 +546,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     p_rhk = sub.add_parser("report-hotkey", help="Customize the keyboard-only issue-capture key")
     p_rhk.add_argument("hotkey", choices=hotkey_choices, help="Keyboard report key ID (or 'list')")
 
+    p_rping = sub.add_parser(
+        "reporting",
+        help="Enable or disable uploading sanitized snippets when you explicitly press the report key",
+    )
+    p_rping.add_argument("state", choices=["on", "off"], help="Turn explicit report uploads on or off (local-only)")
+
     p_rep = sub.add_parser("report", help="Capture the last ~20s flight recorder as a local issue report")
     p_rep.add_argument("note", nargs="*", help="Optional note describing the issue")
 
@@ -581,6 +599,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return _cmd_hotkey(args)
     if cmd == "report-hotkey":
         return _cmd_report_hotkey(args)
+    if cmd == "reporting":
+        return _cmd_reporting(args)
     if cmd == "report":
         return _cmd_report(args)
     if cmd == "reports":

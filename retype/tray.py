@@ -171,6 +171,9 @@ class BaseTray:
     def refresh(self) -> None:
         pass
 
+    def show_notification(self, title: str, message: str) -> bool:
+        return False
+
     def pump(self) -> None:
         pass
 
@@ -934,6 +937,8 @@ class WindowsSystemTray(BaseTray):
         self._stopping = False
         self._WM_TRAY = 0x0400 + 20
         self._WM_REFRESH = 0x0400 + 21
+        self._WM_NOTIFY = 0x0400 + 22
+        self._pending_notification: Optional[tuple[str, str]] = None
 
     def start(self) -> bool:
         if sys.platform != "win32":
@@ -980,6 +985,12 @@ class WindowsSystemTray(BaseTray):
                         ("uCallbackMessage", wintypes.UINT),
                         ("hIcon", wintypes.HICON),
                         ("szTip", wintypes.WCHAR * 128),
+                        ("dwState", wintypes.DWORD),
+                        ("dwStateMask", wintypes.DWORD),
+                        ("szInfo", wintypes.WCHAR * 256),
+                        ("uTimeoutOrVersion", wintypes.UINT),
+                        ("szInfoTitle", wintypes.WCHAR * 64),
+                        ("dwInfoFlags", wintypes.DWORD),
                     ]
 
                 class ICONINFO(ctypes.Structure):
@@ -1018,6 +1029,8 @@ class WindowsSystemTray(BaseTray):
                 NIF_MESSAGE = 0x00000001
                 NIF_ICON = 0x00000002
                 NIF_TIP = 0x00000004
+                NIF_INFO = 0x00000010
+                NIIF_INFO = 0x00000001
                 WM_RBUTTONUP = 0x0205
                 WM_LBUTTONUP = 0x0202
                 WM_DESTROY = 0x0002
@@ -1046,6 +1059,22 @@ class WindowsSystemTray(BaseTray):
                     nid.hIcon = hicon_active if enabled else hicon_paused
                     nid.szTip = f"retype ({'Active' if enabled else 'Paused'} · {hk})"[:127]
                     shell32.Shell_NotifyIconW(action, ctypes.byref(nid))
+
+                def show_balloon(hwnd: int) -> None:
+                    pending = self._pending_notification
+                    if not pending:
+                        return
+                    self._pending_notification = None
+                    title, message = pending
+                    nid = NOTIFYICONDATAW()
+                    nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+                    nid.hWnd = hwnd
+                    nid.uID = 1
+                    nid.uFlags = NIF_INFO
+                    nid.szInfoTitle = str(title)[:63]
+                    nid.szInfo = str(message)[:255]
+                    nid.dwInfoFlags = NIIF_INFO
+                    shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
 
                 def show_menu(hwnd: int) -> None:
                     st = self._ctrl.get_state()
@@ -1126,6 +1155,9 @@ class WindowsSystemTray(BaseTray):
                     if msg_id == self._WM_REFRESH:
                         update_nid(hwnd, NIM_MODIFY)
                         return 0
+                    if msg_id == self._WM_NOTIFY:
+                        show_balloon(hwnd)
+                        return 0
                     if msg_id == WM_QUERYENDSESSION:
                         return 1
                     if msg_id == WM_ENDSESSION:
@@ -1189,6 +1221,18 @@ class WindowsSystemTray(BaseTray):
                 ctypes.windll.user32.PostMessageW(self._hwnd, self._WM_REFRESH, 0, 0)
             except Exception:
                 pass
+
+    def show_notification(self, title: str, message: str) -> bool:
+        if self._hwnd and sys.platform == "win32":
+            try:
+                import ctypes
+
+                self._pending_notification = (title, message)
+                ctypes.windll.user32.PostMessageW(self._hwnd, self._WM_NOTIFY, 0, 0)
+                return True
+            except Exception:
+                pass
+        return False
 
     def stop(self) -> None:
         if self._hwnd and sys.platform == "win32":

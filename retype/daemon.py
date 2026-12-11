@@ -15,16 +15,19 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Deque, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Set, Tuple
 
 from .config import (
+    REPORT_HINT_CORRECTION_THRESHOLD,
     VALID_TOGGLE_HOTKEYS,
     Config,
+    UsageState,
     control_socket_path,
     toggle_hotkey_label,
 )
 from .detector import LanguageDetector
 from .input_io import RawKeyEvent
+from .report_client import prepare_report_upload, submit_report_async
 from .keycodes import (
     ALT_KEYS,
     CTRL_KEYS,
@@ -232,6 +235,10 @@ class RetypeDaemon:
         detector: Optional[LanguageDetector] = None,
         monitor=None,
         vkbd=None,
+        *,
+        report_uploader: Optional[Callable[[Dict[str, Any], str], Any]] = None,
+        usage_state_path: Optional[Path] = None,
+        report_hint_threshold: int = REPORT_HINT_CORRECTION_THRESHOLD,
     ) -> None:
         self.config = config
         self.enabled = config.enabled
@@ -311,9 +318,19 @@ class RetypeDaemon:
         self._words_since_cursor_edit: int = 0
         self._recent_switches: Deque[dict] = deque(maxlen=15)
         self._switch_count = 0
+        self._report_uploader = report_uploader
+        self._usage_state_path = usage_state_path
+        self._report_hint_threshold = max(1, int(report_hint_threshold))
+        if self._usage_state_path is not None:
+            self._usage_state = UsageState.load(self._usage_state_path)
+        elif self._owns_vkbd:
+            self._usage_state = UsageState.load()
+        else:
+            self._usage_state = UsageState()
+        self._usage_unsaved_delta = 0
         self._started_at = time.time()
         self._notify_lock = threading.Lock()
-        self._pending_notify_msg: Optional[str] = None
+        self._pending_notify_msg: Optional[Tuple[str, int]] = None
         self._notify_worker_running = False
         self._notify_id = 0
         self._notify_bus = None
@@ -347,7 +364,40 @@ class RetypeDaemon:
         except OSError:
             self._ipc_sock = None
 
+    def _flush_usage_state(self) -> None:
+        if self._usage_unsaved_delta <= 0:
+            return
+        if not self._owns_vkbd and self._usage_state_path is None:
+            return
+        try:
+            self._usage_state.save(self._usage_state_path)
+            self._usage_unsaved_delta = 0
+        except OSError:
+            pass
+
+    def _record_correction_count(self) -> None:
+        self._switch_count += 1
+        if self._usage_state.report_hint_shown:
+            return
+        self._usage_state.correction_count += 1
+        self._usage_unsaved_delta += 1
+        if (
+            self._usage_state.correction_count >= self._report_hint_threshold
+            and self.config.report_hotkey != "none"
+        ):
+            self._usage_state.report_hint_shown = True
+            self._flush_usage_state()
+            hk_label = toggle_hotkey_label(self.config.report_hotkey)
+            self._notify(
+                f"Spot a missed switch or wrong fix? Press {hk_label} to report it "
+                f"(checked locally for private info first).",
+                timeout_ms=6000,
+            )
+        elif self._usage_unsaved_delta >= 5:
+            self._flush_usage_state()
+
     def _cleanup(self) -> None:
+        self._flush_usage_state()
         if self._tray is not None:
             try:
                 self._tray.stop()
@@ -829,7 +879,7 @@ class RetypeDaemon:
                     self._open_single_quote = True
                 elif decision.to_text.endswith("'"):
                     self._open_single_quote = False
-            self._switch_count += 1
+            self._record_correction_count()
             self._recent_switches.appendleft(
                 {
                     "time": time.strftime("%H:%M:%S"),
@@ -1039,7 +1089,7 @@ class RetypeDaemon:
                     self._last_observed_layout = decision.to_layout
                     if decision.from_layout == "il" or decision.to_layout == "il":
                         self._last_il_time = now_ts
-                    self._switch_count += 1
+                    self._record_correction_count()
                     self._recent_switches.appendleft(
                         {
                             "time": time.strftime("%H:%M:%S"),
@@ -1338,7 +1388,7 @@ class RetypeDaemon:
             },
         )
         if ok_t:
-            self._switch_count += 1
+            self._record_correction_count()
             if replaced_prev_word and self._word_chain:
                 self._word_chain.pop()
             # Keep _word_buf aligned with the final word on screen (split on Space if space-shift)
@@ -1437,7 +1487,7 @@ class RetypeDaemon:
         if switched:
             self._last_observed_layout = "us"
             self._shortcut_restore_layout = current_layout if is_restorable_edit_shortcut else None
-            self._switch_count += 1
+            self._record_correction_count()
             key_label = render_keystrokes([KeyStroke(code, False)], "us") or str(code)
             from_sc = f"shortcut+{render_keystrokes([KeyStroke(code, False)], current_layout)}"
             to_sc = f"shortcut+{key_label}"
@@ -1884,7 +1934,7 @@ class RetypeDaemon:
         return True
 
     def _record_double_space_fix(self, current_layout: str) -> None:
-        self._switch_count += 1
+        self._record_correction_count()
         log.info("Double-space fix [%s]: '  ' -> ' '", current_layout)
         self._flight_recorder.record_decision(
             "double_space_fix", current_layout, current_layout, "  ", " ", "typo:double-space"
@@ -2219,7 +2269,7 @@ class RetypeDaemon:
                     extra={"ok": ok_c},
                 )
                 if ok_c:
-                    self._switch_count += 1
+                    self._record_correction_count()
                     fixed_completed = CompletedWord(
                         keys=fixed_keys,
                         trigger=trigger,
@@ -2468,7 +2518,7 @@ class RetypeDaemon:
                         },
                     )
                     if ok_t:
-                        self._switch_count += 1
+                        self._record_correction_count()
                         for _ in range(replaced_prev_count):
                             if self._word_chain:
                                 self._word_chain.pop()
@@ -2692,7 +2742,7 @@ class RetypeDaemon:
                     self._open_single_quote = True
                 elif decision.to_text.endswith("'"):
                     self._open_single_quote = False
-            self._switch_count += 1
+            self._record_correction_count()
             rec = RetypeRecord(
                 keys=replace_keys,
                 trigger=trigger,
@@ -2729,11 +2779,11 @@ class RetypeDaemon:
         else:
             self._reset_space_tracking()
 
-    def _notify(self, message: str) -> None:
+    def _notify(self, message: str, *, timeout_ms: int = 1500) -> None:
         if not self._owns_vkbd:
             return
         with self._notify_lock:
-            self._pending_notify_msg = message
+            self._pending_notify_msg = (message, int(timeout_ms))
             if self._notify_worker_running:
                 return
             self._notify_worker_running = True
@@ -2746,20 +2796,27 @@ class RetypeDaemon:
     def _drain_notifications(self) -> None:
         while True:
             with self._notify_lock:
-                msg = self._pending_notify_msg
+                item = self._pending_notify_msg
                 self._pending_notify_msg = None
-                if msg is None:
+                if item is None:
                     self._notify_worker_running = False
                     return
+            msg, timeout_ms = item
             try:
-                self._send_notification(msg)
+                self._send_notification(msg, timeout_ms=timeout_ms)
             except Exception:
                 pass
 
-    def _send_linux_dbus_notification(self, message: str) -> bool:
+    def _send_linux_dbus_notification(self, message: str, *, timeout_ms: int = 1500) -> bool:
         """Send a transient, in-place-replacing Freedesktop D-Bus notification on Linux
         so GNOME Shell / KDE / etc. never accumulate stale toggle banners in the tray."""
         if not sys.platform.startswith("linux"):
+            return False
+        if self._notify_bus is None and not (
+            os.environ.get("DBUS_SESSION_BUS_ADDRESS")
+            or os.environ.get("DISPLAY")
+            or os.environ.get("WAYLAND_DISPLAY")
+        ):
             return False
         try:
             from gi.repository import Gio, GLib
@@ -2780,7 +2837,7 @@ class RetypeDaemon:
                     message,
                     [],
                     hints,
-                    1500,
+                    int(timeout_ms),
                 ),
             )
             res = self._notify_bus.call_sync(
@@ -2801,43 +2858,54 @@ class RetypeDaemon:
             self._notify_id = 0
             return False
 
-    def _send_notification(self, message: str) -> None:
-        if self._send_linux_dbus_notification(message):
+    def _send_notification(self, message: str, *, timeout_ms: int = 1500) -> None:
+        if sys.platform == "win32":
+            if self._tray is not None:
+                self._tray.show_notification("retype", message)
             return
-        notify_bin = shutil.which("notify-send")
-        if notify_bin:
-            try:
-                subprocess.Popen(
-                    [
-                        notify_bin,
-                        "-a",
-                        "retype",
-                        "-t",
-                        "1500",
-                        "-h",
-                        "boolean:transient:true",
-                        "-h",
-                        "string:x-canonical-private-synchronous:retype",
-                        "retype",
-                        message,
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                )
-            except OSError:
-                pass
+        if self._send_linux_dbus_notification(message, timeout_ms=timeout_ms):
             return
-        osascript_bin = shutil.which("osascript")
-        if osascript_bin:
-            safe_msg = message.replace('"', "")
-            try:
-                subprocess.Popen(
-                    [osascript_bin, "-e", f'display notification "{safe_msg}" with title "retype"'],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
+        if sys.platform.startswith("linux"):
+            notify_bin = shutil.which("notify-send")
+            if notify_bin:
+                try:
+                    subprocess.Popen(
+                        [
+                            notify_bin,
+                            "-a",
+                            "retype",
+                            "-t",
+                            str(int(timeout_ms)),
+                            "-h",
+                            "boolean:transient:true",
+                            "-h",
+                            "string:x-canonical-private-synchronous:retype",
+                            "retype",
+                            message,
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError:
+                    pass
+                return
+        if sys.platform == "darwin":
+            osascript_bin = shutil.which("osascript")
+            if osascript_bin:
+                safe_msg = (
+                    message.replace("\\", "\\\\")
+                    .replace('"', '\\"')
+                    .replace("\n", " ")
+                    .replace("\r", " ")
                 )
-            except OSError:
-                pass
+                try:
+                    subprocess.Popen(
+                        [osascript_bin, "-e", f'display notification "{safe_msg}" with title "retype"'],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                except OSError:
+                    pass
 
     def _refresh_tray(self) -> None:
         if self._tray is not None:
@@ -2882,6 +2950,15 @@ class RetypeDaemon:
         if self._owns_vkbd:
             self.config.save()
         log.info("Report hotkey set to %s (%s)", hotkey_id, toggle_hotkey_label(hotkey_id))
+
+    def set_reporting_enabled(self, enabled: bool) -> None:
+        self.config.reporting_enabled = bool(enabled)
+        if self._owns_vkbd:
+            self.config.save()
+        log.info(
+            "Explicit hotkey report upload %s",
+            "ENABLED" if self.config.reporting_enabled else "DISABLED (local-only)",
+        )
 
     def request_quit(self) -> None:
         log.info("Quit requested from taskbar/IPC")
@@ -2987,7 +3064,39 @@ class RetypeDaemon:
         n_dec = len(saved.get("decisions") or [])
         n_ev = len(saved.get("events") or [])
         log.info("Captured issue report #%s (%s): %s", saved["id"], source, saved["summary"])
-        self._notify(f"Saved issue #{saved['id']} ({n_dec} dec, {n_ev} ev): {saved['summary']}")
+
+        prep = prepare_report_upload(
+            saved,
+            reporting_enabled=self.config.reporting_enabled,
+            config_endpoint=self.config.report_endpoint,
+        )
+        upload_status = prep.status
+        if prep.should_upload and prep.payload is not None:
+            if self._report_uploader is not None:
+                self._report_uploader(prep.payload, prep.endpoint)
+                upload_status = "submitted"
+            elif self._owns_vkbd:
+                submit_report_async(prep.payload, endpoint=prep.endpoint)
+                upload_status = "queued"
+            else:
+                upload_status = "local_only"
+        elif prep.status == "blocked_pii":
+            log.info(
+                "Report #%s kept local-only (blocked by local privacy check: %s)",
+                saved["id"],
+                ", ".join(prep.pii_reasons),
+            )
+
+        saved["upload_status"] = upload_status
+        if prep.pii_reasons:
+            saved["pii_reasons"] = list(prep.pii_reasons)
+
+        if prep.status == "blocked_pii":
+            self._notify(f"Saved issue #{saved['id']} locally (upload skipped: private info detected)")
+        elif prep.status == "disabled":
+            self._notify(f"Saved issue #{saved['id']} locally ({n_dec} dec, {n_ev} ev)")
+        else:
+            self._notify(f"Saved issue #{saved['id']} ({n_dec} dec, {n_ev} ev): {saved['summary']}")
         return saved
 
     def _track_double_tap_state(
@@ -3590,7 +3699,7 @@ class RetypeDaemon:
                             extra={"ok": ok_qg, "delete_count": 1},
                         )
                         if ok_qg:
-                            self._switch_count += 1
+                            self._record_correction_count()
                             self._recent_switches.appendleft(
                                 {
                                     "time": time.strftime("%H:%M:%S"),
@@ -3719,6 +3828,11 @@ class RetypeDaemon:
             self.set_toggle_hotkey(arg)
         elif cmd == "report_hotkey" and arg:
             self.set_report_hotkey(arg)
+        elif cmd == "reporting":
+            if arg in ("on", "1", "true"):
+                self.set_reporting_enabled(True)
+            elif arg in ("off", "0", "false"):
+                self.set_reporting_enabled(False)
         elif cmd == "report":
             captured_report = self.capture_issue_report(source="ipc", note=arg)
         elif cmd == "quit":
@@ -3737,6 +3851,7 @@ class RetypeDaemon:
             "minor_typo_correction": self.config.minor_typo_correction,
             "toggle_hotkey": self.config.toggle_hotkey,
             "report_hotkey": self.config.report_hotkey,
+            "reporting_enabled": self.config.reporting_enabled,
             "pid": os.getpid(),
             "uptime_s": int(time.time() - self._started_at),
             "current_layout": self.layout_mgr.get_current_layout(),
