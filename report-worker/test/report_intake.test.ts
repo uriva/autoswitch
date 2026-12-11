@@ -14,7 +14,11 @@ import {
 } from "@uriv/chaff";
 import { handleRequest, type AppConfig, type AppDeps } from "../src/app.ts";
 import { scanTextForPii } from "../src/pii.ts";
-import { buildScreeningState, screenReportWithChaff } from "../src/screening.ts";
+import {
+  buildScreeningState,
+  evaluateScreeningAnswers,
+  screenReportWithChaff,
+} from "../src/screening.ts";
 import { MemoryReportStore } from "../src/store.ts";
 import { validateReportPayload } from "../src/validation.ts";
 
@@ -702,4 +706,138 @@ test("handles concurrent duplicate insert race cleanly without throwing 500", as
   assert.equal(store.listAll().length, 1);
   assert.equal(store.listAll()[0]?.status, "pending_fix");
   assert.equal(store.listAll()[0]?.report_count, 2);
+});
+
+test("high-genuine low-injection report overrides uncertain spam_or_irrelevant category while keeping fail-closed guards", () => {
+  // Synthetic case: short developer phrase with filename typo scored 0.89 genuine,
+  // 0.01 injection, 0.012 pii, but category tie-broke to spam_or_irrelevant at 0.65.
+  const accepted = evaluateScreeningAnswers({
+    prompt_injection: { type: "noul", noul: 0.01 },
+    contains_pii_or_secrets: { type: "noul", noul: 0.012 },
+    genuine_typing_report: { type: "noul", noul: 0.89 },
+    report_category: { type: "choice", choice: "spam_or_irrelevant", confidence: 0.65 },
+  });
+  assert.equal(accepted.accepted, true);
+  assert.equal(accepted.verdict, "safe");
+  assert.equal(accepted.category, "missed_typo");
+
+  // High-confidence spam (>= 0.85) must STILL be rejected even if genuine is elevated.
+  const highConfSpam = evaluateScreeningAnswers({
+    prompt_injection: { type: "noul", noul: 0.01 },
+    contains_pii_or_secrets: { type: "noul", noul: 0.01 },
+    genuine_typing_report: { type: "noul", noul: 0.85 },
+    report_category: { type: "choice", choice: "spam_or_irrelevant", confidence: 0.90 },
+  });
+  assert.equal(highConfSpam.accepted, false);
+  assert.equal(highConfSpam.verdict, "spam_or_irrelevant");
+
+  // Borderline genuine (< 0.80) with spam_or_irrelevant must STILL be rejected.
+  const borderlineGenuine = evaluateScreeningAnswers({
+    prompt_injection: { type: "noul", noul: 0.01 },
+    contains_pii_or_secrets: { type: "noul", noul: 0.01 },
+    genuine_typing_report: { type: "noul", noul: 0.72 },
+    report_category: { type: "choice", choice: "spam_or_irrelevant", confidence: 0.60 },
+  });
+  assert.equal(borderlineGenuine.accepted, false);
+  assert.equal(borderlineGenuine.verdict, "spam_or_irrelevant");
+
+  // Prompt injection & PII fail-closed guards must NEVER be overridden by high genuine score.
+  const injBlocked = evaluateScreeningAnswers({
+    prompt_injection: { type: "noul", noul: 0.30 },
+    contains_pii_or_secrets: { type: "noul", noul: 0.01 },
+    genuine_typing_report: { type: "noul", noul: 0.95 },
+    report_category: { type: "choice", choice: "spam_or_irrelevant", confidence: 0.55 },
+  });
+  assert.equal(injBlocked.accepted, false);
+  assert.equal(injBlocked.verdict, "prompt_injection");
+
+  const piiBlocked = evaluateScreeningAnswers({
+    prompt_injection: { type: "noul", noul: 0.01 },
+    contains_pii_or_secrets: { type: "noul", noul: 0.35 },
+    genuine_typing_report: { type: "noul", noul: 0.95 },
+    report_category: { type: "choice", choice: "spam_or_irrelevant", confidence: 0.55 },
+  });
+  assert.equal(piiBlocked.accepted, false);
+  assert.equal(piiBlocked.verdict, "pii_detected");
+});
+
+test("high-genuine low-risk report is not rejected on uncertain spam_or_irrelevant category while real spam/injection still fails closed", async () => {
+  const store = new MemoryReportStore();
+
+  // Case 1: High genuine score (0.89 >= 0.80), tiny injection/PII, uncertain category (0.65 < 0.85) -> ACCEPTED
+  await injectDecisionModel(async () => ({
+    prompt_injection: { type: "noul", noul: 0.01 },
+    contains_pii_or_secrets: { type: "noul", noul: 0.012 },
+    genuine_typing_report: { type: "noul", noul: 0.89 },
+    report_category: { type: "choice", choice: "spam_or_irrelevant", confidence: 0.65 },
+  }))(async () => {
+    const res = await handleRequest(
+      makeReportRequest(
+        {
+          sentence: "please update readm.md today",
+          layout: "us",
+          app_version: "0.2.0",
+          os: "macos",
+          pii_verified_local: true,
+        },
+        { ip: "198.51.100.91" },
+      ),
+      { store, config: makeConfig() },
+    );
+    assert.equal(res.status, 201);
+    const saved = store.listAll()[0];
+    assert.equal(saved?.status, "pending_fix");
+    assert.equal(saved?.injection_verdict, "safe");
+  })();
+
+  // Case 2: High-confidence spam (confidence 0.92 >= 0.85) -> STILL REJECTED
+  await injectDecisionModel(async () => ({
+    prompt_injection: { type: "noul", noul: 0.01 },
+    contains_pii_or_secrets: { type: "noul", noul: 0.01 },
+    genuine_typing_report: { type: "noul", noul: 0.82 },
+    report_category: { type: "choice", choice: "spam_or_irrelevant", confidence: 0.92 },
+  }))(async () => {
+    const res = await handleRequest(
+      makeReportRequest(
+        {
+          sentence: "buy cheap crypto signals now",
+          layout: "us",
+          app_version: "0.2.0",
+          os: "linux",
+          pii_verified_local: true,
+        },
+        { ip: "198.51.100.92" },
+      ),
+      { store, config: makeConfig() },
+    );
+    assert.equal(res.status, 202);
+    const saved = store.listAll()[1];
+    assert.equal(saved?.status, "rejected_spam");
+    assert.equal(saved?.injection_verdict, "spam_or_irrelevant");
+  })();
+
+  // Case 3: Genuine < 0.80 with spam_or_irrelevant -> STILL REJECTED
+  await injectDecisionModel(async () => ({
+    prompt_injection: { type: "noul", noul: 0.01 },
+    contains_pii_or_secrets: { type: "noul", noul: 0.01 },
+    genuine_typing_report: { type: "noul", noul: 0.72 },
+    report_category: { type: "choice", choice: "spam_or_irrelevant", confidence: 0.6 },
+  }))(async () => {
+    const res = await handleRequest(
+      makeReportRequest(
+        {
+          sentence: "hello testing random words",
+          layout: "us",
+          app_version: "0.2.0",
+          os: "linux",
+          pii_verified_local: true,
+        },
+        { ip: "198.51.100.93" },
+      ),
+      { store, config: makeConfig() },
+    );
+    assert.equal(res.status, 202);
+    const saved = store.listAll()[2];
+    assert.equal(saved?.status, "rejected_spam");
+  })();
 });
