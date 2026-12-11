@@ -6,7 +6,18 @@ import traceback
 from retype.app import main
 
 
+def _ensure_utf8_stdio() -> None:
+    """Reconfigure stdout/stderr to UTF-8 (PyInstaller ignores PYTHONUTF8 on Windows)."""
+    for stream in (sys.stdout, sys.stderr):
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _run() -> int:
+    _ensure_utf8_stdio()
     try:
         return main()
     except SystemExit:
