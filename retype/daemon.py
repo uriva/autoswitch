@@ -25,7 +25,7 @@ from .config import (
     control_socket_path,
     toggle_hotkey_label,
 )
-from .detector import LanguageDetector
+from .detector import LanguageDetector, TypoDecision
 from .input_io import RawKeyEvent
 from .report_client import prepare_report_upload, submit_report_async
 from .keycodes import (
@@ -2370,8 +2370,7 @@ class RetypeDaemon:
                 replaced_prev_word = False
                 replaced_prev_count = 0
                 if (
-                    (typo is None or typo.kind in ("omit", "repeat", "insert"))
-                    and prior_chain
+                    prior_chain
                     and prior_chain[-1].layout == current_layout
                     and prior_chain[-1].trigger is not None
                     and prior_chain[-1].trigger.code == KEY_SPACE
@@ -2389,7 +2388,7 @@ class RetypeDaemon:
                         self.detector.suggest_space_shift_typo(
                             prev_w.keys, keys, current_layout, prev_context_words=ctx_prev_sp
                         )
-                        if last_sp < 0
+                        if last_sp < 0 and (typo is None or typo.kind in ("omit", "repeat", "insert"))
                         else None
                     )
                     if (
@@ -2523,6 +2522,106 @@ class RetypeDaemon:
                                 )
                                 if echo_typo is not None:
                                     typo = echo_typo
+                    elif (
+                        typo is not None
+                        and not replaced_prev_word
+                        and prev_tail_keys
+                        and typo.keys
+                        and all(k.code != KEY_SPACE for k in typo.keys)
+                    ):
+                        # When the current word already has a standalone typo fix (e.g.
+                        # 'rveeiw' -> 'review' or 'wlil' -> 'will'), allow retroactive
+                        # context disambiguation on the preceding word using the corrected
+                        # current word so consecutive typos ('want tp rveeiw' -> 'want to review',
+                        # 'think seh wlil' -> 'think she will') resolve atomically.
+                        eff_keys = typo.keys
+                        raw_cur_text = typo.from_text
+                        ctx_res2 = self.detector.suggest_context_typo(
+                            prev_tail_keys,
+                            eff_keys,
+                            current_layout,
+                            prev_context_words=ctx_prev_sp,
+                            prev_mash_pairs=(prev_w.mash_pairs if last_sp < 0 else ()),
+                        )
+                        if ctx_res2 is not None and ctx_res2[1]:
+                            ctx_typo2 = ctx_res2[0]
+                            prev_raw_text = render_keystrokes(prev_tail_keys, current_layout)
+                            typo = TypoDecision(
+                                layout=ctx_typo2.layout,
+                                from_text=f"{prev_raw_text} {raw_cur_text}",
+                                to_text=ctx_typo2.to_text,
+                                keys=ctx_typo2.keys,
+                                kind=ctx_typo2.kind,
+                                reason=f"{ctx_typo2.reason}+{typo.reason}",
+                                to_zipf=ctx_typo2.to_zipf,
+                            )
+                            delete_typo_count = len(prev_tail_keys) + 1 + len(keys)
+                            replaced_prev_word = last_sp < 0
+                            replaced_prev_count = 1 if last_sp < 0 else 0
+                        elif (
+                            last_sp < 0
+                            and len(prior_chain) >= 2
+                            and prior_chain[-2].layout == current_layout
+                            and prior_chain[-2].trigger is not None
+                            and prior_chain[-2].trigger.code == KEY_SPACE
+                            and not prior_chain[-2].extra_triggers
+                            and (prev_w.timestamp - prior_chain[-2].timestamp) <= 6.0
+                        ):
+                            prev2_w = prior_chain[-2]
+                            prev2_last_sp = -1
+                            for sp2_i, sp2_ks in enumerate(prev2_w.keys):
+                                if sp2_ks.code == KEY_SPACE:
+                                    prev2_last_sp = sp2_i
+                            prev2_tail_keys = (
+                                prev2_w.keys[prev2_last_sp + 1 :]
+                                if prev2_last_sp >= 0
+                                else prev2_w.keys
+                            )
+                            if prev2_tail_keys:
+                                ctx_prev_tri = self._recent_context_words(prior_chain, current_layout, exclude_tail=2)
+                                tri_res2 = self.detector.suggest_trigram_context_typo(
+                                    prev2_tail_keys,
+                                    prev_w.keys,
+                                    eff_keys,
+                                    current_layout,
+                                    prev_context_words=ctx_prev_tri,
+                                )
+                                if tri_res2 is not None and tri_res2[1] in (1, 2):
+                                    tri_typo2, tri_prev_cnt2 = tri_res2
+                                    prev_raw_text = render_keystrokes(prev_w.keys, current_layout)
+                                    if tri_prev_cnt2 == 1:
+                                        typo = TypoDecision(
+                                            layout=tri_typo2.layout,
+                                            from_text=f"{prev_raw_text} {raw_cur_text}",
+                                            to_text=tri_typo2.to_text,
+                                            keys=tri_typo2.keys,
+                                            kind=tri_typo2.kind,
+                                            reason=f"{tri_typo2.reason}+{typo.reason}",
+                                            to_zipf=tri_typo2.to_zipf,
+                                        )
+                                        delete_typo_count = len(prev_w.keys) + 1 + len(keys)
+                                        replaced_prev_word = True
+                                        replaced_prev_count = 1
+                                    else:
+                                        prev2_raw_text = render_keystrokes(prev2_tail_keys, current_layout)
+                                        typo = TypoDecision(
+                                            layout=tri_typo2.layout,
+                                            from_text=f"{prev2_raw_text} {prev_raw_text} {raw_cur_text}",
+                                            to_text=tri_typo2.to_text,
+                                            keys=tri_typo2.keys,
+                                            kind=tri_typo2.kind,
+                                            reason=f"{tri_typo2.reason}+{typo.reason}",
+                                            to_zipf=tri_typo2.to_zipf,
+                                        )
+                                        delete_typo_count = (
+                                            len(prev2_tail_keys)
+                                            + 1
+                                            + len(prev_w.keys)
+                                            + 1
+                                            + len(keys)
+                                        )
+                                        replaced_prev_word = True
+                                        replaced_prev_count = 2 if prev2_last_sp < 0 else 1
 
                 if typo is not None and self._is_typo_blocked_by_user(
                     current_layout, typo.from_text, now

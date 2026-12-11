@@ -7014,6 +7014,65 @@ class TestDetector(unittest.TestCase):
         assert dec_omer is not None
         self.assertEqual(dec_omer.to_text, "אומר")
 
+    def test_short_adjacent_sub_trigram_typos_and_safety(self) -> None:
+        """2-char adjacent-key substitutions of top English function words (e.g.
+        'tp' -> 'to', 'ti' -> 'to', 'pf' -> 'of', 'ia' -> 'is', 'ww' -> 'we') must
+        resolve in clear left+right trigram contexts while leaving abbreviations,
+        slang, code, Title/UPPER, and foreign phrases untouched."""
+        positives = [
+            (["we"], "need", "tp", "review", "to review"),
+            (["i"], "want", "tp", "check", "to check"),
+            (["we"], "tried", "tp", "make", "to make"),
+            (["she", "is"], "able", "tp", "find", "to find"),
+            (["they", "are"], "ready", "tp", "go", "to go"),
+            (["i"], "want", "ti", "go", "to go"),
+            (["it", "is"], "going", "ro", "be", "to be"),
+            (["he", "is"], "one", "pf", "the", "of the"),
+            ([], "it", "ia", "not", "is not"),
+            (["i"], "think", "ww", "can", "we can"),
+        ]
+        for ctx, w0, w1, w2, expected in positives:
+            with self.subTest(phrase=f"{' '.join(ctx)} {w0} {w1} {w2}"):
+                res = self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0, "us"),
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=ctx,
+                )
+                self.assertIsNotNone(res, f"Expected fix for {w0} {w1} {w2}")
+                assert res is not None
+                self.assertEqual(res[0].to_text, expected)
+                self.assertEqual(res[1], 1)
+
+        negatives = [
+            (["we"], "need", "tp", "now"),
+            (["i"], "want", "tp", "now"),
+            (["we", "are", "out"], "of", "tp", "today"),
+            (["check"], "the", "tp", "rate"),
+            (["return"], "the", "tp", "value"),
+            (["need"], "to", "TP", "review"),
+            (["need"], "to", "Tp", "review"),
+            (["do"], "my", "hw", "now"),
+            (["he", "is"], "an", "og", "player"),
+            (["we", "are"], "working", "ot", "this"),
+            (["you"], "can", "od", "on"),
+            (["we"], "moved", "to", "ia"),
+            (["ich"], "bin", "pf", "hier"),
+            (["det"], "er", "ti", "kroner"),
+            (["et"], "est", "un", "ti"),
+        ]
+        for ctx, w0, w1, w2 in negatives:
+            with self.subTest(safe=f"{' '.join(ctx)} {w0} {w1} {w2}"):
+                res = self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0, "us"),
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=ctx,
+                )
+                self.assertIsNone(res, f"False positive on {w0} {w1} {w2}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

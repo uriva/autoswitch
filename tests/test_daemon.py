@@ -6662,6 +6662,32 @@ class TestEnglishOnlyMode(unittest.TestCase):
                     )
                 self.assertEqual(d_en.text, expected)
 
+    def test_short_sub_trigram_and_consecutive_typo_daemon_replay(self) -> None:
+        """End-to-end daemon replay for 2-char adjacent-key function-word typos
+        ('tp' -> 'to', 'pf' -> 'of', 'ww' -> 'we') including consecutive typos where
+        the following word is itself corrected ('need tp rveeiw' -> 'need to review',
+        'think seh wlil' -> 'think she will'), while protecting abbreviations and slang."""
+        for typed_sentence, expected in [
+            ("we need tp review this", "we need to review this "),
+            ("we need tp rveeiw this", "we need to review this "),
+            ("i want tp check it", "i want to check it "),
+            ("he is one pf the best", "he is one of the best "),
+            ("i think ww can help", "i think we can help "),
+            ("I think seh wlil come", "I think she will come "),
+            # Safety: slang, abbreviations, uppercase, code
+            ("we need tp now", "we need tp now "),
+            ("we are out of tp today", "we are out of tp today "),
+            ("check the tp rate", "check the tp rate "),
+            ("we need TP review", "we need TP review "),
+        ]:
+            with self.subTest(sentence=typed_sentence):
+                d, dm = self._make_single_layout_daemon(passthrough=True)
+                for w in typed_sentence.split(" "):
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d.text, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

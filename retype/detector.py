@@ -1358,7 +1358,7 @@ _EN_PARTITIVE_OF_MY_PREV2 = frozenset({
 # Strictly excludes nouns that can follow 'ot' ('work', 'pay', 'time', 'hours', 'win', 'loss',
 # 'game', 'shift', 'rate', 'rules', 'play', 'help') or 'sense of' ('focus', 'support', 'change').
 _EN_OT_TO_PREV2 = frozenset({
-    "sense", "able", "unable", "going", "trying", "tried", "supposed",
+    "sense", "able", "unable", "going", "trying", "tried", "try", "supposed",
     "likely", "unlikely", "ought", "willing", "ready", "eager", "how",
     "hard", "harder", "easy", "easier", "want", "wants", "wanted",
     "need", "needs", "needed", "have", "has", "had", "used",
@@ -1367,7 +1367,7 @@ _EN_OT_TO_PREV2 = frozenset({
     "seemed", "appear", "appears", "fail", "failed", "manage", "managed",
     "forget", "forgot", "agree", "agreed", "refuse", "refused",
     "continue", "continued", "begin", "began", "start", "started",
-    "tend", "tends",
+    "tend", "tends", "time", "happy", "glad", "nice", "good",
 })
 _EN_OT_TO_NEXT = frozenset({
     "be", "do", "have", "make", "get", "go", "see", "know", "take", "give",
@@ -1379,6 +1379,15 @@ _EN_OT_TO_NEXT = frozenset({
     "convert", "replace", "reduce", "increase", "improve", "avoid",
     "prevent", "ensure", "assume", "expect", "consider", "believe",
     "think", "explain", "discuss", "mention", "replay", "run",
+    "review", "inspect", "debug", "publish", "release", "reproduce",
+    "investigate", "refactor", "implement", "document", "monitor", "track",
+    "confirm", "approve", "handle", "process", "share", "submit", "open",
+    "close", "start", "stop", "finish", "complete", "understand", "learn",
+    "remember", "forget", "show", "hear", "feel", "live", "leave", "move",
+    "turn", "call", "talk", "speak", "meet", "join", "follow", "catch",
+    "hold", "pull", "push", "save", "load", "clean", "clear", "reset",
+    "search", "watch", "listen", "enjoy", "decide", "choose", "solve",
+    "figure",
 })
 
 # Technical/prose artifact nouns coordinated with 'coed' ('coed or ideas' -> 'code or ideas',
@@ -12651,7 +12660,7 @@ class LanguageDetector:
         #     Capitalized 'OT'/'Ot', punctuated 'sense, ot test', and OT-noun complements stay untouched.
         if (
             l0 in _EN_OT_TO_PREV2
-            and w1 == "ot"
+            and w1 in ("ot", "tp", "ti")
             and c2.islower()
             and w2.startswith(c2)
             and "'" not in w2
@@ -12659,7 +12668,7 @@ class LanguageDetector:
             and l2 in _EN_OT_TO_NEXT
             and not w0.endswith((".", "!", "?", ";", ":", ","))
             and w0.lower() not in self.ignore_words
-            and "ot" not in self.ignore_words
+            and w1 not in self.ignore_words
             and "to" not in self.ignore_words
             and w2.lower() not in self.ignore_words
             and l2 not in self.ignore_words
@@ -12674,7 +12683,7 @@ class LanguageDetector:
                         to_text=f"to {w2}",
                         keys=k_to + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
                         kind="ctx",
-                        reason=f"typo:ctx(trigram:{l0}_ot_{l2}, z:{tz_to:.1f})",
+                        reason=f"typo:ctx(trigram:{l0}_{w1}_{l2}, z:{tz_to:.1f})",
                         to_zipf=tz_to,
                     ),
                     1,
@@ -12812,9 +12821,12 @@ class LanguageDetector:
                 w.lower() for w in prev_context_words if w and _is_clean_script_token(w.lower(), "en")
             ][-3:] + [l0]
             en_tri = self._ctx_resolvers["us"].resolve_trigram(ctx_prev_en_t, l1, l2)
+            if en_tri is None and len(l1) == 2:
+                en_tri = self._ctx_resolvers["us"].resolve_short_sub_trigram(ctx_prev_en_t, l1, l2)
             if en_tri is not None and en_tri.target != l1 and en_tri.target not in self.ignore_words:
                 k_tri_en = string_to_keystrokes(en_tri.target, layout)
                 if k_tri_en:
+                    tag = "neural-sub2" if en_tri.mode == "short-sub" else "neural-tri"
                     return (
                         TypoDecision(
                             layout=layout,
@@ -12822,7 +12834,7 @@ class LanguageDetector:
                             to_text=f"{en_tri.target} {w2}",
                             keys=k_tri_en + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
                             kind="ctx",
-                            reason=f"typo:ctx(neural-tri, lp:{en_tri.ctx_lp:.1f}, gain:{en_tri.ctx_gain:+.1f})",
+                            reason=f"typo:ctx({tag}, lp:{en_tri.ctx_lp:.1f}, gain:{en_tri.ctx_gain:+.1f})",
                             to_zipf=en_tri.target_zipf,
                         ),
                         1,
