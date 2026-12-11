@@ -82,6 +82,42 @@ async function computeSaltedIpHash(
   return sha256Hex(`${salt}\u0000${dayKey}\u0000${ip}`);
 }
 
+function isUniqueConstraintError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  return /unique constraint/i.test(msg);
+}
+
+async function insertOrHandleConcurrentDuplicate(
+  store: ReportStore,
+  record: ReportRecord,
+  nowIso: string,
+): Promise<Response | null> {
+  try {
+    await store.insertReport(record);
+    return null;
+  } catch (err) {
+    if (!isUniqueConstraintError(err)) {
+      throw err;
+    }
+    const existing = await store.findByHash(record.sentence_hash);
+    if (!existing) {
+      throw err;
+    }
+    const updated = await store.incrementDuplicate(record.sentence_hash, nowIso);
+    return jsonResponse(
+      {
+        ok: true,
+        status: "duplicate",
+        report_id: updated.id,
+        report_count: updated.report_count,
+        github_issue_number: updated.github_issue_number,
+        github_issue_url: updated.github_issue_url,
+      },
+      200,
+    );
+  }
+}
+
 export async function handleRequest(
   request: Request,
   deps: AppDeps,
@@ -221,7 +257,8 @@ export async function handleRequest(
       github_issue_url: null,
       status: "rejected_pii",
     };
-    await deps.store.insertReport(rejectedRecord);
+    const dupResp = await insertOrHandleConcurrentDuplicate(deps.store, rejectedRecord, nowIso);
+    if (dupResp) return dupResp;
     return jsonResponse(
       {
         ok: false,
@@ -268,7 +305,8 @@ export async function handleRequest(
       github_issue_url: null,
       status,
     };
-    await deps.store.insertReport(blockedRecord);
+    const dupResp = await insertOrHandleConcurrentDuplicate(deps.store, blockedRecord, nowIso);
+    if (dupResp) return dupResp;
 
     if (isLlmPii) {
       return jsonResponse(
@@ -321,7 +359,8 @@ export async function handleRequest(
         ? "capped_for_review"
         : "github_failed",
   };
-  await deps.store.insertReport(initialRecord);
+  const dupResp = await insertOrHandleConcurrentDuplicate(deps.store, initialRecord, nowIso);
+  if (dupResp) return dupResp;
 
   if (dailyCreatedCount >= deps.config.maxDailyGithubIssues) {
     return jsonResponse(

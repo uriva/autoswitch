@@ -166,6 +166,7 @@ test("server-side deterministic PII scanner blocks emails, phones, URLs, secrets
     "דם ן איןמל about this feature",
     "personal assitance needed",
     "const user_id = 42",
+    "typo_fix[us]:teh->the(typo:swap(z:3.0->7.7, Δlm:+1.37)); mid_word_switch[us->il]:xkhj->סליח(mid-word(Δ=+5.40, plm:-6.64->-3.07, z:2.4)); keep[us]:prompt2bot",
   ];
   for (const sample of cleanSamples) {
     const res = scanTextForPii(sample);
@@ -184,6 +185,8 @@ test("server-side deterministic PII scanner blocks emails, phones, URLs, secrets
     ["token " + "ghp_" + "1234567890abcdefghijklmnopQRSTUV", "api_key_or_secret"],
     ["key " + "sk-" + "proj-abcdefghijklmnopqrstuvwxyz123456", "api_key_or_secret"],
     ["password is supersecret123", "credential_disclosure"],
+    ["סיסמה היא supersecret123", "credential_disclosure"],
+    ["הסיסמה: mypass123", "credential_disclosure"],
     ["file at /Users/alice/Desktop/notes.txt", "local_user_path"],
   ];
   for (const [sample, expectedReason] of piiSamples) {
@@ -689,4 +692,53 @@ test("accepts exact retype/report_client.py wire payload including empty recent_
     assert.equal(saved?.layout, "unknown");
     assert.equal(saved?.os, "macos");
   })();
+});
+
+test("handles concurrent duplicate insert race cleanly without throwing 500", async () => {
+  const store = new MemoryReportStore();
+  let releaseScreening!: () => void;
+  const screeningGate = new Promise<void>((resolve) => {
+    releaseScreening = resolve;
+  });
+  let started = 0;
+
+  const deps: AppDeps = {
+    store,
+    config: makeConfig(),
+    screenReport: async () => {
+      started += 1;
+      if (started === 2) {
+        releaseScreening();
+      }
+      await screeningGate;
+      return {
+        allowGithubIssue: true,
+        verdict: "safe",
+        reason: "ok",
+        category: "missed_typo",
+      };
+    },
+    createGithubIssue: async () => ({
+      number: 99,
+      url: "https://github.com/uriva/retype/issues/99",
+    }),
+  };
+
+  const payload = {
+    sentence: "concurrent duplicate wroks",
+    layout: "us",
+    app_version: "0.1.0",
+    os: "linux",
+    pii_verified_local: true,
+  };
+
+  const [r1, r2] = await Promise.all([
+    handleRequest(makeReportRequest(payload, { ip: "198.51.100.81" }), deps),
+    handleRequest(makeReportRequest(payload, { ip: "198.51.100.82" }), deps),
+  ]);
+
+  const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 201]);
+  assert.equal(store.listAll().length, 1);
+  assert.equal(store.listAll()[0]?.report_count, 2);
 });

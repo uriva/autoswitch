@@ -17,7 +17,9 @@ const SECRET_PREFIX_RE =
   /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}|sk_live_[A-Za-z0-9]{16,}|pk_live_[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{25,}|AKIA[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,}|glpat-[0-9A-Za-z_-]{20,}|ya29\.[0-9A-Za-z_-]{20,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/;
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 const CREDENTIAL_ASSIGN_RE =
-  /\b(?:password|passwd|pwd|passcode|pin|secret|api[_-]?key|access[_-]?token|auth[_-]?token|bearer|סיסמה|ססמה)\s*(?:is|was|:|=|היא)\s*\S+/i;
+  /\b(?:password|passwd|pwd|passcode|pin|secret|api[_-]?key|access[_-]?token|auth[_-]?token|bearer)\s*(?:is|was|:|=)\s*\S+/i;
+const HEBREW_CREDENTIAL_ASSIGN_RE =
+  /(?:^|[\s"'(\[])(?:ה?סיסמה|ה?ססמה)\s*(?:היא|is|was|:|=)\s*\S+/i;
 const HIGH_ENTROPY_HEX_RE = /\b[0-9a-fA-F]{32,}\b/;
 const HIGH_ENTROPY_TOKEN_RE = /\b(?=[A-Za-z0-9+/_-]{24,}\b)(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9+/_-]{24,}\b/;
 const HOME_PATH_RE = /(?:\/Users\/[A-Za-z0-9._-]+|\/home\/[A-Za-z0-9._-]+|[A-Za-z]:\\Users\\[A-Za-z0-9._ -]+)/;
@@ -87,7 +89,9 @@ export function scanTextForPii(text: string): PiiCheckResult {
   if (hasCreditCard(text)) reasons.push("credit_card_number");
   if (hasIsraeliNationalId(text)) reasons.push("national_id_number");
   if (SECRET_PREFIX_RE.test(text) || PRIVATE_KEY_RE.test(text)) reasons.push("api_key_or_secret");
-  if (CREDENTIAL_ASSIGN_RE.test(text)) reasons.push("credential_disclosure");
+  if (CREDENTIAL_ASSIGN_RE.test(text) || HEBREW_CREDENTIAL_ASSIGN_RE.test(text)) {
+    reasons.push("credential_disclosure");
+  }
   if (HIGH_ENTROPY_HEX_RE.test(text) || HIGH_ENTROPY_TOKEN_RE.test(text)) {
     reasons.push("high_entropy_token");
   }
