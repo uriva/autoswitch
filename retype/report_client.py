@@ -4,7 +4,8 @@ Normal typing NEVER calls this module. Network upload happens ONLY when the
 user explicitly triggers the report hotkey (e.g. Double-tap Right Ctrl),
 ``reporting_enabled`` is True, and the strict local personal-info verifier
 (``retype.pii``) confirms the bounded sentence snippet contains no PII or
-secrets.
+secrets. Uploaded reports stay strictly private inside Cloudflare D1 and are
+never posted to public GitHub issues.
 """
 
 from __future__ import annotations

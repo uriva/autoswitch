@@ -1,4 +1,3 @@
-import { createSafeGithubIssue, type CreatedGithubIssue } from "./github.ts";
 import { verifyReportPii } from "./pii.ts";
 import {
   screenReportWithChaff,
@@ -19,13 +18,9 @@ import {
 } from "./validation.ts";
 
 export interface AppConfig {
-  githubRepo: string;
-  githubToken?: string;
-  githubIssueLabel: string;
   rateLimitSalt: string;
   maxReportsPerHourPerIp: number;
   maxReportsPerDayPerIp: number;
-  maxDailyGithubIssues: number;
   chaff: ChaffScreeningConfig;
 }
 
@@ -38,14 +33,6 @@ export interface AppDeps {
     payload: ValidatedReportPayload,
     config: ChaffScreeningConfig,
   ) => Promise<ScreeningResult>;
-  createGithubIssue?: (params: {
-    repo: string;
-    token: string;
-    label: string;
-    reportId: string;
-    category: NonNullable<ScreeningResult["category"]>;
-    payload: ValidatedReportPayload;
-  }) => Promise<CreatedGithubIssue>;
 }
 
 const REDACTED_PII_SENTINEL = "[REDACTED_PII]";
@@ -110,8 +97,6 @@ async function insertOrHandleConcurrentDuplicate(
         status: "duplicate",
         report_id: updated.id,
         report_count: updated.report_count,
-        github_issue_number: updated.github_issue_number,
-        github_issue_url: updated.github_issue_url,
       },
       200,
     );
@@ -206,7 +191,7 @@ export async function handleRequest(
     );
   }
 
-  // 3. Deduplication by sentence_hash (prevents repeat LLM calls & duplicate GitHub issues)
+  // 3. Deduplication by sentence_hash (prevents repeat LLM calls & duplicate rows)
   const existing = await deps.store.findByHash(payload.sentence_hash);
   if (existing) {
     const updated = await deps.store.incrementDuplicate(
@@ -219,8 +204,6 @@ export async function handleRequest(
         status: "duplicate",
         report_id: updated.id,
         report_count: updated.report_count,
-        github_issue_number: updated.github_issue_number,
-        github_issue_url: updated.github_issue_url,
       },
       200,
     );
@@ -274,7 +257,7 @@ export async function handleRequest(
   const screener = deps.screenReport ?? screenReportWithChaff;
   const screening = await screener(payload, deps.config.chaff);
 
-  if (!screening.allowGithubIssue || !screening.category) {
+  if (!screening.accepted || !screening.category) {
     const isLlmPii = screening.verdict === "pii_detected";
     const status: ReportStatus = isLlmPii
       ? "rejected_pii_llm"
@@ -331,11 +314,8 @@ export async function handleRequest(
     );
   }
 
-  // 6. Global daily GitHub issue cap (protects uriva/retype from distributed spam)
-  const since24hIso = new Date(nowDate.getTime() - 24 * 3600 * 1000).toISOString();
-  const dailyCreatedCount = await deps.store.countIssuesCreatedSince(since24hIso);
-
-  const initialRecord: ReportRecord = {
+  // 6. Store verified safe report privately in D1 for autonomous triage (never posted to GitHub)
+  const acceptedRecord: ReportRecord = {
     id: reportId,
     created_at: nowIso,
     last_seen_at: nowIso,
@@ -354,72 +334,17 @@ export async function handleRequest(
     screening_meta: screening.scores ?? null,
     github_issue_number: null,
     github_issue_url: null,
-    status:
-      dailyCreatedCount >= deps.config.maxDailyGithubIssues
-        ? "capped_for_review"
-        : "github_failed",
+    status: "pending_fix",
   };
-  const dupResp = await insertOrHandleConcurrentDuplicate(deps.store, initialRecord, nowIso);
+  const dupResp = await insertOrHandleConcurrentDuplicate(deps.store, acceptedRecord, nowIso);
   if (dupResp) return dupResp;
 
-  if (dailyCreatedCount >= deps.config.maxDailyGithubIssues) {
-    return jsonResponse(
-      {
-        ok: true,
-        status: "held_for_review",
-        report_id: reportId,
-      },
-      202,
-    );
-  }
-
-  if (!deps.config.githubToken) {
-    return jsonResponse(
-      {
-        ok: true,
-        status: "held_for_review",
-        report_id: reportId,
-      },
-      202,
-    );
-  }
-
-  // 7. Create safe GitHub issue on uriva/retype
-  const issueCreator = deps.createGithubIssue ?? createSafeGithubIssue;
-  try {
-    const created = await issueCreator({
-      repo: deps.config.githubRepo,
-      token: deps.config.githubToken,
-      label: deps.config.githubIssueLabel,
-      reportId,
-      category: screening.category,
-      payload,
-    });
-    await deps.store.updateGithubIssue(
-      reportId,
-      created.number,
-      created.url,
-      "issue_created",
-    );
-    return jsonResponse(
-      {
-        ok: true,
-        status: "issue_created",
-        report_id: reportId,
-        github_issue_number: created.number,
-        github_issue_url: created.url,
-      },
-      201,
-    );
-  } catch {
-    await deps.store.updateGithubIssue(reportId, null, null, "github_failed");
-    return jsonResponse(
-      {
-        ok: true,
-        status: "held_for_review",
-        report_id: reportId,
-      },
-      202,
-    );
-  }
+  return jsonResponse(
+    {
+      ok: true,
+      status: "accepted",
+      report_id: reportId,
+    },
+    201,
+  );
 }

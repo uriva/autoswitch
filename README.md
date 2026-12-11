@@ -13,7 +13,7 @@
 
 ## Security & Privacy
 
-`retype` is MIT open-source and **makes zero network calls in the daemon** (the only network command is an explicit `retype update`). Recent keystrokes stay strictly in a short in-memory ring buffer and are never written to disk unless you press the report hotkey. You can test the models completely offline before granting any OS permissions with `retype test "definately wroks teh akuo"`.
+`retype` is MIT open-source and **makes zero network calls in the daemon** during normal typing (the only network actions are an explicit `retype update`, or an explicit issue report when you press the report hotkey / run `retype report`). Recent keystrokes stay strictly in a short in-memory ring buffer and are never written to disk unless you press the report hotkey. Any explicit report snippet is checked offline for personal info before upload, stored **strictly privately in Cloudflare D1** for maintainer triage, and is **never posted to public GitHub issues** (run `retype reporting off` anytime to keep reports 100% local-only). You can test the models completely offline before granting any OS permissions with `retype test "definately wroks teh akuo"`.
 
 See **[SECURITY.md](SECURITY.md)** for full details, including honest per-OS password-field behavior.
 

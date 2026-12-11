@@ -2,6 +2,7 @@ export type NormalizedOS = "linux" | "macos" | "windows";
 
 export type ReportCategory =
   | "missed_typo"
+  | "missed_layout_switch"
   | "wrong_layout"
   | "false_positive"
   | "prompt_injection"
@@ -9,14 +10,12 @@ export type ReportCategory =
   | "spam_or_irrelevant";
 
 export type ReportStatus =
-  | "issue_created"
+  | "pending_fix"
   | "rejected_pii"
   | "rejected_pii_llm"
   | "rejected_injection"
   | "rejected_spam"
-  | "screening_failed"
-  | "capped_for_review"
-  | "github_failed";
+  | "screening_failed";
 
 export type InjectionVerdict =
   | "safe"
@@ -59,7 +58,7 @@ export interface ScreeningScores {
 }
 
 export interface ScreeningResult {
-  allowGithubIssue: boolean;
+  accepted: boolean;
   verdict: InjectionVerdict;
   reason: string;
   category: ReportCategory | null;
@@ -83,6 +82,7 @@ export interface ReportRecord {
   injection_verdict: InjectionVerdict;
   injection_reason: string | null;
   screening_meta: ScreeningScores | null;
+  // Legacy D1 columns kept intact as NULL — reports are never posted publicly.
   github_issue_number: number | null;
   github_issue_url: string | null;
   status: ReportStatus;
@@ -97,13 +97,6 @@ export interface ReportStore {
   findByHash(sentenceHash: string): Promise<ReportRecord | null>;
   incrementDuplicate(sentenceHash: string, nowIso: string): Promise<ReportRecord>;
   insertReport(record: ReportRecord): Promise<void>;
-  updateGithubIssue(
-    id: string,
-    issueNumber: number | null,
-    issueUrl: string | null,
-    status: ReportStatus,
-  ): Promise<void>;
-  countIssuesCreatedSince(sinceIso: string): Promise<number>;
   consumeRateLimit(
     bucketKey: string,
     limit: number,
@@ -118,11 +111,7 @@ export interface WorkerEnv {
   JEV_API_KEY?: string;
   RESPAN_API_KEY?: string;
   DECISION_PROVIDER?: "gemini" | "jev" | "respan";
-  GITHUB_TOKEN?: string;
-  GITHUB_REPO?: string;
-  GITHUB_ISSUE_LABEL?: string;
   RATE_LIMIT_SALT?: string;
   MAX_REPORTS_PER_HOUR_PER_IP?: string;
   MAX_REPORTS_PER_DAY_PER_IP?: string;
-  MAX_DAILY_GITHUB_ISSUES?: string;
 }
