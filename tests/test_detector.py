@@ -7073,6 +7073,63 @@ class TestDetector(unittest.TestCase):
                 )
                 self.assertIsNone(res, f"False positive on {w0} {w1} {w2}")
 
+    def test_canonical_filename_stem_typos_and_zero_fp_safety(self) -> None:
+        """Canonical repository/document/config filename stem typos recover cleanly
+        across lowercase, ALL-CAPS doc files, and rare-wordfreq noise stems, while
+        strictly protecting short developer filenames, real English/technical stems,
+        URLs, versions, and code member access."""
+        positives = [
+            ("readm.md", "readme.md"),
+            ("READM.md", "README.md"),
+            ("raedme.md", "readme.md"),
+            ("REAME.md", "README.md"),
+            ("changlog.md", "changelog.md"),
+            ("CHANGLOG.md", "CHANGELOG.md"),
+            ("licens.txt", "license.txt"),
+            ("LICENS.md", "LICENSE.md"),
+            ("requirments.txt", "requirements.txt"),
+            ("documen.txt", "document.txt"),
+            ("packag.json", "package.json"),
+            ("securty.md", "security.md"),
+            ("SECURTY.md", "SECURITY.md"),
+            ("secuirty.md", "security.md"),
+            ("contribtuing.md", "contributing.md"),
+            ("tsconfg.json", "tsconfig.json"),
+            ("pyprojct.toml", "pyproject.toml"),
+            ("wranglr.jsonc", "wrangler.jsonc"),
+            ("calude.md", "claude.md"),
+            ("CALUDE.md", "CLAUDE.md"),
+            ("dockefile.md", "dockerfile.md"),
+            ("makfile.md", "makefile.md"),
+            ("migraton.sql", "migration.sql"),
+            ("manifset.json", "manifest.json"),
+            ("(readm.md)", "(readme.md)"),
+            ("licens.txt.", "license.txt."),
+        ]
+        for typed, expected in positives:
+            with self.subTest(pos=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(res, f"Expected canonical filename fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        negatives = [
+            "docs.md", "deps.md", "defs.ts", "reqs.txt", "refs.md", "auth.py",
+            "util.py", "utils.ts", "spec.md", "specs.md", "conf.py", "pkg.json",
+            "cfg.yml", "src.js", "idx.ts", "api.py", "cli.py", "todo.md",
+            "makefiles.md", "licenser.md", "contig.json", "wangler.json",
+            "claure.md", "schem.md", "agent.md", "claud.md", "agents.md",
+            "AGENTS.md", "README.md", "CLAUDE.md", "LICENSE.md", "CHANGELOG.md",
+            "res.json", "response.json", "self.items", "v0.2.0", "retype.uriv.me",
+            "github.com", "foo.bar", ".env", "a.md", "API.md", "CLI.md", "DOCS.md",
+            "myAgent.md", "fooBar.ts", "READM.MD",
+        ]
+        for safe in negatives:
+            with self.subTest(safe=safe):
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                    f"False positive filename fix on {safe!r}",
+                )
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
