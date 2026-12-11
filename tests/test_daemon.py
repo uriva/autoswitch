@@ -6273,6 +6273,31 @@ class TestDaemonPassthrough(unittest.TestCase):
                     )
                 self.assertEqual(d.text, expected)
 
+    def test_midword_switch_does_not_corrupt_1swap_typos_in_passthrough(self) -> None:
+        """End-to-end bilingual pass-through replay: English 1-swap typo 'ahrd' (intended 'hard')
+        must not switch mid-word into non-word Hebrew prefix 'שירג', Hebrew 1-swap typo 'ביםו'
+        (intended 'ביום') must not switch mid-word into 'chou', and a genuine longer Hebrew word
+        sharing prefix 'ahrd' ('ahrdha' -> 'שירגיש') still switches seamlessly to Hebrew."""
+        # 1) English sentence ending in 'ahrd?' stays US and fixes to 'hard?'
+        d, dm = self._make_daemon(initial_layout="us")
+        for w in ("it", "is", "too", "ahrd?"):
+            dm.process_events(_tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d.get_current_layout(), "us")
+        self.assertEqual(d.text, "it is too hard? ")
+
+        # 2) Hebrew sentence with 1-swap 'ביםו' stays IL and fixes to 'ביום'
+        d2, dm2 = self._make_daemon(initial_layout="il")
+        for w in ("הוא", "הגיע", "ביםו"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d2.get_current_layout(), "il")
+        self.assertEqual(d2.text, "הוא הגיע ביום ")
+
+        # 3) Genuine Hebrew word 'שירגיש' typed in US layout ('ahrdha') still switches to IL
+        d3, dm3 = self._make_daemon(initial_layout="us")
+        dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes("ahrdha", "us"), trailing_space=True))
+        self.assertEqual(d3.get_current_layout(), "il")
+        self.assertEqual(d3.text, "שירגיש ")
+
 
 class TestEnglishOnlyMode(unittest.TestCase):
     """Single-layout English-only mode (['us']): local typo correction with zero layout switches."""

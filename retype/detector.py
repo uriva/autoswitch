@@ -3126,6 +3126,39 @@ class LanguageDetector:
                     total_delta = max(total_delta, 4.0)
                 if not (path_a or path_b or path_c or path_s):
                     continue
+                # Defer mid-word switch when the current-layout prefix is a 1-adjacent-swap
+                # typo of a high-frequency word in the current language while the target
+                # rendering is not a common completed word (e.g. English 'ahrd' -> 'hard' vs
+                # non-word Hebrew prefix 'שירג', or Hebrew 'ביםו' -> 'ביום' vs 'chou').
+                # Genuine longer wrong-layout words (e.g. 'ahrdha' -> 'שירגיש') simply switch
+                # on the very next keystroke, while actual typos complete and get fixed cleanly.
+                if (
+                    not slash_prefix
+                    and len(eval_cur) >= 4
+                    and (cur_z or 0.0) == 0.0
+                    and tgt_z < 3.5
+                ):
+                    cur_low_sw = eval_cur.lower() if cur_lang == "en" else eval_cur
+                    best_cur_swap_z = 0.0
+                    for sw_i in range(len(cur_low_sw) - 1):
+                        if cur_low_sw[sw_i] == cur_low_sw[sw_i + 1]:
+                            continue
+                        sw_cand = (
+                            cur_low_sw[:sw_i]
+                            + cur_low_sw[sw_i + 1]
+                            + cur_low_sw[sw_i]
+                            + cur_low_sw[sw_i + 2 :]
+                        )
+                        if cur_lang == "he":
+                            sw_cand = (
+                                "".join(_HEBREW_SOFIT_TO_MEDIAL.get(c, c) for c in sw_cand[:-1])
+                                + _HEBREW_MEDIAL_TO_SOFIT.get(sw_cand[-1], sw_cand[-1])
+                            )
+                        sw_z = float(wordfreq.zipf_frequency(sw_cand, cur_lang))
+                        if sw_z > best_cur_swap_z:
+                            best_cur_swap_z = sw_z
+                    if best_cur_swap_z >= 4.0 and best_cur_swap_z >= tgt_z + 1.0:
+                        continue
 
             if best_target is None or total_delta > best_target[4]:
                 best_target = (layout, eval_tgt, lp_tgt, tgt_z, total_delta)

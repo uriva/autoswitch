@@ -6840,6 +6840,48 @@ class TestDetector(unittest.TestCase):
             "Filename stem 'referh' must stay untouched",
         )
 
+    def test_detect_prefix_defers_current_language_1swap_typos(self) -> None:
+        """Mid-word layout switching must defer when a 4+ char prefix is a 1-adjacent-swap
+        typo of a high-frequency word in the current language while the other-layout rendering
+        is not a common completed word (e.g. EN 'ahrd' -> 'hard' vs non-word HE prefix 'שירג',
+        or HE 'ביםו' -> 'ביום' vs 'chou'), while longer genuine wrong-layout words like
+        'ahrdha' ('שירגיש') still switch seamlessly on the next keystroke."""
+        for en_typo in ("ahrd", "ufck", "jmup", "abnk", "thsu"):
+            with self.subTest(en_typo=en_typo):
+                ks = string_to_keystrokes(en_typo, "us")
+                self.assertIsNone(
+                    self.det.detect_prefix(ks, "us", ["us", "il"], context_words=1),
+                    f"False mid-word US->IL switch on EN 1-swap typo {en_typo!r}",
+                )
+                self.assertIsNone(
+                    self.det.detect_prefix(ks, "us", ["us", "il"], context_words=0),
+                    f"False mid-word US->IL switch (ctx=0) on EN 1-swap typo {en_typo!r}",
+                )
+
+        # Genuine longer Hebrew word sharing prefix 'ahrd' ('שירגיש') switches by keystroke 5
+        ks_he_long = string_to_keystrokes("ahrdh", "us")
+        dec_long = self.det.detect_prefix(ks_he_long, "us", ["us", "il"], context_words=1)
+        self.assertIsNotNone(dec_long)
+        self.assertEqual(dec_long.to_layout, "il")
+        self.assertEqual(dec_long.to_text, "שירגי")
+
+        # High-frequency completed Hebrew words like 'אומר' ('tunr') still switch immediately
+        dec_omer = self.det.detect_prefix(
+            string_to_keystrokes("tunr", "us"), "us", ["us", "il"], context_words=0
+        )
+        self.assertIsNotNone(dec_omer)
+        self.assertEqual(dec_omer.to_layout, "il")
+        self.assertEqual(dec_omer.to_text, "אומר")
+
+        # Symmetric Hebrew 1-swap typos with displaced sofit must not switch mid-word into EN
+        for he_typo in ("ביםו", "למןע", "ערםי", "ירןד", "פרםס"):
+            with self.subTest(he_typo=he_typo):
+                ks = string_to_keystrokes(he_typo, "il")
+                self.assertIsNone(
+                    self.det.detect_prefix(ks, "il", ["us", "il"], context_words=1),
+                    f"False mid-word IL->US switch on HE 1-swap typo {he_typo!r}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
