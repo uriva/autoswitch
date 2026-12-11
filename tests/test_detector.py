@@ -7199,5 +7199,83 @@ class TestDetector(unittest.TestCase):
                     f"False positive 2-edit fix on {safe!r}",
                 )
 
+    def test_shorter_between_graze_swap_superlative_and_trigram_echo_zero_fp(self) -> None:
+        """6-7 char between-graze swaps (e.g. 'difrve' -> 'drive'),
+        OOV -st -> -est superlative omissions (e.g. 'loudst' -> 'loudest'), and
+        contextual strictly non-adjacent internal-echo web-noise function words
+        (e.g. 'in tehe room' -> 'the') recover cleanly while protecting real words,
+        code identifiers, slang, and stretched expressive letters."""
+        # 1) 6-7 char between-graze swaps
+        for typed, expected in (
+            ("difrve", "drive"),
+            ("podrve", "prove"),
+            ("srdeve", "serve"),
+            ("widrte", "write"),
+            ("paklce", "place"),
+            ("sabhre", "share"),
+            ("cabhnge", "change"),
+            ("cabhrge", "charge"),
+        ):
+            with self.subTest(graze67=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(res, f"Expected 6-7 char between-graze fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        # 2) OOV -st -> -est superlative omissions
+        for typed, expected in (
+            ("loudst", "loudest"),
+            ("poorst", "poorest"),
+            ("highst", "highest"),
+            ("greatst", "greatest"),
+            ("cheapst", "cheapest"),
+            ("fastst", "fastest"),
+        ):
+            with self.subTest(superlative=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(res, f"Expected superlative -est fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        # Safety: filenames, ALL-CAPS, TitleCase, code identifiers stay untouched
+        for safe in (
+            "difrve.py", "loudst.txt", "DIFRVE", "LOUDST", "Difrve", "Loudst",
+            "testst", "listst", "postst", "castst", "lstat", "fstat",
+        ):
+            with self.subTest(safe_isolated=safe):
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                    f"False positive fix on {safe!r}",
+                )
+
+        # 3) Contextual strictly non-adjacent internal-echo web-noise function words
+        resolver = self.det._ctx_resolvers["us"]
+        for prev, word, nxt, expected in (
+            (["what", "is"], "tehe", "best", "the"),
+            (["in"], "tehe", "room", "the"),
+            (["at"], "tehe", "same", "the"),
+            (["for"], "thte", "win", "the"),
+            (["go"], "fror", "it", "for"),
+        ):
+            with self.subTest(tri=(prev, word, nxt)):
+                sug = resolver.resolve_trigram(prev, word, nxt)
+                self.assertIsNotNone(sug, f"Expected trigram echo fix for {prev} {word} {nxt}")
+                assert sug is not None
+                self.assertEqual(sug.target, expected)
+
+        # Safety: expressive slang & doubled-letter stretching stay untouched
+        for prev, word, nxt in (
+            (["haha"], "tehe", "that"),
+            (["lol"], "tehe", "sorry"),
+            (["if"], "yoou", "can"),
+            (["is"], "thhe", "best"),
+        ):
+            with self.subTest(tri_safe=(prev, word, nxt)):
+                self.assertIsNone(
+                    resolver.resolve_trigram(prev, word, nxt),
+                    f"False positive trigram fix on {prev} {word} {nxt}",
+                )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
