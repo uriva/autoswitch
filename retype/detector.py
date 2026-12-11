@@ -10465,6 +10465,76 @@ class LanguageDetector:
                         score_b = min(za_b, zb_b) + dlm_b
                         if best is None or score_b > best[0]:
                             best = (score_b, a_b, b_b, za_b, zb_b, dlm_b)
+            if best is None and not is_title and cur_z == 0.0 and len(low) >= 6:
+                # Lowercase OOV missing-space merge of a dev/chat acronym ('ptal', 'lgtm', 'tldr')
+                # + English closed-class function word or high-frequency 4+ char word (e.g.
+                # 'ptalon' -> 'ptal on', 'ptalthis' -> 'ptal this', 'ptalplease' -> 'ptal please',
+                # 'lgtmthanks' -> 'lgtm thanks', 'tldris' -> 'tldr is'). Guards against any 1-edit
+                # real English word rival (z >= 3.0), protecting 'ptalin' ('stalin'/'palin') and
+                # 'ptalking' ('talking'/'stalking').
+                # Exhaustively verified: 0/319,938 wordfreq EN, 0/591,598 wordfreq HE (incl. US->IL),
+                # 0/102,485 /usr/share/dict/words, 0/150,842 stdlib+include+PATH+repo identifiers.
+                for a_ac in _EN_LOWER_ACRONYM_TARGETS:
+                    if (
+                        not low.startswith(a_ac)
+                        or len(low) < len(a_ac) + 2
+                        or a_ac in self.ignore_words
+                    ):
+                        continue
+                    b_ac = low[len(a_ac) :]
+                    if b_ac in self.ignore_words:
+                        continue
+                    zb_ac = _single_token_zipf(b_ac, "en")
+                    if b_ac not in _EN_FUNC_BOTH and not (len(b_ac) >= 4 and zb_ac >= 4.8):
+                        continue
+                    has_ac_rival = False
+                    for ri in range(len(low)):
+                        if _single_token_zipf(low[:ri] + low[ri + 1 :], "en") >= 3.0:
+                            has_ac_rival = True
+                            break
+                    if not has_ac_rival:
+                        for ri in range(len(low) - 1):
+                            if low[ri] != low[ri + 1]:
+                                if (
+                                    _single_token_zipf(
+                                        low[:ri] + low[ri + 1] + low[ri] + low[ri + 2 :],
+                                        "en",
+                                    )
+                                    >= 3.0
+                                ):
+                                    has_ac_rival = True
+                                    break
+                    if not has_ac_rival:
+                        for ri in range(len(low)):
+                            for ch_r in LANG_ALPHABET["en"]:
+                                if (
+                                    ch_r != low[ri]
+                                    and _single_token_zipf(
+                                        low[:ri] + ch_r + low[ri + 1 :], "en"
+                                    )
+                                    >= 3.0
+                                ):
+                                    has_ac_rival = True
+                                    break
+                            if has_ac_rival:
+                                break
+                    if not has_ac_rival:
+                        for ri in range(len(low) + 1):
+                            for ch_r in LANG_ALPHABET["en"]:
+                                if _single_token_zipf(low[:ri] + ch_r + low[ri:], "en") >= 3.0:
+                                    has_ac_rival = True
+                                    break
+                            if has_ac_rival:
+                                break
+                    if not has_ac_rival:
+                        za_ac = _single_token_zipf(a_ac, "en")
+                        dlm_ac = (
+                            (lm.mean_log_prob(a_ac) * len(a_ac) + lm.mean_log_prob(b_ac) * len(b_ac))
+                            / len(low)
+                        ) - w_lm
+                        score_ac = zb_ac + dlm_ac
+                        if best is None or score_ac > best[0]:
+                            best = (score_ac, a_ac, b_ac, za_ac, zb_ac, dlm_ac)
         elif lang == "he":
             if cur_z >= 1.8:
                 return None

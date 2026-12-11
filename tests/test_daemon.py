@@ -5804,6 +5804,49 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(dk.layout, "us")
         self.assertEqual(dk.text, "keyboard ")
 
+    def test_report1_ptalon_acronym_missing_space_passthrough_replay(self) -> None:
+        """Report #1 (Dec 11 10:51): exact passthrough replay of '/new<Enter>ptalon ' must split
+        'ptalon ' -> 'ptal on ' on Space boundary, generalize to unseen acronym merges
+        ('ptalthis ', 'lgtmthanks ', 'tldris ') and punctuated idle pause ('ptalon:'), while
+        leaving bare idle 'ptalon', Title/UPPER case, 1-edit real-word rivals ('ptalin',
+        'ptalking'), and real words ('talon', 'septal') untouched."""
+        # 1) Exact Report #1 Space-boundary replay: '/new\nptalon ' -> '/new\nptal on '
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("/new", "us"), trailing_space=False))
+        dm1.process_events([d1.physical_event(KEY_ENTER, 1), d1.physical_event(KEY_ENTER, 0)])
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("ptalon", "us"), trailing_space=True))
+        self.assertEqual(d1.layout, "us")
+        self.assertEqual(d1.text, "/new\nptal on ")
+        self.assertEqual(d1._uinput_held, set())
+
+        # 2) Unseen generalizations on Space boundary
+        for merged, expected in (
+            ("ptalthis", "ptal this "),
+            ("ptalplease", "ptal please "),
+            ("lgtmthanks", "lgtm thanks "),
+            ("tldris", "tldr is "),
+        ):
+            dg, dmg = self._make_daemon("us")
+            dmg.process_events(_tap_keystrokes(dg, string_to_keystrokes(merged, "us"), trailing_space=True))
+            self.assertEqual(dg.text, expected, f"Expected acronym split replay for {merged!r}")
+
+        # 3) Punctuated idle pause ('ptalon:') splits, bare unfinished idle ('ptalon') stays untouched
+        d_punct, dm_punct = self._make_daemon("us")
+        dm_punct.process_events(_tap_keystrokes(d_punct, string_to_keystrokes("ptalon:", "us"), trailing_space=False))
+        self.assertTrue(dm_punct._try_idle_correction(now=dm_punct._last_key_time + 1.0))
+        self.assertEqual(d_punct.text, "ptal on:")
+
+        d_bare, dm_bare = self._make_daemon("us")
+        dm_bare.process_events(_tap_keystrokes(d_bare, string_to_keystrokes("ptalon", "us"), trailing_space=False))
+        self.assertFalse(dm_bare._try_idle_correction(now=dm_bare._last_key_time + 1.0))
+        self.assertEqual(d_bare.text, "ptalon")
+
+        # 4) Safety replays on Space boundary
+        for safe in ("Ptalon", "PTALON", "ptalOn", "ptalin", "ptalking", "talon", "septal", "ptalon2"):
+            ds, dms = self._make_daemon("us")
+            dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(safe, "us"), trailing_space=True))
+            self.assertEqual(ds.text, f"{safe} ", f"False positive replay on {safe!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

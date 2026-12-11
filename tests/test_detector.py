@@ -5974,6 +5974,102 @@ class TestDetector(unittest.TestCase):
                 f"False positive OOV US->IL switch on {safe!r}",
             )
 
+    def test_report1_acronym_missing_space_split_and_safety(self) -> None:
+        """Report #1 (Dec 11 10:51): lowercase OOV missing-space merges of dev/chat acronyms
+        ('ptal', 'lgtm', 'tldr') + English closed-class function word or high-frequency 4+ char
+        word ('ptalon' -> 'ptal on', 'ptalthis' -> 'ptal this', 'ptalplease' -> 'ptal please',
+        'lgtmthanks' -> 'lgtm thanks', 'tldris' -> 'tldr is') split cleanly while protecting
+        Title/UPPER/camelCase, code/digit/punctuation identifiers, 1-edit real-word rivals
+        ('ptalin' vs 'stalin'/'palin', 'ptalking' vs 'talking'/'stalking', 'ptalian' vs 'italian'),
+        suffix real words ('septal', 'chaptal', 'trileptal'), nearby real words, and ignore_words."""
+        # 1) Positive cases (Report #1 'ptalon' + unseen generalizations across ptal/lgtm/tldr)
+        for merged, expected in (
+            ("ptalon", "ptal on"),
+            ("ptalthis", "ptal this"),
+            ("ptalat", "ptal at"),
+            ("ptalto", "ptal to"),
+            ("ptalfor", "ptal for"),
+            ("ptalwith", "ptal with"),
+            ("ptalhere", "ptal here"),
+            ("ptalplease", "ptal please"),
+            ("ptalthanks", "ptal thanks"),
+            ("ptalon:", "ptal on:"),
+            ("lgtmon", "lgtm on"),
+            ("lgtmto", "lgtm to"),
+            ("lgtmfor", "lgtm for"),
+            ("lgtmbut", "lgtm but"),
+            ("lgtmthanks", "lgtm thanks"),
+            ("lgtmship", "lgtm ship"),
+            ("tldris", "tldr is"),
+            ("tldron", "tldr on"),
+            ("tldrof", "tldr of"),
+            ("tldrthis", "tldr this"),
+            ("tldrhere", "tldr here"),
+            ("tldrplease", "tldr please"),
+        ):
+            ks = string_to_keystrokes(merged, "us")
+            self.assertIsNotNone(ks)
+            res = self.det.suggest_missing_space_typo(ks, "us")
+            self.assertIsNotNone(res, f"Expected acronym missing-space split for {merged!r}")
+            self.assertEqual(res.to_text, expected)
+            self.assertEqual(res.kind, "split")
+
+        # 2) Negative safety cases: casing, code/digit tokens, 1-edit rivals, suffix words, bare acronyms
+        for safe in (
+            "Ptalon",
+            "PTALON",
+            "ptalOn",
+            "pTalon",
+            "Lgtmthanks",
+            "LGTMTHANKS",
+            "Tldris",
+            "TLDRIS",
+            "ptalon2",
+            "ptal_on",
+            "ptal-on",
+            "/ptalon",
+            "ptalin",
+            "ptalking",
+            "ptalian",
+            "ptalled",
+            "ptallet",
+            "ptallion",
+            "ptaltry",
+            "talon",
+            "paton",
+            "platon",
+            "septal",
+            "chaptal",
+            "trileptal",
+            "ptal",
+            "lgtm",
+            "tldr",
+            "ptala",
+            "ptalx",
+            "lgtmx",
+            "tldrf",
+        ):
+            ks = string_to_keystrokes(safe, "us")
+            self.assertIsNotNone(ks)
+            self.assertIsNone(
+                self.det.suggest_missing_space_typo(ks, "us"),
+                f"False positive acronym missing-space split on {safe!r}",
+            )
+
+        # 3) ignore_words protection for the acronym, right-half word, or full merged token
+        orig_ignore = self.det.ignore_words
+        try:
+            for ignored in ("ptal", "on", "ptalon"):
+                self.det.ignore_words = {ignored}
+                ks = string_to_keystrokes("ptalon", "us")
+                self.assertIsNotNone(ks)
+                self.assertIsNone(
+                    self.det.suggest_missing_space_typo(ks, "us"),
+                    f"ignore_words={ignored!r} failed to protect 'ptalon'",
+                )
+        finally:
+            self.det.ignore_words = orig_ignore
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
