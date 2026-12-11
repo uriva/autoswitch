@@ -926,6 +926,41 @@ class RetypeDaemon:
         words.reverse()
         return words
 
+    @staticmethod
+    def _recent_raw_tokens(
+        prior_chain: List[_ChainWord],
+        current_layout: str,
+        exclude_tail: int = 1,
+        max_words: int = 4,
+    ) -> List[str]:
+        """Extract up to `max_words` raw preceding whitespace-separated tokens from
+        `prior_chain` (preserving punctuation, brackets, operators, and flags) within
+        the same clause/line for code-context guards."""
+        if len(prior_chain) <= exclude_tail:
+            return []
+        end_idx = len(prior_chain) - exclude_tail
+        tokens: List[str] = []
+        ref_ts = prior_chain[end_idx].timestamp
+        for idx in range(end_idx - 1, max(-1, end_idx - 1 - max_words), -1):
+            cw = prior_chain[idx]
+            if (
+                cw.layout != current_layout
+                or cw.trigger is None
+                or cw.trigger.code != KEY_SPACE
+                or cw.extra_triggers
+                or (ref_ts - cw.timestamp) > 6.0
+            ):
+                break
+            raw_txt = (cw.text or render_keystrokes(cw.keys, current_layout)).strip()
+            if not raw_txt or raw_txt.endswith((".", "!", "?")):
+                break
+            parts = raw_txt.split()
+            for tok in reversed(parts):
+                tokens.append(tok)
+            ref_ts = cw.timestamp
+        tokens.reverse()
+        return tokens
+
     def _try_idle_correction(self, now: Optional[float] = None) -> bool:
         """After a brief typing pause (~350ms) with no keys held in pass-through mode,
         apply high-confidence layout switches or already-passed typos without waiting for Space."""
@@ -2374,20 +2409,41 @@ class RetypeDaemon:
                         replaced_prev_word = True
                         replaced_prev_count = 1
                     elif typo is None and prev_tail_keys:
-                        ctx_res = self.detector.suggest_context_typo(
-                            prev_tail_keys,
-                            keys,
-                            current_layout,
-                            prev_context_words=ctx_prev_sp,
-                            prev_mash_pairs=(prev_w.mash_pairs if last_sp < 0 else ()),
-                        )
-                        if ctx_res is not None:
-                            ctx_typo, replaces_prev = ctx_res
-                            typo = ctx_typo
-                            if replaces_prev:
+                        if not was_open_single_quote:
+                            raw_prev_toks = self._recent_raw_tokens(
+                                prior_chain, current_layout, exclude_tail=1
+                            )
+                            if last_sp >= 0:
+                                prev_parts = (prev_w.text or "").split()
+                                if len(prev_parts) > 1:
+                                    raw_prev_toks = raw_prev_toks + prev_parts[:-1]
+                            comma_typo = self.detector.suggest_space_before_comma_typo(
+                                prev_tail_keys,
+                                keys,
+                                current_layout,
+                                prev_raw_tokens=raw_prev_toks,
+                                check_other_layout=bool(other_layouts),
+                            )
+                            if comma_typo is not None:
+                                typo = comma_typo
                                 delete_typo_count = len(prev_tail_keys) + 1 + len(keys)
                                 replaced_prev_word = last_sp < 0
                                 replaced_prev_count = 1 if last_sp < 0 else 0
+                        if typo is None:
+                            ctx_res = self.detector.suggest_context_typo(
+                                prev_tail_keys,
+                                keys,
+                                current_layout,
+                                prev_context_words=ctx_prev_sp,
+                                prev_mash_pairs=(prev_w.mash_pairs if last_sp < 0 else ()),
+                            )
+                            if ctx_res is not None:
+                                ctx_typo, replaces_prev = ctx_res
+                                typo = ctx_typo
+                                if replaces_prev:
+                                    delete_typo_count = len(prev_tail_keys) + 1 + len(keys)
+                                    replaced_prev_word = last_sp < 0
+                                    replaced_prev_count = 1 if last_sp < 0 else 0
                         if (
                             typo is None
                             and last_sp < 0
