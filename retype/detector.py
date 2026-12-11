@@ -13,7 +13,14 @@ import wordfreq
 
 from .config import load_ignore_words
 from .context_lm import ContextGRULM, ContextTypoResolver
-from .keycodes import KEY_SPACE, KeyStroke, render_keystrokes, string_to_keystrokes
+from .keycodes import (
+    KEY_APOSTROPHE,
+    KEY_COMMA,
+    KEY_SPACE,
+    KeyStroke,
+    render_keystrokes,
+    string_to_keystrokes,
+)
 from .neural_lm import NeuralCharLM
 from .typo_model import NoisyChannelTypoEngine
 
@@ -28,6 +35,86 @@ LANG_ALPHABET: Dict[str, str] = {
     "en": "abcdefghijklmnopqrstuvwxyz",
     "he": "אבגדהוזחטיכךלמםנןסעפףצץקרשת",
 }
+
+# Code/CLI/SQL context guards for space-before-comma recovery ('hello ,but' -> 'hello, but')
+_COMMA_SHIFT_CODE_PREV_LOWER: frozenset[str] = frozenset(
+    {
+        "import",
+        "def",
+        "var",
+        "const",
+        "struct",
+        "enum",
+        "typedef",
+        "del",
+        "nonlocal",
+        "echo",
+        "unset",
+        "printf",
+        "fprintf",
+        "sprintf",
+        "scanf",
+        "malloc",
+        "kubectl",
+        "docker",
+        "git",
+        "curl",
+        "grep",
+        "awk",
+        "sed",
+        "chmod",
+        "chown",
+        "mkdir",
+        "rm",
+        "cp",
+        "mv",
+        "ls",
+        "cd",
+        "ssh",
+        "scp",
+        "rsync",
+        "npm",
+        "pip",
+        "cargo",
+        "pytest",
+        "python",
+        "python3",
+        "node",
+        "bash",
+        "sh",
+        "zsh",
+        "cat",
+    }
+)
+_COMMA_SHIFT_CODE_PREV_UPPER: frozenset[str] = frozenset(
+    {
+        "SELECT",
+        "FROM",
+        "WHERE",
+        "JOIN",
+        "GROUP",
+        "ORDER",
+        "INSERT",
+        "VALUES",
+        "DELETE",
+        "UPDATE",
+        "HAVING",
+        "PRINT",
+        "ECHO",
+        "IMPORT",
+        "RETURN",
+        "CONST",
+        "LET",
+        "VAR",
+        "DEF",
+        "CLASS",
+        "STRUCT",
+        "ENUM",
+        "CREATE",
+        "TABLE",
+    }
+)
+_COMMA_SHIFT_CODE_CTX_CHARS: frozenset[str] = frozenset("=<>|&$\\/~^#;*@+`_")
 
 # Physical staggered key coordinates per layout (used for adjacent-key fat-finger insertion fixes,
 # e.g. 'fierst' -> 'first' where 'e' is physically next to 'r').
@@ -10751,6 +10838,175 @@ class LanguageDetector:
             reason=reason,
             to_zipf=min(za, zb),
             override_kinds=override_kinds,
+        )
+
+    def suggest_space_before_comma_typo(
+        self,
+        prev_keys: List[KeyStroke],
+        cur_keys: List[KeyStroke],
+        layout: str,
+        prev_raw_tokens: Sequence[str] = (),
+        check_other_layout: bool = True,
+    ) -> Optional[TypoDecision]:
+        """Recover a misplaced space-before-comma typo where Space landed 1 key early
+        before ',' (e.g. 'hello ,but' -> 'hello, but', 'שלום ,אבל' -> 'שלום, אבל').
+
+        Zero-FP guards protect code/CLI/SQL/Lisp/Haskell/CSV/numbers/punctuation sequences
+        and bilingual cross-layout typing (especially Hebrew-on-US words starting with 'ת'
+        on KEY_COMMA like ',khv'/'תליה', ',usv'/'תודה', ',run,'/'תרומת', ',up.'/'תופץ')."""
+        if layout not in self._lms or layout not in ("us", "il"):
+            return None
+        if not (1 <= len(prev_keys) <= 24 and 3 <= len(cur_keys) <= 25):
+            return None
+        comma_ks = (
+            KeyStroke(KEY_COMMA, False) if layout == "us" else KeyStroke(KEY_APOSTROPHE, False)
+        )
+        if cur_keys[0] != comma_ks:
+            return None
+
+        w1 = render_keystrokes(prev_keys, layout)
+        w2 = render_keystrokes(cur_keys, layout)
+        if not w1 or not w2 or not w2.startswith(",") or len(w2) < 3 or w2[1] == ",":
+            return None
+        if any(c in NON_PROSE_CHARS for c in w1) or any(c in NON_PROSE_CHARS for c in w2):
+            return None
+        if w1.startswith("-") or w2[1:].startswith("-"):
+            return None
+
+        # Code/SQL/CLI/Lisp context guard on preceding raw tokens in the same clause/line
+        if prev_raw_tokens:
+            paren_d = brack_d = brace_d = 0
+            for tok in prev_raw_tokens:
+                if not tok:
+                    continue
+                if tok.startswith("-"):
+                    return None
+                if any(c in _COMMA_SHIFT_CODE_CTX_CHARS for c in tok):
+                    return None
+                if ":" in tok and not tok.endswith(":"):
+                    return None
+                if layout == "us" and (
+                    _is_camel_case(tok) or tok in _COMMA_SHIFT_CODE_PREV_UPPER
+                ):
+                    return None
+                for ch in tok:
+                    if ch == "(":
+                        paren_d += 1
+                    elif ch == ")":
+                        paren_d = max(0, paren_d - 1)
+                    elif ch == "[":
+                        brack_d += 1
+                    elif ch == "]":
+                        brack_d = max(0, brack_d - 1)
+                    elif ch == "{":
+                        brace_d += 1
+                    elif ch == "}":
+                        brace_d = max(0, brace_d - 1)
+            if paren_d > 0 or brack_d > 0 or brace_d > 0:
+                return None
+            if layout == "us" and prev_raw_tokens[-1].lower() in _COMMA_SHIFT_CODE_PREV_LOWER:
+                return None
+
+        lang = LAYOUT_TO_LANG[layout]
+        rest = w2[1:]
+        trail2 = rest[-1] if rest and rest[-1] in ".,!?" else ""
+        c2 = rest[:-1] if trail2 else rest
+        if len(c2) < 2 or "-" in w1 or "-" in c2:
+            return None
+        if layout == "il" and (any(ch in "'\"" for ch in w1) or any(ch in "'\"" for ch in c2)):
+            return None
+        if not _is_clean_script_token(w1, lang) or not _is_clean_script_token(c2, lang):
+            return None
+        if (
+            w1.lower() in self.ignore_words
+            or w2.lower() in self.ignore_words
+            or c2.lower() in self.ignore_words
+        ):
+            return None
+
+        lm = self._lms[layout]
+        if layout == "us":
+            if _is_camel_case(w1) or (len(w1) >= 2 and w1.isupper()):
+                return None
+            is_title1 = len(w1) >= 2 and w1[0].isupper() and w1[1:].islower()
+            if not (w1.islower() or is_title1 or w1 == "I"):
+                return None
+            if len(w1) == 1 and w1 != "I":
+                return None
+            if not (c2.islower() or c2 in ("I'm", "I'll", "I've", "I'd")):
+                return None
+            l1, l2 = w1.lower(), c2.lower()
+            z1 = _single_token_zipf(l1, "en")
+            z2 = _single_token_zipf(l2, "en")
+            lm1 = lm.mean_log_prob(l1)
+            lm2 = lm.mean_log_prob(l2)
+            if len(l1) == 2 and z1 < 4.5:
+                return None
+            if len(l1) >= 3 and z1 < 2.5 and not (len(l1) >= 4 and lm1 >= -2.75):
+                return None
+            if len(l2) == 2 and z2 < 5.5:
+                return None
+            if len(l2) >= 3 and z2 < 4.0:
+                return None
+            if lm2 < -3.10:
+                return None
+            if check_other_layout and "il" in self._lms:
+                # Check both full token (catches trailing ',' -> 'ת' like ',run,'='תרומת'
+                # and trailing '.' -> 'ץ' like ',up.'='תופץ') and stripped core.
+                il_cands = [render_keystrokes(cur_keys, "il")]
+                if trail2:
+                    il_cands.append(render_keystrokes(cur_keys[:-1], "il"))
+                for il_cand in il_cands:
+                    if _is_clean_script_token(il_cand, "he"):
+                        hz = _single_token_zipf(il_cand, "he")
+                        if hz >= 2.0:
+                            return None
+                        if hz >= 1.5 and self._lms["il"].mean_log_prob(il_cand) >= -2.75:
+                            return None
+        else:
+            if len(w1) < 2:
+                return None
+            z1 = _single_token_zipf(w1, "he")
+            z2 = _single_token_zipf(c2, "he")
+            lm1 = lm.mean_log_prob(w1)
+            lm2 = lm.mean_log_prob(c2)
+            if len(w1) == 2 and z1 < 4.5:
+                return None
+            if len(w1) >= 3 and z1 < 2.5 and not (len(w1) >= 4 and lm1 >= -2.85):
+                return None
+            if len(c2) == 2 and z2 < 5.0:
+                return None
+            if len(c2) >= 3 and z2 < 4.0:
+                return None
+            if lm2 < -3.10:
+                return None
+            if check_other_layout and "us" in self._lms:
+                us_cands = [render_keystrokes(cur_keys, "us")]
+                if trail2:
+                    us_cands.append(render_keystrokes(cur_keys[:-1], "us"))
+                for us_cand in us_cands:
+                    us_tail = us_cand.strip("'").lower()
+                    if (
+                        us_cand.startswith("'")
+                        and len(us_tail) >= 2
+                        and _is_clean_script_token(us_tail, "en")
+                    ):
+                        ez = _single_token_zipf(us_tail, "en")
+                        if ez >= 4.0 and self._lms["us"].mean_log_prob(us_tail) >= -2.80:
+                            return None
+
+        fixed_keys = list(prev_keys) + [cur_keys[0], KeyStroke(KEY_SPACE, False)] + list(cur_keys[1:])
+        fixed1 = f"{w1},"
+        fixed2 = f"{c2}{trail2}"
+        reason = f"typo:space(comma-shift, z:{z1:.1f}+{z2:.1f})"
+        return TypoDecision(
+            layout=layout,
+            from_text=f"{w1} {w2}",
+            to_text=f"{fixed1} {fixed2}",
+            keys=fixed_keys,
+            kind="space",
+            reason=reason,
+            to_zipf=min(z1, z2),
         )
 
     def suggest_pre_typo_space_shift_typo(

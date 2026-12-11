@@ -6499,6 +6499,133 @@ class TestEnglishOnlyMode(unittest.TestCase):
                     )
                 self.assertEqual(d.text, expected)
 
+    def test_space_before_comma_daemon_replay_undo_and_safety(self) -> None:
+        """End-to-end daemon replay for misplaced space-before-comma typos
+        ('we can go ,but wait' -> 'we can go, but wait') across passthrough/passive,
+        bilingual US+IL and English-only modes, chained commas, Enter/!/? triggers,
+        idle-pause safety, Backspace undo suppression, and code/SQL/CLI/Lisp/Hebrew safety."""
+        def _make_bilingual(initial_layout: str = "us", passthrough: bool = True):
+            desktop = (
+                SimulatedPassthroughDesktop(initial_layout=initial_layout)
+                if passthrough
+                else SimulatedDesktop(initial_layout=initial_layout)
+            )
+            cfg = Config(
+                enabled=True,
+                layouts=["us", "il"],
+                min_word_length=2,
+                key_delay_ms=0.0,
+                pre_delete_settle_ms=0.0,
+                switch_settle_ms=0.0,
+                switch_timeout_ms=100.0,
+            )
+            self.shared_detector.ignore_words = set()
+            daemon = RetypeDaemon(
+                config=cfg,
+                layout_mgr=desktop,
+                detector=self.shared_detector,
+                monitor=desktop,
+                vkbd=desktop,
+            )
+            return desktop, daemon
+
+        # 1) Bilingual US prose (passthrough & passive) + chained commas
+        for passthrough in (True, False):
+            for typed_sentence, expected in [
+                ("we can go ,but wait", "we can go, but wait "),
+                ("hello ,world", "hello, world "),
+                ("one ,two ,three", "one, two, three "),
+                ("yes, we can go ,and see", "yes, we can go, and see "),
+                ("it works ,though.", "it works, though. "),
+                ("wait ,don't stop", "wait, don't stop "),
+                # Safety: code, SQL, CLI, Lisp, CSV, numbers, punctuation, single quotes
+                ("f(foo ,bar)", "f(foo ,bar) "),
+                ("x = foo ,bar", "x = foo ,bar "),
+                ("SELECT name ,email", "SELECT name ,email "),
+                ("import time ,json", "import time ,json "),
+                ("echo hello ,world", "echo hello ,world "),
+                ("`(foo bar ,and)", "`(foo bar ,and) "),
+                ("100 ,000", "100 ,000 "),
+                ("hello ,,the", "hello ,,the "),
+                ("hello ,,,", "hello ,,, "),
+                ("hello ,1", "hello ,1 "),
+                ("hello ,-a", "hello ,-a "),
+                ("Alice ,Bob", "Alice ,Bob "),
+                ("'hello ,world'", "'hello ,world' "),
+                # Hebrew-on-US must never be corrupted into English comma-shift
+                ("hello ,khv", "hello תליה "),
+                ("hello ,usv", "hello תודה "),
+            ]:
+                with self.subTest(passthrough=passthrough, sentence=typed_sentence):
+                    d, dm = _make_bilingual(initial_layout="us", passthrough=passthrough)
+                    for w in typed_sentence.split(" "):
+                        dm.process_events(
+                            _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                        )
+                    self.assertEqual(d.text, expected)
+
+        # 2) Hebrew layout prose ('שלום ,אבל ' -> 'שלום, אבל ')
+        d_he, dm_he = _make_bilingual(initial_layout="il", passthrough=True)
+        for w in ("שלום", ",אבל", "כן"):
+            dm_he.process_events(
+                _tap_keystrokes(d_he, string_to_keystrokes(w, "il"), trailing_space=True)
+            )
+        self.assertEqual(d_he.text, "שלום, אבל כן ")
+
+        # 3) Leading comma after newline (SQL/Haskell style) must never cross the newline
+        d_nl, dm_nl = _make_bilingual(initial_layout="us", passthrough=True)
+        dm_nl.process_events(_tap_keystrokes(d_nl, string_to_keystrokes("hello", "us"), trailing_space=False))
+        dm_nl.process_events([d_nl.physical_event(KEY_ENTER, 1), d_nl.physical_event(KEY_ENTER, 0)])
+        dm_nl.process_events([d_nl.physical_event(KEY_SPACE, 1), d_nl.physical_event(KEY_SPACE, 0)])
+        dm_nl.process_events(_tap_keystrokes(d_nl, string_to_keystrokes(",but", "us"), trailing_space=True))
+        self.assertEqual(d_nl.text, "hello\n ,but ")
+
+        # 4) Trigger keys ('!' and Enter) also fix cleanly
+        d_tr, dm_tr = _make_bilingual(initial_layout="us", passthrough=True)
+        dm_tr.process_events(_tap_keystrokes(d_tr, string_to_keystrokes("hello", "us"), trailing_space=True))
+        dm_tr.process_events(_tap_keystrokes(d_tr, string_to_keystrokes(",world", "us"), trailing_space=False))
+        dm_tr.process_events([
+            d_tr.physical_event(KEY_LEFTSHIFT, 1),
+            d_tr.physical_event(KEY_1, 1),
+            d_tr.physical_event(KEY_1, 0),
+            d_tr.physical_event(KEY_LEFTSHIFT, 0),
+        ])
+        self.assertEqual(d_tr.text, "hello, world!")
+
+        # 5) Idle pause must NOT fire prematurely before token completion (protects ',foo_bar' & Hebrew prefixes)
+        d_id, dm_id = _make_bilingual(initial_layout="us", passthrough=True)
+        dm_id.process_events(_tap_keystrokes(d_id, string_to_keystrokes("hello", "us"), trailing_space=True))
+        dm_id.process_events(_tap_keystrokes(d_id, string_to_keystrokes(",foo", "us"), trailing_space=False))
+        self.assertFalse(dm_id._try_idle_correction(now=dm_id._last_key_time + 1.0))
+        self.assertEqual(d_id.text, "hello ,foo")
+        dm_id.process_events(_tap_keystrokes(d_id, string_to_keystrokes("_bar", "us"), trailing_space=True))
+        self.assertEqual(d_id.text, "hello ,foo_bar ")
+
+        # 6) Undo via Backspace suppresses re-fixing the same phrase
+        d_un, dm_un = _make_bilingual(initial_layout="us", passthrough=True)
+        for w in ("hello", ",world"):
+            dm_un.process_events(_tap_keystrokes(d_un, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d_un.text, "hello, world ")
+        # Backspace twice triggers undo suppression; retyping 'hello ,world ' stays untouched
+        for _ in range(len("hello, world ")):
+            dm_un.process_events([d_un.physical_event(KEY_BACKSPACE, 1), d_un.physical_event(KEY_BACKSPACE, 0)])
+        for w in ("hello", ",world"):
+            dm_un.process_events(_tap_keystrokes(d_un, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d_un.text, "hello ,world ")
+
+        # 7) English-only mode: ',,but' stays untouched while ',to' / ',but' fix cleanly
+        for typed_sentence, expected in [
+            ("we can go ,to work", "we can go, to work "),
+            ("hello ,,but", "hello ,,but "),
+        ]:
+            with self.subTest(en_only=typed_sentence):
+                d_en, dm_en = self._make_single_layout_daemon(passthrough=True)
+                for w in typed_sentence.split(" "):
+                    dm_en.process_events(
+                        _tap_keystrokes(d_en, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d_en.text, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

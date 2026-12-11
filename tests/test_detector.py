@@ -6840,6 +6840,137 @@ class TestDetector(unittest.TestCase):
             "Filename stem 'referh' must stay untouched",
         )
 
+    def test_space_before_comma_typo_recovery_and_zero_fp_safety(self) -> None:
+        """Misplaced space-before-comma typos ('hello ,but' -> 'hello, but',
+        'שלום ,אבל' -> 'שלום, אבל') recover cleanly while protecting code, CLI,
+        SQL, Lisp, Haskell, CSV, numbers, punctuation sequences, and Hebrew-on-US."""
+        # Positive English prose cases (bilingual check_other_layout=True)
+        for ctx, w1, w2, expected in [
+            (("we", "can"), "go", ",but", "go, but"),
+            ((), "hello", ",world", "hello, world"),
+            ((), "Hello", ",world!", "Hello, world!"),
+            (("I", "think"), "so", ",and", "so, and"),
+            (("it", "works"), "well", ",though.", "well, though."),
+            (("we",), "tried", ",however,", "tried, however,"),
+            (("wait",), "here", ",don't", "here, don't"),
+            (("sorry",), "about", ",it's", "about, it's"),
+            (("yes",), "wait", ",I'm", "wait, I'm"),
+            (("I", "use"), "retype", ",and", "retype, and"),
+            (("back", "from"), "work", ",and", "work, and"),
+            (("asked", "for"), "help", ",but", "help, but"),
+            (("will", "return"), "soon", ",so", "soon, so"),
+            (("the", "app", "(retype)"), "works", ",but", "works, but"),
+            (("yes,", "we", "can"), "go", ",but", "go, but"),
+            ((), "So", ",for", "So, for"),
+            (("and,",), "hence", ",the", "hence, the"),
+            ((), "I", ",however,", "I, however,"),
+        ]:
+            with self.subTest(en_pos=(ctx, w1, w2)):
+                res = self.det.suggest_space_before_comma_typo(
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_raw_tokens=ctx,
+                    check_other_layout=True,
+                )
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+                self.assertEqual(res.kind, "space")
+
+        # Positive Hebrew prose cases
+        for w1, w2, expected in [
+            ("שלום", ",אבל", "שלום, אבל"),
+            ("כן", ",אני", "כן, אני"),
+            ("טוב", ",אז", "טוב, אז"),
+            ("בסדר", ",תודה.", "בסדר, תודה."),
+            ("אפשר", ",אולי", "אפשר, אולי"),
+            ("שלום", ",עולם", "שלום, עולם"),
+        ]:
+            with self.subTest(he_pos=(w1, w2)):
+                res = self.det.suggest_space_before_comma_typo(
+                    string_to_keystrokes(w1, "il"),
+                    string_to_keystrokes(w2, "il"),
+                    "il",
+                    check_other_layout=True,
+                )
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        # Zero-FP negative cases: code, SQL, Haskell, Lisp, CLI, CSV, numbers, punct, Hebrew-on-US
+        for lay, ctx, w1, w2 in [
+            ("us", (), "f(foo", ",bar"),
+            ("us", (), "(foo", ",bar"),
+            ("us", (), "foo", ",bar)"),
+            ("us", (), "[foo", ",bar"),
+            ("us", (), "foo", ",bar]"),
+            ("us", (), "{foo", ",bar"),
+            ("us", (), "foo", ",bar}"),
+            ("us", ("foo(a,",), "bar", ",baz"),
+            ("us", ("`(foo",), "bar", ",and"),
+            ("us", ("`(list",), "name", ",value"),
+            ("us", ("x", "="), "foo", ",bar"),
+            ("us", ("SELECT",), "name", ",email"),
+            ("us", ("FROM",), "users", ",orders"),
+            ("us", ("import",), "time", ",json"),
+            ("us", ("echo",), "hello", ",world"),
+            ("us", ("grep", "-i"), "hello", ",world"),
+            ("us", ("cmd", "--flag"), "hello", ",world"),
+            ("us", ("cat", "path/to/file"), "hello", ",world"),
+            ("us", ("myVar",), "hello", ",world"),
+            ("us", ("a_b",), "hello", ",world"),
+            ("us", (), "100", ",000"),
+            ("us", (), "10", ",and"),
+            ("us", (), "hello", ",,but"),
+            ("us", (), "hello", ","),
+            ("us", (), "hello", ",1"),
+            ("us", (), "hello", ",-a"),
+            ("us", (), "hello", ",.a"),
+            ("us", (), "hello.", ",but"),
+            ("us", (), "hello,", ",but"),
+            ("us", (), "hello:", ",but"),
+            ("us", (), "hello;", ",but"),
+            ("us", (), "hello", ",but;"),
+            ("us", (), "hello", ",but:"),
+            ("us", (), "a", ",but"),
+            ("us", (), "hello", ",a"),
+            ("us", (), "Alice", ",Bob"),
+            ("us", (), "Int", ",String"),
+            ("us", (), "FOO", ",and"),
+            ("us", (), "camelCase", ",and"),
+            ("us", (), "foo_bar", ",and"),
+            ("us", (), "yg", ",zg"),
+            # Hebrew-on-US words starting with 'ת' (KEY_COMMA), including trailing ','/'ת' & '.'/'ץ'
+            ("us", (), "hello", ",khv"),
+            ("us", (), "hello", ",uhv"),
+            ("us", (), "hello", ",usv"),
+            ("us", (), "hello", ",nhs"),
+            ("us", (), "hello", ",he"),
+            ("us", (), "hello", ",cut"),
+            ("us", (), "hello", ",hat"),
+            ("us", (), "hello", ",hang"),
+            ("us", (), "hello", ",ear"),
+            ("us", (), "hello", ",pure"),
+            ("us", (), "hello", ",run,"),
+            ("us", (), "hello", ",up,"),
+            ("us", (), "hello", ",up."),
+            # English-on-IL single-quoted word collision ('cut -> ,בוא)
+            ("il", (), "שלום", ",בוא"),
+            ("il", (), "שלום", ",אם"),
+        ]:
+            with self.subTest(neg=(lay, ctx, w1, w2)):
+                k1 = string_to_keystrokes(w1, lay)
+                k2 = string_to_keystrokes(w2, lay)
+                if k1 and k2:
+                    res = self.det.suggest_space_before_comma_typo(
+                        k1, k2, lay, prev_raw_tokens=ctx, check_other_layout=True
+                    )
+                    self.assertIsNone(
+                        res,
+                        f"False positive space-before-comma fix on {ctx} {w1!r} {w2!r}: {res}",
+                    )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
