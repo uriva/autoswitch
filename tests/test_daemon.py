@@ -5750,13 +5750,13 @@ class TestDaemonPassthrough(unittest.TestCase):
             RawKeyEvent(code=BTN_LEFT, value=1, timestamp=t + 13.1, device_name="mouse", is_pointer=True),
             RawKeyEvent(code=BTN_LEFT, value=0, timestamp=t + 13.2, device_name="mouse", is_pointer=True),
         ])
-        # Type 'tldr ' in IL ('אךגר ') — must NOT corrupt into 'אך גר '
+        # Type 'tldr ' in IL ('אךגר ') — switches cleanly to 'tldr ' (and never splits into 'אך גר ')
         dm.process_events(_tap_keystrokes(d, string_to_keystrokes("tldr", "us"), trailing_space=True))
-        self.assertEqual(d.text, "לא מוזר אני יוצא עכשיו\nאךגר ")
-        self.assertTrue(dm._word_chain and dm._word_chain[-1].back_correctable)
+        self.assertEqual(d.text, "לא מוזר אני יוצא עכשיו\ntldr ")
+        self.assertEqual(d.layout, "us")
 
         # 2) Unseen Hebrew sofit-typo tokens must not be falsely split on Space or punctuated idle
-        for tok in ("אךגר", "בןגר", "פעםים", "בןקר", "אךשר", "הםקום"):
+        for tok in ("בןגר", "פעםים", "בןקר", "אךשר", "הםקום"):
             ds, dms = self._make_daemon("il")
             dms.process_events(_tap_keystrokes(ds, string_to_keystrokes(tok + ".", "il"), trailing_space=False))
             self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 1.0))

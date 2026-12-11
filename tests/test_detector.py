@@ -7131,5 +7131,35 @@ class TestDetector(unittest.TestCase):
                     f"False positive filename fix on {safe!r}",
                 )
 
+    def test_il_to_us_internal_sofit_acronym_switch_and_zero_fp_safety(self) -> None:
+        """Sentence-start 4+ char consonant-heavy English acronyms/words typed in Hebrew
+        that produce an impossible internal final letter (sofit) should switch to US
+        when both raw and medial-normalized Hebrew are strictly OOV, while protecting
+        Hebrew medial-sofit typos, geresh abbreviations, and mid-Hebrew sentences."""
+        for en_word in ("glhf", "iscsi", "intj", "bcoz", "lvmh", "isbns", "glhf:"):
+            with self.subTest(pos=en_word):
+                ks = string_to_keystrokes(en_word, "us")
+                dec = self.det.detect(ks, "il", ["us", "il"], context_words=0)
+                self.assertIsNotNone(dec, f"Expected IL->US switch for {en_word!r}")
+                assert dec is not None
+                self.assertEqual(dec.to_layout, "us")
+                self.assertEqual(dec.to_text, en_word)
+
+        # Mid-Hebrew sentence (context_words >= 1) and Hebrew medial-sofit typos / geresh stay safe
+        for il_safe, ctx in (
+            ("םהר", 0),   # medial typo of 'מהר'
+            ("ןהר", 0),   # medial typo of 'נהר'
+            ("םזו", 0),   # medial typo of 'מזו'
+            ("ןקב", 0),   # medial typo of 'נקב'
+            ("אם'", 0),   # Hebrew geresh abbreviation
+            ("גם'", 0),   # Hebrew geresh abbreviation
+            ("עךיכ", 1),  # mid-Hebrew sentence stays conservative
+            ("ךהצי", 1),  # mid-Hebrew sentence stays conservative
+        ):
+            with self.subTest(safe=(il_safe, ctx)):
+                ks = string_to_keystrokes(il_safe, "il")
+                dec = self.det.detect(ks, "il", ["us", "il"], context_words=ctx)
+                self.assertIsNone(dec, f"False positive IL->US switch on {il_safe!r} (ctx={ctx})")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
