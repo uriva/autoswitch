@@ -1307,6 +1307,42 @@ class TestDaemonPassthrough(unittest.TestCase):
         self.assertEqual(desktop.layout, "il")
         self.assertEqual(desktop.switch_calls, 1)
 
+    def test_mid_word_does_not_corrupt_same_layout_typos(self) -> None:
+        """Same-layout minor typos like 'ahrd' (intended 'hard') or 'למןע' (intended
+        'למען') must NOT trigger a mid-word layout switch into gibberish; they must
+        stay in the active layout and resolve cleanly at word boundary."""
+        # English sentence ending with 'ahrd?' -> 'hard?' (never 'שירג?')
+        desktop, daemon = self._make_daemon("us")
+        for w in ["it", "is", "too"]:
+            daemon.process_events(
+                _tap_keystrokes(desktop, string_to_keystrokes(w, "us"), trailing_space=True)
+            )
+        daemon.process_events(
+            _tap_keystrokes(desktop, string_to_keystrokes("ahrd?", "us"), trailing_space=True)
+        )
+        self.assertEqual(desktop.text, "it is too hard? ")
+        self.assertEqual(desktop.layout, "us")
+        self.assertEqual(desktop.switch_calls, 0)
+
+        # Hebrew sentence with 'למןע' -> 'למען' (never 'knig')
+        desktop_he, daemon_he = self._make_daemon("il")
+        for w in ["זה", "למןע"]:
+            daemon_he.process_events(
+                _tap_keystrokes(desktop_he, string_to_keystrokes(w, "il"), trailing_space=True)
+            )
+        self.assertEqual(desktop_he.text, "זה למען ")
+        self.assertEqual(desktop_he.layout, "il")
+        self.assertEqual(desktop_he.switch_calls, 0)
+
+        # Genuine Hebrew word 'ולראות' typed on US layout still switches live mid-word
+        desktop_sw, daemon_sw = self._make_daemon("us")
+        daemon_sw.process_events(
+            _tap_keystrokes(desktop_sw, string_to_keystrokes("ולראות", "il"), trailing_space=False)
+        )
+        self.assertEqual(desktop_sw.text, "ולראות")
+        self.assertEqual(desktop_sw.layout, "il")
+        self.assertEqual(desktop_sw.switch_calls, 1)
+
         # Replay of captured report: 'gu' + 3 BS (1 overshoot on empty box) + 'gus ' + 'nz' + BS + 'avu '
         # must live-switch 'navu' -> 'משהו' AND back-correct 'gus' -> 'עוד' ('עוד משהו ').
         desktop2, daemon2 = self._make_daemon("us")
