@@ -6443,6 +6443,36 @@ class TestEnglishOnlyMode(unittest.TestCase):
                     )
                 self.assertEqual(d.text, expected)
 
+    def test_long_trailing_extra_letter_daemon_replay_and_safety(self) -> None:
+        """End-to-end daemon replay for long trailing non-adjacent extra-letter typos
+        using clean synthetic sentences, while preserving TitleCase, Unix daemons,
+        foreign words, and filenames."""
+        for typed_sentence, expected in [
+            (
+                "we noticed somethinge was differentd today",
+                "we noticed something was different today ",
+            ),
+            (
+                "everythinge is workinge and probablye ready",
+                "everything is working and probably ready ",
+            ),
+            (
+                "Somethinge and journald stay in somethinge.py",
+                "Somethinge and journald stay in somethinge.py ",
+            ),
+            (
+                "differente and nationalt stay untouched",
+                "differente and nationalt stay untouched ",
+            ),
+        ]:
+            with self.subTest(sentence=typed_sentence):
+                d, dm = self._make_single_layout_daemon(passthrough=True)
+                for w in typed_sentence.split(" "):
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d.text, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
