@@ -3221,6 +3221,22 @@ class LanguageDetector:
             return None
 
         tgt_layout, eval_tgt, lp_tgt, tgt_z, total_delta = best_target
+        # Never fire a mid-word layout switch if the current-layout keystrokes are
+        # already a strong same-layout minor typo (e.g. 'ahrd' -> 'hard' vs non-word
+        # Hebrew prefix 'שירג', 'ufck' -> 'fuck' vs rare 'וכבל', 'למןע' -> 'למען' vs
+        # non-word 'knig', 'ביםו' -> 'ביום' vs 'chou'). Deferring lets the user either
+        # continue typing (if they genuinely meant the other layout, the next keystroke
+        # will still switch) or hit Space/punctuation so word-boundary typo correction
+        # fixes the typo cleanly in the current layout.
+        if not slash_prefix:
+            cur_typo = self.suggest_minor_typo(eval_keys, current_layout)
+            if cur_typo is not None and cur_typo.to_zipf >= 3.5:
+                effective_ctx = 0 if peeled_prefix else context_words
+                if tgt_z == 0.0:
+                    return None
+                if effective_ctx >= 1 and cur_typo.to_zipf >= tgt_z + 1.5:
+                    return None
+
         reason = (
             f"mid-word(Δ={total_delta:+.2f}, "
             f"plm:{lp_cur:.2f}->{lp_tgt:.2f}, "

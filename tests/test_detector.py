@@ -6971,6 +6971,49 @@ class TestDetector(unittest.TestCase):
                         f"False positive space-before-comma fix on {ctx} {w1!r} {w2!r}: {res}",
                     )
 
+    def test_detect_prefix_defers_for_same_layout_minor_typos(self) -> None:
+        """Mid-word layout detection must not corrupt strong same-layout typos into
+        unattested/rare other-layout prefixes (e.g. 'ahrd' -> 'שירג' instead of
+        letting word-boundary typo correction fix 'ahrd' -> 'hard')."""
+        for layout, typed in [
+            ("us", "ahrd"),
+            ("us", "jmup"),
+            ("il", "למןע"),
+        ]:
+            for ctx in (0, 1):
+                with self.subTest(layout=layout, typed=typed, ctx=ctx):
+                    ks = string_to_keystrokes(typed, layout)
+                    self.assertIsNone(
+                        self.det.detect_prefix(ks, layout, ["us", "il"], context_words=ctx),
+                        f"Mid-word switch must defer for typo {typed!r} (ctx={ctx})",
+                    )
+
+        for layout, typed in [
+            ("us", "ufck"),
+            ("us", "nrth"),
+            ("il", "ביםו"),
+            ("il", "ערםי"),
+        ]:
+            with self.subTest(layout=layout, typed=typed, ctx=1):
+                ks = string_to_keystrokes(typed, layout)
+                self.assertIsNone(
+                    self.det.detect_prefix(ks, layout, ["us", "il"], context_words=1),
+                    f"Mid-word switch must defer mid-sentence for typo {typed!r}",
+                )
+
+        # Genuine other-layout words still switch live mid-word
+        ks_ulrot = string_to_keystrokes("ולראות", "il")
+        dec_ulrot = self.det.detect_prefix(ks_ulrot[:5], "us", ["us", "il"], context_words=0)
+        self.assertIsNotNone(dec_ulrot)
+        assert dec_ulrot is not None
+        self.assertEqual(dec_ulrot.to_layout, "il")
+
+        ks_omer = string_to_keystrokes("אומר", "il")
+        dec_omer = self.det.detect_prefix(ks_omer, "us", ["us", "il"], context_words=1)
+        self.assertIsNotNone(dec_omer)
+        assert dec_omer is not None
+        self.assertEqual(dec_omer.to_text, "אומר")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
