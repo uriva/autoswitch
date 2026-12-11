@@ -2859,53 +2859,51 @@ class RetypeDaemon:
             return False
 
     def _send_notification(self, message: str, *, timeout_ms: int = 1500) -> None:
+        if self._send_linux_dbus_notification(message, timeout_ms=timeout_ms):
+            return
+        notify_bin = shutil.which("notify-send")
+        if notify_bin:
+            try:
+                subprocess.Popen(
+                    [
+                        notify_bin,
+                        "-a",
+                        "retype",
+                        "-t",
+                        str(int(timeout_ms)),
+                        "-h",
+                        "boolean:transient:true",
+                        "-h",
+                        "string:x-canonical-private-synchronous:retype",
+                        "retype",
+                        message,
+                    ],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except OSError:
+                pass
+            return
         if sys.platform == "win32":
             if self._tray is not None:
                 self._tray.show_notification("retype", message)
             return
-        if self._send_linux_dbus_notification(message, timeout_ms=timeout_ms):
-            return
-        if sys.platform.startswith("linux"):
-            notify_bin = shutil.which("notify-send")
-            if notify_bin:
-                try:
-                    subprocess.Popen(
-                        [
-                            notify_bin,
-                            "-a",
-                            "retype",
-                            "-t",
-                            str(int(timeout_ms)),
-                            "-h",
-                            "boolean:transient:true",
-                            "-h",
-                            "string:x-canonical-private-synchronous:retype",
-                            "retype",
-                            message,
-                        ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                except OSError:
-                    pass
-                return
-        if sys.platform == "darwin":
-            osascript_bin = shutil.which("osascript")
-            if osascript_bin:
-                safe_msg = (
-                    message.replace("\\", "\\\\")
-                    .replace('"', '\\"')
-                    .replace("\n", " ")
-                    .replace("\r", " ")
+        osascript_bin = shutil.which("osascript")
+        if osascript_bin:
+            safe_msg = (
+                message.replace("\\", "\\\\")
+                .replace('"', '\\"')
+                .replace("\n", " ")
+                .replace("\r", " ")
+            )
+            try:
+                subprocess.Popen(
+                    [osascript_bin, "-e", f'display notification "{safe_msg}" with title "retype"'],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
                 )
-                try:
-                    subprocess.Popen(
-                        [osascript_bin, "-e", f'display notification "{safe_msg}" with title "retype"'],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                except OSError:
-                    pass
+            except OSError:
+                pass
 
     def _refresh_tray(self) -> None:
         if self._tray is not None:
