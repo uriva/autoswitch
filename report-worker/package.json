@@ -1,0 +1,27 @@
+{
+  "name": "retype-report-intake",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker + D1 report intake, PII verification, @uriv/chaff prompt-injection screening, and safe GitHub issue creation service for uriva/retype.",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/*.test.ts",
+    "build:check": "wrangler deploy --dry-run",
+    "db:migrate:local": "wrangler d1 migrations apply retype-reports --local",
+    "db:migrate:remote": "wrangler d1 migrations apply retype-reports --remote"
+  },
+  "dependencies": {
+    "@uriv/chaff": "^0.4.22"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20260401.0",
+    "typescript": "^5.8.3",
+    "wrangler": "^4.14.0"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}
