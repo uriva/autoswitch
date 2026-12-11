@@ -686,8 +686,32 @@ class ContextTypoResolver:
                     and zc >= 5.8
                     and (zc - zw) >= 3.8
                 )
-                if is_swap_or_ins or is_webnoise_omit or is_webnoise_anagram2:
-                    cheap_std.append((cw, zc, al, True))
+                # Web-noise strictly non-adjacent internal letter echo inside an ultra-common
+                # function word (e.g. 'in ... room' -> 'the', 'one ... two' -> 'and',
+                # 'come ... me' -> 'with'): excludes doubled-letter expressive stretching
+                # ('youu', 'whaat', 'beeen', 'thhe') and requires ultra-strict independent left
+                # and right context confirmation below so standalone slang stays untouched.
+                is_webnoise_echo = False
+                if (
+                    self.layout == "us"
+                    and 0.0 < zw <= 1.8
+                    and len(typed) == len(cw) + 1
+                    and 4 <= len(typed) <= 6
+                    and zc >= 6.0
+                    and (zc - zw) >= 4.2
+                    and al.dl_ops == 1
+                    and al.ins_echo == 1
+                    and al.cost <= 0.75
+                ):
+                    for idx_e in range(len(typed)):
+                        if typed[:idx_e] + typed[idx_e + 1 :] == cw:
+                            prev_same = idx_e > 0 and typed[idx_e] == typed[idx_e - 1]
+                            next_same = idx_e + 1 < len(typed) and typed[idx_e] == typed[idx_e + 1]
+                            if not prev_same and not next_same:
+                                is_webnoise_echo = True
+                                break
+                if is_swap_or_ins or is_webnoise_omit or is_webnoise_anagram2 or is_webnoise_echo:
+                    cheap_std.append((cw, zc, al, not is_webnoise_echo))
             elif len(typed) >= 4 and zc >= 5.0 and (zc - zw) >= 1.5:
                 al = keyboard_align(typed, cw, self.layout)
                 if (
@@ -761,7 +785,21 @@ class ContextTypoResolver:
             and left_gain >= 8.0
             and right_gain >= 8.0
         )
-        if not (ok_real or ok_webnoise or ok_strong_swap):
+        ok_webnoise_echo = (
+            not best_is_std
+            and self.layout == "us"
+            and zw <= 1.8
+            and best_z >= 6.0
+            and (best_z - zw) >= 4.2
+            and best_al.dl_ops == 1
+            and best_al.ins_echo == 1
+            and best_gain >= 14.0
+            and margin >= 4.0
+            and lp_left_best >= -4.5
+            and left_gain >= 9.0
+            and right_gain >= 2.5
+        )
+        if not (ok_real or ok_webnoise or ok_strong_swap or ok_webnoise_echo):
             return None
         return ContextSuggestion(best_w, best_z, best_lp, best_gain, margin, best_cost, "trigram")
 

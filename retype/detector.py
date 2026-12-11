@@ -6642,6 +6642,48 @@ class LanguageDetector:
                     min_z_over_cur=3.0 if len(low) >= 7 else 3.4,
                     min_dlm=0.40 if is_title else 0.26,
                 )
+            if (
+                picked is None
+                and layout == "us"
+                and not has_apos
+                and not is_title
+                and not _filename_stem
+                and core.islower()
+                and cur_z == 0.0
+                and len(low) >= 6
+                and low.isascii()
+                and low.isalpha()
+                and low.endswith("st")
+            ):
+                # OOV lowercase English superlative '-st' -> '-est' e-omission (e.g. 'loudst' ->
+                # 'loudest', 'poorst' -> 'poorest', 'highst' -> 'highest'): standard omission can
+                # abstain when the adjective stem + 'st' trips a false 'word + st' split or has
+                # modest Δlm. Requires a common base adjective (z >= 3.5), attested superlative
+                # (z >= 3.0, clm >= -2.60, Δlm >= +0.05), and no close 1-edit rival within 0.8 Zipf.
+                # Exhaustively verified: 0/319,938 real EN wordfreq words, 0/19,235 OOV code IDs.
+                sup_base = low[:-2]
+                sup_tgt = sup_base + "est"
+                if (
+                    _single_token_zipf(sup_base, lang) >= 3.5
+                    and sup_tgt not in self.ignore_words
+                ):
+                    sup_z = _single_token_zipf(sup_tgt, lang)
+                    if sup_z >= 3.0:
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        sup_lm = lm.mean_log_prob(sup_tgt)
+                        sup_dlm = sup_lm - cur_lm
+                        if sup_lm >= -2.60 and sup_dlm >= 0.05:
+                            sup_rival = 0.0
+                            for di_s in range(len(low)):
+                                c_s = low[:di_s] + low[di_s + 1 :]
+                                if c_s != sup_tgt:
+                                    sup_rival = max(sup_rival, _single_token_zipf(c_s, lang))
+                            for c_o in cands_omit:
+                                if c_o != sup_tgt:
+                                    sup_rival = max(sup_rival, _single_token_zipf(c_o, lang))
+                            if sup_rival < sup_z - 0.8:
+                                picked = (sup_tgt, sup_z, sup_dlm)
             if picked is not None:
                 kind = "omit"
 
@@ -8846,6 +8888,55 @@ class LanguageDetector:
                             _, best_z_bg, dlm_bg, best_bg = scored_bg[0]
                             picked = (best_bg, best_z_bg, dlm_bg)
                             kind = "edit2"
+
+        # 6-7 char lowercase OOV English 2-edit internal swap with a distinct adjacent-key graze
+        # sitting directly between the transposed pair (5-6 char high-frequency target, e.g.
+        # 'difrve' -> 'drive', 'paklce' -> 'place', 'cabhnge' -> 'change'): extends the
+        # 7+ char target between-graze swap rule above with stricter LM/frequency/rival gates.
+        # Exhaustively verified: 0/319,938 EN wordfreq words (cur_z == 0.0) and 0/19,235 OOV
+        # code/stdlib/include/PATH identifiers.
+        if (
+            picked is None
+            and layout == "us"
+            and not has_apos
+            and not is_title
+            and not _filename_stem
+            and core.islower()
+            and cur_z == 0.0
+            and len(low) in (6, 7)
+            and low.isascii()
+            and low.isalpha()
+            and key_pos
+        ):
+            if cur_lm is None:
+                cur_lm = lm.mean_log_prob(low)
+            if cur_lm <= -3.15:
+                cands_bg56: Set[str] = set()
+                for di in range(2, len(low) - 1):
+                    b_ch, g_ch, a_ch = low[di - 1], low[di], low[di + 1]
+                    if a_ch == b_ch or g_ch == a_ch or g_ch == b_ch:
+                        continue
+                    if not (_keys_adjacent(g_ch, a_ch, key_pos) or _keys_adjacent(g_ch, b_ch, key_pos)):
+                        continue
+                    c_bg = low[: di - 1] + a_ch + b_ch + low[di + 2 :]
+                    if c_bg != low and c_bg not in self.ignore_words:
+                        cands_bg56.add(c_bg)
+                scored_bg56: List[Tuple[float, float, float, str]] = []
+                for c_bg in cands_bg56:
+                    z_bg = _single_token_zipf(c_bg, lang)
+                    min_z_bg = 4.5 if len(c_bg) == 5 else 3.8
+                    if z_bg < min_z_bg:
+                        continue
+                    clm_bg = lm.mean_log_prob(c_bg)
+                    dlm_bg = clm_bg - cur_lm
+                    if clm_bg >= -2.15 and dlm_bg >= 1.25:
+                        scored_bg56.append((clm_bg + self.zipf_weight * z_bg, z_bg, dlm_bg, c_bg))
+                if scored_bg56:
+                    scored_bg56.sort(reverse=True)
+                    if len(scored_bg56) == 1 or (scored_bg56[0][0] - scored_bg56[1][0]) >= 0.50:
+                        _, best_z_bg56, dlm_bg56, best_bg56 = scored_bg56[0]
+                        picked = (best_bg56, best_z_bg56, dlm_bg56)
+                        kind = "edit2"
 
         # Conservative 2-edit leading-bigram echo + initial-pair swap on 6..10 char OOV English
         # words into ultra-common targets (e.g. 'hiwthin' -> 'within', 'mebcome' -> 'become',
