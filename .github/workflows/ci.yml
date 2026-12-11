@@ -148,3 +148,29 @@ jobs:
         run: |
           python -c "from retype.platform_win import WindowsLayoutManager; lm = WindowsLayoutManager(); print('Win layout:', lm.get_current_layout(), 'sources:', lm.get_sources())"
           python -c "from retype.tray import TrayController, create_tray; st = {'enabled': True, 'minor_typo_correction': True, 'toggle_hotkey': 'double_rshift', 'layout': 'us', 'switch_count': 0}; t = create_tray(TrayController(lambda: st, lambda v: None, lambda v: None, lambda h: None, lambda: None)); ok = t.start(); print('Win tray started:', ok); t.refresh(); t.stop()"
+      - name: Build and smoke-test Windows PyInstaller bundle
+        timeout-minutes: 10
+        shell: pwsh
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $OutputEncoding = [System.Text.Encoding]::UTF8
+          python -m pip install -e . "pyinstaller>=6.10"
+          $env:RETYPE_ICON_DIR = (Join-Path $PWD "build\icons")
+          python packaging\make_icons.py $env:RETYPE_ICON_DIR
+          pyinstaller --noconfirm --clean packaging\retype.spec
+          $exe = "dist\Retype\Retype.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          $ver = (& $exe --version 2>&1 | Out-String).Trim()
+          Write-Host "Bundled version (exit=$LASTEXITCODE): $ver"
+          if ($LASTEXITCODE -ne 0) { throw "Version smoke test exited with $LASTEXITCODE" }
+          if (-not $ver) { throw "Version smoke test returned empty output" }
+          $out1 = (& $exe test "akuo gkho" 2>&1 | Out-String)
+          Write-Host "Hebrew switch (exit=$LASTEXITCODE):`n$out1"
+          if ($LASTEXITCODE -ne 0) { throw "Hebrew switch smoke test exited with $LASTEXITCODE" }
+          if ($out1 -notmatch "שלום") { throw "Hebrew switch smoke test failed" }
+          $out2 = (& $exe test "יקךךם" 2>&1 | Out-String)
+          Write-Host "English switch (exit=$LASTEXITCODE):`n$out2"
+          if ($LASTEXITCODE -ne 0) { throw "English switch smoke test exited with $LASTEXITCODE" }
+          if ($out2 -notmatch "hello") { throw "English switch smoke test failed" }

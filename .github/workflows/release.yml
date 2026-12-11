@@ -46,6 +46,7 @@ jobs:
 
   build-macos:
     needs: resolve-version
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -101,6 +102,7 @@ jobs:
 
   build-windows:
     needs: resolve-version
+    timeout-minutes: 20
     runs-on: windows-latest
     env:
       RETYPE_VERSION: ${{ needs.resolve-version.outputs.version }}
@@ -124,6 +126,7 @@ jobs:
           python packaging\make_icons.py $env:RETYPE_ICON_DIR
           pyinstaller --noconfirm --clean packaging\retype.spec
       - name: Smoke-test Windows bundle
+        timeout-minutes: 5
         shell: pwsh
         env:
           PYTHONUTF8: "1"
@@ -132,14 +135,17 @@ jobs:
           $OutputEncoding = [System.Text.Encoding]::UTF8
           $exe = "dist\Retype\Retype.exe"
           if (-not (Test-Path $exe)) { throw "Missing $exe" }
-          $ver = (& $exe --version | Out-String).Trim()
-          Write-Host "Bundled version: $ver"
+          $ver = (& $exe --version 2>&1 | Out-String).Trim()
+          Write-Host "Bundled version (exit=$LASTEXITCODE): $ver"
+          if ($LASTEXITCODE -ne 0) { throw "Version smoke test exited with $LASTEXITCODE" }
           if (-not $ver) { throw "Version smoke test returned empty output" }
-          $out1 = (& $exe test "akuo gkho" | Out-String)
-          Write-Host $out1
+          $out1 = (& $exe test "akuo gkho" 2>&1 | Out-String)
+          Write-Host "Hebrew switch (exit=$LASTEXITCODE):`n$out1"
+          if ($LASTEXITCODE -ne 0) { throw "Hebrew switch smoke test exited with $LASTEXITCODE" }
           if ($out1 -notmatch "שלום") { throw "Hebrew switch smoke test failed" }
-          $out2 = (& $exe test "יקךךם" | Out-String)
-          Write-Host $out2
+          $out2 = (& $exe test "יקךךם" 2>&1 | Out-String)
+          Write-Host "English switch (exit=$LASTEXITCODE):`n$out2"
+          if ($LASTEXITCODE -ne 0) { throw "English switch smoke test exited with $LASTEXITCODE" }
           if ($out2 -notmatch "hello") { throw "English switch smoke test failed" }
       - name: Ensure Inno Setup is installed
         shell: pwsh
@@ -164,6 +170,7 @@ jobs:
 
   build-linux:
     needs: resolve-version
+    timeout-minutes: 20
     runs-on: ubuntu-24.04
     env:
       RETYPE_VERSION: ${{ needs.resolve-version.outputs.version }}
