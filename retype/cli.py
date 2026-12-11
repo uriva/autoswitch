@@ -92,13 +92,25 @@ def _cmd_test(args: argparse.Namespace) -> int:
             print(f"  {word!r:16s} [{layout}] -> (unmappable chars)")
             continue
         decision = det.detect(keys, layout, cfg.layouts)
-        if decision is None:
-            print(f"  {word!r:16s} [{layout}] -> KEEP")
-        else:
+        if decision is not None:
             print(
                 f"  {word!r:16s} [{decision.from_layout} -> {decision.to_layout}] "
                 f"-> {decision.to_text!r} ({decision.reason})"
             )
+            continue
+        if cfg.minor_typo_correction:
+            typo = det.suggest_minor_typo(
+                keys, layout, check_other_layout=len(cfg.layouts) >= 2
+            )
+            if typo is None:
+                typo = det.suggest_missing_space_typo(keys, layout)
+            if typo is not None:
+                print(
+                    f"  {word!r:16s} [{layout} typo:{typo.kind}] "
+                    f"-> {typo.to_text!r} ({typo.reason})"
+                )
+                continue
+        print(f"  {word!r:16s} [{layout}] -> KEEP")
     return 0
 
 

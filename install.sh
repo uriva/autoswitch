@@ -122,5 +122,5 @@ else
 fi
 
 echo ""
-echo "Try typing 'akuo ' in English layout or 'יקךךם ' in Hebrew layout."
+echo "Try typing a typo like 'teh ' or 'definately ' — or 'akuo ' / 'יקךךם ' if you also use Hebrew."
 echo "Double-tap Right Shift anytime to toggle retype on or off."
