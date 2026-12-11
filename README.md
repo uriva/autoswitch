@@ -1,10 +1,21 @@
 # retype
 
-Never switch your keyboard language again.
+100% local desktop autocorrect and automatic keyboard language switching.
 
-**Live demo & docs:** [retype.uriv.me](https://retype.uriv.me)
+**Live demo & docs:** [retype.uriv.me](https://retype.uriv.me) · **Privacy & trust:** [SECURITY.md](SECURITY.md)
 
-`retype` runs 100% locally in the background using pure-NumPy neural models (**`CharGRU-LM` + `TypoMLP` + `ContextGRU-LM` + `wordfreq`**) to detect wrong-layout typing (`us` ↔ `il`) mid-word and fix physical/contextual typos with zero false positives. When you type on the wrong layout, it deletes the mistyped characters, switches your OS layout, and replays the exact physical keystrokes — including mid-sentence bilingual switching and multi-word prefix back-correction.
+![retype demo showing instant English-to-Hebrew layout switching (akuo ,usv/ to שלום תודה.), English-only autocorrect (this wroks for yuo to this works for you), and zero false positives on code (const user_id = 42)](docs/demo.gif)
+
+`retype` runs 100% locally in the background using pure-NumPy neural models (**`CharGRU-LM` + `TypoMLP` + `ContextGRU-LM` + `wordfreq`**). It works out of the box in two ways:
+
+- **English-only local autocorrect:** If you only have an English keyboard layout installed, `retype` fixes physical keyboard typos, spelling slips, missing spaces, and real-word context errors (`wroks` → `works`, `definately` → `definitely`, `where ware you` → `where are you`) with zero false positives on slang, URLs, and code — without ever switching layouts.
+- **Automatic English ↔ Hebrew layout switching:** If you also have Hebrew installed, `retype` detects wrong-layout typing (`us` ↔ `il`) live mid-word, deletes the mistyped characters, switches your OS layout, and replays the exact physical keystrokes — including mid-sentence bilingual switching and multi-word prefix back-correction.
+
+## Security & Privacy
+
+`retype` is MIT open-source and **makes zero network calls in the daemon** (the only network command is an explicit `retype update`). Recent keystrokes stay strictly in a short in-memory ring buffer and are never written to disk unless you press the report hotkey. You can test the models completely offline before granting any OS permissions with `retype test "definately wroks teh akuo"`.
+
+See **[SECURITY.md](SECURITY.md)** for full details, including honest per-OS password-field behavior.
 
 ## Features
 
@@ -96,11 +107,15 @@ retype restart            # Restart systemd user service (Linux)
 python3 -m unittest discover -s tests -v
 ```
 
-### Retraining the Neural Models
+### Retraining Models & Adding New Layouts
+
+Retrain the pure-NumPy models from scratch:
 ```bash
 pip install torch numpy wordfreq
 python3 -m retype.train_model
 ```
+
+To add another keyboard layout (for example Russian, Arabic, or Ukrainian), add its physical keymap table in `retype/keycodes.py`, register its layout code in `retype/config.py` and the OS layout mappers (`retype/gnome_layout.py`, `retype/platform_mac.py`, `retype/platform_win.py`), and train its character/typo/context models via `python3 -m retype.train_model` using `wordfreq`.
 
 ## Uninstall
 

@@ -3274,6 +3274,7 @@ class LanguageDetector:
         clause_end: bool = False,
         mash_pairs: Optional[Tuple[Tuple[int, int], ...]] = None,
         _filename_stem: bool = False,
+        check_other_layout: bool = True,
     ) -> Optional[TypoDecision]:
         """Minimal, high-precision single-char typo correction within the current layout:
         1) single-char repetition (e.g. 'thhe' -> 'the', 'helllo' -> 'hello', 'שלוום' -> 'שלום')
@@ -6608,8 +6609,12 @@ class LanguageDetector:
                                     default=0.0,
                                 )
                                 core_keys4 = keys[core_off4_int : core_off4_int + 4]
-                                he_z_m4 = _single_token_zipf(
-                                    render_keystrokes(core_keys4, "il"), "he"
+                                he_z_m4 = (
+                                    _single_token_zipf(
+                                        render_keystrokes(core_keys4, "il"), "he"
+                                    )
+                                    if check_other_layout
+                                    else 0.0
                                 )
                                 if (
                                     (bzm4 - other_del_m4) >= 1.8
@@ -9544,7 +9549,7 @@ class LanguageDetector:
             other_layout = "il" if layout == "us" else "us"
             other_lang = LAYOUT_TO_LANG.get(other_layout, "")
             other_z_ml = 0.0
-            if other_lang:
+            if check_other_layout and other_lang:
                 other_word_ml = _strip_outer_punct(render_keystrokes(keys, other_layout), other_layout)
                 if other_word_ml:
                     other_z_ml = _single_token_zipf(

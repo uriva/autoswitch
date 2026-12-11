@@ -5,26 +5,50 @@ from __future__ import annotations
 import time
 from typing import Callable, List, Optional, Tuple
 
-import gi
+try:
+    import gi
 
-gi.require_version("IBus", "1.0")
-from gi.repository import Gio, GLib, IBus
+    gi.require_version("IBus", "1.0")
+    from gi.repository import Gio, GLib, IBus
+except Exception:  # pragma: no cover - non-Linux or environments without PyGObject
+    gi = None  # type: ignore[assignment]
+    Gio = GLib = IBus = None  # type: ignore[assignment]
+
+
+_ENGLISH_QWERTY_XKB = frozenset({"us", "gb", "au", "ie", "nz"})
+_NON_QWERTY_VARIANTS = ("dvorak", "colemak", "workman", "azerty", "qwertz")
+
+
+def _normalize_xkb_layout_and_variant(layout: str, variant: str = "") -> Optional[str]:
+    lay = layout.strip().lower()
+    var = variant.strip().lower()
+    if not lay:
+        return None
+    if any(nq in var for nq in _NON_QWERTY_VARIANTS):
+        return None
+    if lay in _ENGLISH_QWERTY_XKB or (lay == "ca" and var == "eng"):
+        return "us"
+    if lay == "il" and "qwerty" in var:
+        return None
+    return lay
 
 
 def _normalize_xkb_code(source_type: str, source_id: str) -> Optional[str]:
-    """Normalize GNOME input source tuples like ('xkb', 'us'), ('xkb', 'il+si2') -> 'us'/'il'."""
+    """Normalize GNOME input source tuples like ('xkb', 'us'), ('xkb', 'gb'), ('xkb', 'il+si2') -> 'us'/'il'."""
     if source_type != "xkb":
         return None
-    return source_id.split("+", 1)[0].strip().lower()
+    parts = source_id.split("+", 1)
+    return _normalize_xkb_layout_and_variant(parts[0], parts[1] if len(parts) > 1 else "")
 
 
 def _parse_ibus_engine_name(name: str) -> Optional[str]:
-    """Parse IBus engine names like 'xkb:us::eng', 'xkb:il::heb', 'xkb:il:si2:heb' -> 'us'/'il'."""
+    """Parse IBus engine names like 'xkb:us::eng', 'xkb:gb::eng', 'xkb:il:si2:heb' -> 'us'/'il'."""
     if not name or not name.startswith("xkb:"):
         return None
     parts = name.split(":")
     if len(parts) >= 2 and parts[1]:
-        return parts[1].strip().lower()
+        variant = parts[2] if len(parts) >= 3 else ""
+        return _normalize_xkb_layout_and_variant(parts[1], variant)
     return None
 
 
@@ -55,6 +79,10 @@ class GnomeLayoutManager:
             code = _normalize_xkb_code(stype, sid)
             if code and code not in out:
                 out.append(code)
+        if not out:
+            cur = self.get_current_layout()
+            if cur:
+                out.append(cur)
         return out
 
     def get_current_layout(self) -> Optional[str]:

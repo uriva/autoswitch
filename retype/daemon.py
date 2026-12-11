@@ -746,6 +746,8 @@ class RetypeDaemon:
 
         gnome_sources = self.layout_mgr.get_sources()
         available = [l for l in gnome_sources if l in self.config.layouts]
+        if len(available) < 2:
+            return False
         candidate_keys = self._word_buf + [new_ks]
         now = time.monotonic()
         prior_chain = list(self._word_chain)
@@ -917,14 +919,19 @@ class RetypeDaemon:
 
         gnome_sources = self.layout_mgr.get_sources()
         available = [l for l in gnome_sources if l in self.config.layouts]
+        has_other_layout = any(l != current_layout for l in available)
         prior_chain = list(self._word_chain)
-        context_words = self._count_context_words(prior_chain, current_layout, available, now_ts)
+        context_words = (
+            self._count_context_words(prior_chain, current_layout, available, now_ts)
+            if has_other_layout
+            else 0
+        )
 
         # 1) Wrong-layout word sitting at end of input (e.g. 'cuer' -> 'בוקר', 'גקנוע' -> 'debug',
         #    or rare-prefix-only high-frequency target like 'euk' -> 'קול' / 'yuc' -> 'טוב' whose
         #    only English continuations are obscure words like 'eukaryotic' / 'yucca').
         #    Never rewrite a prefix of a common word in the current language while the user may be thinking.
-        if not self._word_mid_switched and (not is_prefix or not is_common_prefix):
+        if has_other_layout and not self._word_mid_switched and (not is_prefix or not is_common_prefix):
             decision = self.detector.detect(
                 keys, current_layout, available, context_words=context_words
             )
@@ -1053,6 +1060,7 @@ class RetypeDaemon:
                 current_layout,
                 open_single_quote=self._open_single_quote,
                 mash_pairs=mash_pairs,
+                check_other_layout=has_other_layout,
             )
         )
         delete_typo_count = len(keys)
@@ -2012,14 +2020,18 @@ class RetypeDaemon:
             else:
                 break
 
-        decision = self.detector.detect(
-            keys, current_layout, available, context_words=context_words
+        decision = (
+            self.detector.detect(
+                keys, current_layout, available, context_words=context_words
+            )
+            if other_layouts
+            else None
         )
         # Joint multi-word sequence detection (SPRT): if the single current word didn't cross
         # threshold on its own, check whether the last 2-3 uninterrupted Space-separated words
         # jointly favor another layout (e.g. 'guss purr' -> 'עודד פורר', 'nh pv' -> 'מי פה').
         seq_prefix_words: List[CompletedWord] = []
-        if decision is None and prior_chain:
+        if decision is None and other_layouts and prior_chain:
             eligible_rev: List[CompletedWord] = []
             ref_seq_time = now
             for prev_word in reversed(prior_chain):
@@ -2209,6 +2221,7 @@ class RetypeDaemon:
                         question_graze_lt=question_graze_lt,
                         clause_end=is_enter,
                         mash_pairs=mash_pairs,
+                        check_other_layout=bool(other_layouts),
                     )
                 )
                 if typo is None:
@@ -3729,12 +3742,22 @@ class RetypeDaemon:
             [d.name for d in self.monitor.keyboards],
         )
         matching_sources = [s for s in sources if s in self.config.layouts]
-        if len(matching_sources) < 2:
+        if len(matching_sources) == 0:
             log.warning(
-                "Only %d supported layout(s) detected (%s). Add both English and Hebrew (standard 'Hebrew' or 'Hebrew - PC', not 'Hebrew - QWERTY') in your OS Keyboard settings.",
-                len(matching_sources),
-                matching_sources,
+                "No supported keyboard layouts detected (sources=%s). Add English (and optionally Hebrew) in your OS Keyboard settings.",
+                sources,
             )
+        elif len(matching_sources) == 1:
+            if self.config.minor_typo_correction:
+                log.info(
+                    "Single-layout mode (%s): local typo correction active. Add another supported layout (e.g. Hebrew) anytime to also enable automatic layout switching.",
+                    matching_sources[0],
+                )
+            else:
+                log.warning(
+                    "Only 1 supported layout detected (%s) and typo correction is disabled. Add another supported layout (e.g. Hebrew) or enable minor_typo_correction.",
+                    matching_sources[0],
+                )
         if os.uname().sysname == "Darwin" if hasattr(os, "uname") else False:
             log.info(
                 "Keep this Terminal window open (or minimized) while using retype. Press Ctrl+C to stop."

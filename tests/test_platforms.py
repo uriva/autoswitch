@@ -400,6 +400,25 @@ class TestEventGrabGate(unittest.TestCase):
         # end_grab returns ONLY 'a' (the key that was actually swallowed), never 'b'!
         self.assertEqual(gate.end_grab(), [ev_a_dn])
 
+    def test_gnome_english_qwerty_normalization(self) -> None:
+        from retype.gnome_layout import _normalize_xkb_code, _parse_ibus_engine_name
+
+        for sid in ("us", "us+intl", "gb", "gb+extd", "au", "ie", "nz", "ca+eng"):
+            self.assertEqual(_normalize_xkb_code("xkb", sid), "us", sid)
+        for sid in ("il", "il+si2"):
+            self.assertEqual(_normalize_xkb_code("xkb", sid), "il", sid)
+        for sid in ("us+dvorak", "us+colemak", "gb+dvorak", "il+qwerty"):
+            self.assertIsNone(_normalize_xkb_code("xkb", sid), sid)
+        self.assertIsNone(_normalize_xkb_code("ibus", "anthy"))
+
+        self.assertEqual(_parse_ibus_engine_name("xkb:us::eng"), "us")
+        self.assertEqual(_parse_ibus_engine_name("xkb:gb::eng"), "us")
+        self.assertEqual(_parse_ibus_engine_name("xkb:au::eng"), "us")
+        self.assertEqual(_parse_ibus_engine_name("xkb:ca:eng:eng"), "us")
+        self.assertEqual(_parse_ibus_engine_name("xkb:il:si2:heb"), "il")
+        self.assertIsNone(_parse_ibus_engine_name("xkb:us:dvorak:eng"))
+        self.assertIsNone(_parse_ibus_engine_name("xkb:il:qwerty:heb"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

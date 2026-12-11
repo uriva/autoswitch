@@ -5848,5 +5848,156 @@ class TestDaemonPassthrough(unittest.TestCase):
             self.assertEqual(ds.text, f"{safe} ", f"False positive replay on {safe!r}")
 
 
+class TestEnglishOnlyMode(unittest.TestCase):
+    """Single-layout English-only mode (['us']): local typo correction with zero layout switches."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.shared_detector = LanguageDetector(min_word_length=2)
+
+    def _make_single_layout_daemon(self, passthrough: bool = False):
+        desktop = (
+            SimulatedPassthroughDesktop(initial_layout="us")
+            if passthrough
+            else SimulatedDesktop(initial_layout="us")
+        )
+        desktop.sources = ["us"]
+        cfg = Config(
+            enabled=True,
+            layouts=["us", "il"],
+            min_word_length=2,
+            key_delay_ms=0.0,
+            pre_delete_settle_ms=0.0,
+            switch_settle_ms=0.0,
+            switch_timeout_ms=100.0,
+        )
+        self.shared_detector.ignore_words = set()
+        daemon = RetypeDaemon(
+            config=cfg,
+            layout_mgr=desktop,
+            detector=self.shared_detector,
+            monitor=desktop,
+            vkbd=desktop,
+        )
+        return desktop, daemon
+
+    def test_single_layout_fixes_english_typos_passive_and_passthrough(self) -> None:
+        """Both passive (macOS/Windows) and pass-through (Linux) modes fix English typos
+        including 'yuo' -> 'you', 'teh' -> 'the', 'wroks' -> 'works', 'definately' -> 'definitely',
+        and Hebrew-colliding 'actnmg' -> 'acting' with zero layout switches."""
+        cases = [
+            ("yuo", "you "),
+            ("teh", "the "),
+            ("wroks", "works "),
+            ("definately", "definitely "),
+            ("actnmg", "acting "),
+        ]
+        for passthrough in (False, True):
+            mode_label = "passthrough" if passthrough else "passive"
+            for typed, expected in cases:
+                with self.subTest(mode=mode_label, typed=typed):
+                    d, dm = self._make_single_layout_daemon(passthrough=passthrough)
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(typed, "us"), trailing_space=True)
+                    )
+                    self.assertEqual(d.text, expected)
+                    self.assertEqual(d.layout, "us")
+                    self.assertEqual(d.switch_calls, 0)
+
+            # Multi-word natural English sentence
+            with self.subTest(mode=mode_label, sentence="this wroks for yuo"):
+                d, dm = self._make_single_layout_daemon(passthrough=passthrough)
+                for w in ("this", "wroks", "for", "yuo"):
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d.text, "this works for you ")
+                self.assertEqual(d.layout, "us")
+                self.assertEqual(d.switch_calls, 0)
+
+    def test_single_layout_zero_false_positives_and_no_hebrew_switch(self) -> None:
+        """Real English words, slang ('tbh', 'lol', 'idk'), code identifiers
+        ('func_name', 'const_val'), and Hebrew-keystroke strings ('akuo', 'cuer')
+        must stay completely untouched when only ['us'] is installed."""
+        safe_tokens = [
+            "hello",
+            "keyboard",
+            "tbh",
+            "lol",
+            "idk",
+            "func_name",
+            "const_val",
+            "akuo",
+            "cuer",
+        ]
+        for passthrough in (False, True):
+            mode_label = "passthrough" if passthrough else "passive"
+            for tok in safe_tokens:
+                with self.subTest(mode=mode_label, token=tok):
+                    d, dm = self._make_single_layout_daemon(passthrough=passthrough)
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(tok, "us"), trailing_space=False)
+                    )
+                    # Idle timer must never switch layout or corrupt safe/Hebrew-keystroke tokens
+                    self.assertFalse(dm._try_idle_correction(now=dm._last_key_time + 1.0))
+                    dm.process_events([d.physical_event(KEY_SPACE, 1), d.physical_event(KEY_SPACE, 0)])
+                    self.assertEqual(d.text, f"{tok} ")
+                    self.assertEqual(d.layout, "us")
+                    self.assertEqual(d.switch_calls, 0)
+
+    def test_suggest_minor_typo_check_other_layout_flag(self) -> None:
+        """check_other_layout=False disables Hebrew collision suppression so English-only
+        typos that collide with a Hebrew word ('actnmg' <-> 'שבאמצע') still fix cleanly,
+        while check_other_layout=True defers to the other layout."""
+        det = self.shared_detector
+        # 'actnmg' maps to Hebrew 'שבאמצע' (Zipf ~3.37): suppressed when check_other_layout=True,
+        # fixed to 'acting' when check_other_layout=False.
+        ks_collide = string_to_keystrokes("actnmg", "us")
+        self.assertIsNone(det.suggest_minor_typo(ks_collide, "us", check_other_layout=True))
+        dec_en_only = det.suggest_minor_typo(ks_collide, "us", check_other_layout=False)
+        self.assertIsNotNone(dec_en_only)
+        assert dec_en_only is not None
+        self.assertEqual(dec_en_only.to_text, "acting")
+
+        # Common English typos still resolve cleanly with check_other_layout=False
+        for typo_word, expected in (("yuo", "you"), ("teh", "the"), ("wroks", "works")):
+            dec = det.suggest_minor_typo(
+                string_to_keystrokes(typo_word, "us"), "us", check_other_layout=False
+            )
+            self.assertIsNotNone(dec, typo_word)
+            assert dec is not None
+            self.assertEqual(dec.to_text, expected)
+
+        # Slang, code identifiers, and Hebrew-keystroke strings remain untouched
+        for safe in ("tbh", "lol", "idk", "func_name", "const_val", "akuo", "cuer"):
+            self.assertIsNone(
+                det.suggest_minor_typo(
+                    string_to_keystrokes(safe, "us"), "us", check_other_layout=False
+                ),
+                safe,
+            )
+
+    def test_cli_test_command_reports_english_typos_offline(self) -> None:
+        """`retype test` reports offline English typo suggestions cleanly."""
+        import contextlib
+        import io
+        from retype.cli import main as cli_main
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_main(["test", "definately wroks teh yuo tbh"])
+        out = buf.getvalue()
+        self.assertEqual(rc, 0)
+        self.assertIn("'definately'", out)
+        self.assertIn("-> 'definitely'", out)
+        self.assertIn("'wroks'", out)
+        self.assertIn("-> 'works'", out)
+        self.assertIn("'teh'", out)
+        self.assertIn("-> 'the'", out)
+        self.assertIn("'yuo'", out)
+        self.assertIn("-> 'you'", out)
+        self.assertIn("[us typo:", out)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
