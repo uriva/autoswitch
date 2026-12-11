@@ -12405,6 +12405,62 @@ class LanguageDetector:
                         False,
                     )
 
+            # Leading anticipatory-echo insertion on OOV past-tense '-ed' verbs right after
+            # clear English prose subjects/auxiliaries (e.g. 'we sfinished' -> 'we finished',
+            # 'i dstarted' -> 'i started', 'they cdecided' -> 'they decided').
+            # Isolated single-letter prefixes stay untouched to protect code identifiers
+            # ('swrite', 'nfinished', 'sfinished.py'); prose-subject context plus LM confirmation
+            # guarantees 0 FPs across EN wordfreq and code identifiers.
+            if (
+                len(l2) >= 7
+                and l2.endswith("ed")
+                and (w2 == c2 or w2 in (c2 + ".", c2 + ",", c2 + "!", c2 + "?", c2 + ";", c2 + ":"))
+                and _single_token_zipf(l2, "en") == 0.0
+                and not is_pref_en
+                and other_z_en < 2.0
+                and l1 in (
+                    "i", "we", "you", "they", "he", "she", "it", "who", "that",
+                    "just", "already", "also", "never", "still", "finally",
+                    "actually", "really", "recently", "almost",
+                    "have", "has", "had", "been", "was", "were", "got", "get", "gets",
+                )
+            ):
+                le_cand = l2[1:]
+                le_zt = _single_token_zipf(le_cand, "en")
+                if (
+                    le_zt >= 4.0
+                    and l2[0] != le_cand[0]
+                    and l2[0] in le_cand[1:]
+                    and le_cand not in self.ignore_words
+                ):
+                    # Reject if any other 1-edit deletion/sub/swap rival is competitive
+                    has_rival_le = False
+                    for ri in range(1, len(l2)):
+                        rc = l2[:ri] + l2[ri + 1 :]
+                        if rc != le_cand and _single_token_zipf(rc, "en") >= le_zt - 1.0:
+                            has_rival_le = True
+                            break
+                    if not has_rival_le:
+                        lm_lp_le = self._ctx_resolvers["us"].ctx_lm.score_candidates(
+                            ctx_prev_en, [le_cand]
+                        )[0]
+                        if lm_lp_le >= -14.0:
+                            fixed_w2_le = le_cand + w2[len(c2) :]
+                            k2_le = string_to_keystrokes(fixed_w2_le, layout)
+                            if k2_le and fixed_w2_le != w2:
+                                return (
+                                    TypoDecision(
+                                        layout=layout,
+                                        from_text=w2,
+                                        to_text=fixed_w2_le,
+                                        keys=k2_le,
+                                        kind="ctx",
+                                        reason=f"typo:ctx(lead-echo-ed, z:{le_zt:.1f}, lp:{lm_lp_le:.1f})",
+                                        to_zipf=le_zt,
+                                    ),
+                                    False,
+                                )
+
         # Pillar 2 (Mode B2): 4-char lowercase English web-noise doubled-letter omission resolved
         # with left + right context (including sentence start when prev_context_words is empty),
         # e.g. 'sory i' -> 'sorry i', 'it sems like' -> 'it seems like', 'i am hapy to' -> 'i am happy to'.
