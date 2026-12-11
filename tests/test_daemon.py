@@ -5965,6 +5965,164 @@ class TestDaemonPassthrough(unittest.TestCase):
             self.assertFalse(dms._try_idle_correction(now=dms._last_key_time + 0.60), f"False positive idle fix on {safe_w!r}")
             self.assertEqual(ds.text, safe_w)
 
+    def test_report4_teh_space_held_econtextual_replay_and_safety(self) -> None:
+        """Report #4 (Dec 11): when a final-2-char swap ('teh' -> 'the') is followed by a
+        Space-held leaked echo of the corrected final key ('e' pressed 65ms after Space down,
+        held 72ms while Space is still held) at the start of an OOV word ('econtextual'),
+        strip the leaked leading key on Space and idle pause. Normal 'the', released-Space
+        typing, code prefixes ('eheader', 'econsent'), real words, and mismatched chars stay safe."""
+
+        def _build_swap_echo_events(
+            prev_word: str,
+            first_ch: str,
+            rest_word: str,
+            *,
+            space_held_during_first: bool,
+            first_hold_s: float = 0.072,
+            space_to_first_s: float = 0.065,
+            trailing_space: bool = True,
+        ) -> List[RawKeyEvent]:
+            evs: List[RawKeyEvent] = []
+            ts = 200.0
+            for ch in prev_word:
+                ks = string_to_keystrokes(ch, "us")[0]
+                evs.append(RawKeyEvent(code=ks.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=0, timestamp=ts + 0.08, is_pointer=False, device_name="sim"))
+                ts += 0.09
+            sp_down = ts
+            evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=sp_down, is_pointer=False, device_name="sim"))
+            ks_first = string_to_keystrokes(first_ch, "us")[0]
+            if space_held_during_first:
+                first_down = sp_down + space_to_first_s
+                sp_up = first_down + 0.029
+                first_up = first_down + first_hold_s
+                evs.append(RawKeyEvent(code=ks_first.code, value=1, timestamp=first_down, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=sp_up, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_first.code, value=0, timestamp=first_up, is_pointer=False, device_name="sim"))
+                ts = first_up + 0.052
+            else:
+                sp_up = sp_down + 0.060
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=sp_up, is_pointer=False, device_name="sim"))
+                first_down = sp_up + 0.030
+                first_up = first_down + first_hold_s
+                evs.append(RawKeyEvent(code=ks_first.code, value=1, timestamp=first_down, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks_first.code, value=0, timestamp=first_up, is_pointer=False, device_name="sim"))
+                ts = first_up + 0.040
+            for ch in rest_word:
+                ks = string_to_keystrokes(ch, "us")[0]
+                evs.append(RawKeyEvent(code=ks.code, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=ks.code, value=0, timestamp=ts + 0.07, is_pointer=False, device_name="sim"))
+                ts += 0.09
+            if trailing_space:
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=1, timestamp=ts, is_pointer=False, device_name="sim"))
+                evs.append(RawKeyEvent(code=KEY_SPACE, value=0, timestamp=ts + 0.05, is_pointer=False, device_name="sim"))
+            return evs
+
+        # 1) Exact Report #4 passthrough replay on Space: 'teh' + Space-held 'e' + 'contextual '
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(
+            _build_swap_echo_events("teh", "e", "contextual", space_held_during_first=True, trailing_space=True)
+        )
+        self.assertEqual(d1.text, "the contextual ")
+
+        # 2) Also fixes on idle pause without trailing Space
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(
+            _build_swap_echo_events("teh", "e", "contextual", space_held_during_first=True, trailing_space=False)
+        )
+        self.assertEqual(d2.text, "the econtextual")
+        self.assertTrue(dm2._try_idle_correction(now=dm2._last_key_time + 0.45))
+        self.assertEqual(d2.text, "the contextual")
+
+        # 3) Generalization: 'wiht' -> 'with' + Space-held 'h' + 'problem ' -> 'with problem '
+        d3, dm3 = self._make_daemon("us")
+        dm3.process_events(
+            _build_swap_echo_events("wiht", "h", "problem", space_held_during_first=True, trailing_space=True)
+        )
+        self.assertEqual(d3.text, "with problem ")
+
+        # 4) Safety: normal 'the' (not swapped), Space released before 'e', code prefixes, real words
+        for prev_w, ch, rest_w, sp_held, exp in [
+            ("the", "e", "contextual", True, "the econtextual "),
+            ("teh", "e", "contextual", False, "the econtextual "),
+            ("teh", "e", "header", True, "the eheader "),
+            ("teh", "e", "consent", True, "the econsent "),
+            ("teh", "e", "xample", True, "the example "),
+            ("teh", "s", "contextual", True, "the scontextual "),
+        ]:
+            ds, dms = self._make_daemon("us")
+            dms.process_events(
+                _build_swap_echo_events(prev_w, ch, rest_w, space_held_during_first=sp_held, trailing_space=True)
+            )
+            self.assertEqual(
+                ds.text,
+                exp,
+                f"Unexpected swap-lead-echo behavior for ({prev_w!r}, {ch!r}+{rest_w!r}, sp_held={sp_held})",
+            )
+
+    def test_report5_ctrl_backspace_rephrase_and_autnomously_idle_replay(self) -> None:
+        """Report #5 (Dec 11):
+        1) Ctrl+Backspace after a typo fix ('reoslved' -> 'resolved') to rephrase a sentence
+           must NOT permanently suppress future fixes of 'reoslved' when the user types
+           different words next; immediately retyping 'reoslved' after Ctrl+Backspace still
+           suppresses it for the session (and Ctrl+Z still suppresses immediately).
+        2) 10+ char lowercase strictly-OOV deep-internal omissions ('autnomously' -> 'autonomously')
+           fix cleanly on both idle pause and Space, while protecting Title/UPPER, deep prefixes,
+           and missing-space/compound forms ('corespondents')."""
+        # 1a) Rephrasing after Ctrl+Backspace (even with extra Backspaces) must NOT suppress 'reoslved'
+        d1, dm1 = self._make_daemon("us")
+        dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes("reoslved", "us"), trailing_space=True))
+        self.assertEqual(d1.text, "resolved ")
+        dm1.process_events([
+            d1.physical_event(KEY_LEFTCTRL, 1),
+            d1.physical_event(KEY_BACKSPACE, 1),
+            d1.physical_event(KEY_BACKSPACE, 0),
+            d1.physical_event(KEY_LEFTCTRL, 0),
+            d1.physical_event(KEY_BACKSPACE, 1),
+            d1.physical_event(KEY_BACKSPACE, 0),
+            d1.physical_event(KEY_BACKSPACE, 1),
+            d1.physical_event(KEY_BACKSPACE, 0),
+        ])
+        d1.text = ""
+        for w in ("whereas", "the", "issue", "is", "taken", "and", "reoslved"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "us"), trailing_space=True))
+        self.assertEqual(d1.text, "whereas the issue is taken and resolved ")
+
+        # 1b) Immediately retyping 'reoslved' after Ctrl+Backspace DOES suppress it for the session
+        d2, dm2 = self._make_daemon("us")
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("reoslved", "us"), trailing_space=True))
+        self.assertEqual(d2.text, "resolved ")
+        dm2.process_events([
+            d2.physical_event(KEY_LEFTCTRL, 1),
+            d2.physical_event(KEY_BACKSPACE, 1),
+            d2.physical_event(KEY_BACKSPACE, 0),
+            d2.physical_event(KEY_LEFTCTRL, 0),
+        ])
+        d2.text = ""
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("reoslved", "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("and", "us"), trailing_space=True))
+        dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes("reoslved", "us"), trailing_space=True))
+        self.assertEqual(d2.text, "reoslved and reoslved ")
+
+        # 2a) Report #5 idle-pause replay: 'taken and reoslved autnomously' -> 'taken and resolved autonomously'
+        d3, dm3 = self._make_daemon("us")
+        for w in ("taken", "and", "reoslved"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
+        dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes("autnomously", "us"), trailing_space=False))
+        self.assertEqual(d3.text, "taken and resolved autnomously")
+        self.assertTrue(dm3._try_idle_correction(now=dm3._last_key_time + 0.876))
+        self.assertEqual(d3.text, "taken and resolved autonomously")
+
+        # 2b) Safety: Title/UPPER, deep prefixes, and missing-space split 'corespondents' do not idle-fix
+        for safe_idle in ("Autnomously", "AUTNOMOUSLY", "autonomou", "corespondents"):
+            d4, dm4 = self._make_daemon("us")
+            dm4.process_events(_tap_keystrokes(d4, string_to_keystrokes(safe_idle, "us"), trailing_space=False))
+            self.assertFalse(
+                dm4._try_idle_correction(now=dm4._last_key_time + 0.876),
+                f"Unexpected idle deep-internal omit fix on {safe_idle!r}",
+            )
+            self.assertEqual(d4.text, safe_idle)
+
 
 class TestEnglishOnlyMode(unittest.TestCase):
     """Single-layout English-only mode (['us']): local typo correction with zero layout switches."""

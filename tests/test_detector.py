@@ -6155,6 +6155,107 @@ class TestDetector(unittest.TestCase):
         finally:
             self.det.ignore_words = orig_ignore
 
+    def test_report4_swap_lead_echo_econtextual_and_safety(self) -> None:
+        """Report #4 (Dec 11): Space-held leaked echo of the corrected final key after a
+        final-2-char swap ('teh' -> 'the' + Space-held 'e' -> 'econtextual' -> 'contextual'),
+        while protecting code/tech prefixes ('eheader', 'econsent', 'fstat', 'epoll', 'einvoice'),
+        real words, Title/UPPER/camelCase/code tokens, and non-swap calls."""
+        for typed, ch, exp in [
+            ("econtextual", "e", "contextual"),
+            ("econtextual,", "e", "contextual,"),
+            ("edetector", "e", "detector"),
+            ("hproblem", "h", "problem"),
+            ("hcontextual", "h", "contextual"),
+            ("mcontextual", "m", "contextual"),
+            ("tcontextual", "t", "contextual"),
+        ]:
+            res = self.det.suggest_lead_echo_prefix_typo(
+                string_to_keystrokes(typed, "us"), "us", ch, from_swap=True
+            )
+            self.assertIsNotNone(res, f"Expected swap-lead-echo fix for {typed!r} -> {exp!r}")
+            self.assertEqual(res.kind, "insert")
+            self.assertEqual(res.to_text, exp)
+            self.assertIn("swap-lead-echo", res.reason)
+
+        # Without from_swap=True, 'econtextual' (rest_z=3.14 < 3.8) stays untouched
+        self.assertIsNone(
+            self.det.suggest_lead_echo_prefix_typo(
+                string_to_keystrokes("econtextual", "us"), "us", "e", from_swap=False
+            )
+        )
+
+        # Safety: code/tech single-letter prefixes, real words, mismatched char, casing, non-prose
+        for safe, ch in [
+            ("eheader", "e"),
+            ("econsent", "e"),
+            ("einvoice", "e"),
+            ("epoll", "e"),
+            ("ebook", "e"),
+            ("elearning", "e"),
+            ("fstat", "f"),
+            ("ctime", "c"),
+            ("fgets", "f"),
+            ("uinput", "u"),
+            ("example", "e"),
+            ("eventual", "e"),
+            ("Econtextual", "e"),
+            ("ECONTEXTUAL", "e"),
+            ("eContextual", "e"),
+            ("econtextual_1", "e"),
+            ("econtextual", "s"),
+        ]:
+            self.assertIsNone(
+                self.det.suggest_lead_echo_prefix_typo(
+                    string_to_keystrokes(safe, "us"), "us", ch, from_swap=True
+                ),
+                f"False positive swap-lead-echo fix on {safe!r} (ch={ch!r})",
+            )
+
+    def test_report5_long_deep_internal_omit_autnomously_and_safety(self) -> None:
+        """Report #5 (Dec 11): 10+ char lowercase strictly-OOV deep-internal single-char
+        omissions with >=3 trailing chars past the missing letter ('autnomously' -> 'autonomously',
+        'asyncronous' -> 'asynchronous', 'permutaion' -> 'permutation', 'recofigured' ->
+        'reconfigured'), while protecting Title/UPPER/camelCase/code/filenames, productive
+        morphology, compounds, and prefixes."""
+        for typed, exp in [
+            ("autnomously", "autonomously"),
+            ("autnomously.", "autonomously."),
+            ("asyncronous", "asynchronous"),
+            ("permutaion", "permutation"),
+            ("recofigured", "reconfigured"),
+            ("mutichannel", "multichannel"),
+            ("simultaneosly", "simultaneously"),
+            ("intermittntly", "intermittently"),
+        ]:
+            res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+            self.assertIsNotNone(res, f"Expected deep-internal omit fix for {typed!r} -> {exp!r}")
+            self.assertEqual(res.kind, "omit")
+            self.assertEqual(res.to_text, exp)
+
+        for safe in (
+            "autonomously",
+            "asynchronous",
+            "autonomous",
+            "Autnomously",
+            "AUTNOMOUSLY",
+            "autNomously",
+            "autnomously_1",
+            "autonomousl",
+            "contextualiz",
+            "precontextual",
+            "supercontextual",
+        ):
+            self.assertIsNone(
+                self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us"),
+                f"False positive deep-internal omit fix on {safe!r}",
+            )
+        self.assertIsNone(
+            self.det.suggest_minor_typo(
+                string_to_keystrokes("autnomously", "us"), "us", _filename_stem=True
+            ),
+            "Filename stem 'autnomously' must stay untouched",
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

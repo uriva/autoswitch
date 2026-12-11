@@ -5963,6 +5963,60 @@ class LanguageDetector:
                         min_z_over_cur=2.8,
                         min_dlm=0.02,
                     )
+                if (
+                    picked is None
+                    and not is_title
+                    and not _filename_stem
+                    and len(low) >= 10
+                    and cur_lm <= -1.95
+                    and _compound_zipf(low, "en") < 3.0
+                    and not self.is_deep_prefix(keys, "us")
+                    and not self.is_common_prefix(keys, "us")
+                ):
+                    # Unambiguous 10+ char lowercase strictly-OOV deep-internal single-char
+                    # omissions where >=3 trailing chars were typed past the missing letter
+                    # (e.g. 'autnomously' -> 'autonomously', 'asyncronous' -> 'asynchronous',
+                    # 'permutaion' -> 'permutation', 'recofigured' -> 'reconfigured').
+                    # Protects productive morphology, compounds, prefixes, and any DL=1 rival.
+                    morph_or_split10 = False
+                    if "us" in self._typo_engines:
+                        from .typo_model import best_missing_space_split_zipf, is_valid_morph_form
+
+                        w2z10 = self._typo_engines["us"].index.word_to_zipf
+                        if (
+                            best_missing_space_split_zipf(low, "en", w2z10) >= 3.0
+                            or is_valid_morph_form(low, "us", w2z10)
+                        ):
+                            morph_or_split10 = True
+                    if not morph_or_split10:
+                        cands_omit_deep10 = {
+                            c for c in cands_omit if c[0] == low[0] and c[-3:] == low[-3:]
+                        }
+                        if cands_omit_deep10:
+                            cand_o10 = _pick(
+                                cands_omit_deep10,
+                                min_z=2.5,
+                                min_gap=1.3,
+                                min_z_over_cur=2.5,
+                                min_dlm=0.25,
+                            )
+                            if cand_o10 is not None:
+                                bc10, bz10, _ = cand_o10
+                                rival_floor10 = max(1.5, bz10 - 1.3)
+                                dl1_rivals10: Set[str] = (
+                                    set(cands_swap) | set(cands_rep) | set(cands_omit)
+                                )
+                                for k10 in range(len(low)):
+                                    dl1_rivals10.add(low[:k10] + low[k10 + 1 :])
+                                    for ch10 in alpha:
+                                        dl1_rivals10.add(low[:k10] + ch10 + low[k10 + 1 :])
+                                dl1_rivals10.discard(low)
+                                dl1_rivals10.discard(bc10)
+                                if not any(
+                                    _single_token_zipf(rv10, "en") >= rival_floor10
+                                    for rv10 in dl1_rivals10
+                                ):
+                                    picked = cand_o10
             if (
                 picked is None
                 and layout == "us"
@@ -11950,11 +12004,16 @@ class LanguageDetector:
         keys: List[KeyStroke],
         layout: str,
         echo_char: str,
+        *,
+        from_swap: bool = False,
     ) -> Optional[TypoDecision]:
         """Strip a single bounced leading character that echoed the immediately preceding
         Space-terminated word's final key (e.g. 'the eheader' -> 'the header' when 'e'
-        re-fired for <=35ms while Space was still held). Strictly requires OOV lowercase
-        input, high-confidence English target, and no competitive alternative deletion."""
+        re-fired for <=35ms while Space was still held), or a Space-held leaked echo of
+        the corrected final key immediately after a final-2-char swap fix (e.g. 'teh' ->
+        'the' followed by Space-held 'e' in 'econtextual' -> 'contextual'). Strictly
+        requires OOV lowercase input, high-confidence English target, and no competitive
+        alternative deletion."""
         if layout != "us" or layout not in self._lms:
             return None
         if len(echo_char) != 1 or not echo_char.isascii() or not echo_char.isalpha():
@@ -11980,19 +12039,31 @@ class LanguageDetector:
         if _single_token_zipf(core, "en") > 0.0 or _compound_zipf(core, "en") >= 3.5:
             return None
 
+        if from_swap and "us" in self._typo_engines:
+            from .typo_model import best_missing_space_split_zipf, is_valid_morph_form
+
+            w2z_le = self._typo_engines["us"].index.word_to_zipf
+            if (
+                best_missing_space_split_zipf(core, "en", w2z_le) >= 3.3
+                or is_valid_morph_form(core, "us", w2z_le)
+            ):
+                return None
+
         rest_word = word[1:]
         rest_core = core[1:]
         if len(rest_core) < 4 or not _is_clean_script_token(rest_core, "en"):
             return None
 
         rest_z = _single_token_zipf(rest_core, "en")
-        if rest_z < 3.8:
+        min_rest_z = (2.8 if len(rest_core) >= 5 else 3.8) if from_swap else 3.8
+        if rest_z < min_rest_z:
             return None
 
         lm = self._lms[layout]
         rest_lm = lm.mean_log_prob(rest_core)
         dlm = rest_lm - lm.mean_log_prob(core)
-        if rest_lm < -2.00 or dlm < 0.45:
+        min_rest_lm = -2.10 if from_swap else -2.00
+        if rest_lm < min_rest_lm or dlm < 0.45:
             return None
 
         other_del_z = max(
@@ -12008,13 +12079,14 @@ class LanguageDetector:
 
         fixed_keys = string_to_keystrokes(rest_word, layout)
         if fixed_keys and rest_word != word:
+            tag = "swap-lead-echo" if from_swap else "lead-echo"
             return TypoDecision(
                 layout=layout,
                 from_text=word,
                 to_text=rest_word,
                 keys=fixed_keys,
                 kind="insert",
-                reason=f"typo:lead-echo({echo_char.lower()}, z:0.0->{rest_z:.1f}, Δlm:{dlm:+.2f})",
+                reason=f"typo:{tag}({echo_char.lower()}, z:0.0->{rest_z:.1f}, Δlm:{dlm:+.2f})",
                 to_zipf=rest_z,
             )
 

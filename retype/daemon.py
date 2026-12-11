@@ -156,6 +156,7 @@ class CompletedWord:
     back_correctable: bool = True
     extra_triggers: List[KeyStroke] = field(default_factory=list)
     omit_appended_char: str = ""
+    swap_final_char: str = ""
     pre_typo_keys: Optional[List[KeyStroke]] = None
     mash_pairs: Tuple[Tuple[int, int], ...] = ()
 
@@ -266,6 +267,7 @@ class RetypeDaemon:
         self._word_mash_pairs: List[Tuple[int, int]] = []
         self._word_lead_echo_arm: Optional[Tuple[int, float]] = None
         self._word_lead_echo_bounced: bool = False
+        self._word_swap_echo_held: bool = False
         self._word_mid_switched = False
         self._word_idle_corrected = False
         self._buf_poisoned = False
@@ -379,6 +381,7 @@ class RetypeDaemon:
         self._word_mash_pairs.clear()
         self._word_lead_echo_arm = None
         self._word_lead_echo_bounced = False
+        self._word_swap_echo_held = False
         self._word_first_key_ts = 0.0
         self._word_mid_switched = False
         self._word_idle_corrected = False
@@ -798,6 +801,7 @@ class RetypeDaemon:
         self._word_mash_pairs.clear()
         self._word_lead_echo_arm = None
         self._word_lead_echo_bounced = False
+        self._word_swap_echo_held = False
         self._word_mid_switched = True
         self._flight_recorder.record_decision(
             "mid_word_switch",
@@ -1012,6 +1016,7 @@ class RetypeDaemon:
                 self._word_mash_pairs.clear()
                 self._word_lead_echo_arm = None
                 self._word_lead_echo_bounced = False
+                self._word_swap_echo_held = False
                 self._word_mid_switched = True
                 self._flight_recorder.record_decision(
                     "idle_switch",
@@ -1120,11 +1125,57 @@ class RetypeDaemon:
                 and typo.to_text[1:].lower() == rendered.lower()
                 and not self.detector.is_deep_prefix(keys, current_layout)
             )
+            # - 10+ char US lowercase strictly-OOV deep-internal single-char omission (e.g.
+            #   'autnomously' -> 'autonomously', 'simultaneosly' -> 'simultaneously') where
+            #   >=3 trailing chars were typed past the missing letter, the CharGRU LM confirms
+            #   an unnatural OOV stem (cur_lm <= -1.95, Δlm >= +0.25), and the buffer is not
+            #   a prefix of any attested word down to Zipf ~2.0 (0 real English prefix collisions
+            #   across 55,818 proper prefixes of 400k wordfreq EN + 63k /usr/share/dict/words).
+            deep_internal_omit_ok = False
+            if (
+                typo.kind == "omit"
+                and current_layout == "us"
+                and rendered.islower()
+                and rendered.isalpha()
+                and len(rendered) >= 10
+                and bool(typo.to_text)
+                and len(typo.to_text) == len(rendered) + 1
+                and typo.to_text[0].lower() == rendered[0].lower()
+                and typo.to_text[-3:].lower() == rendered[-3:].lower()
+                and typo.to_zipf >= 2.5
+                and typo.reason.startswith("typo:omit(z:0.0->")
+                and not self.detector.is_deep_prefix(keys, current_layout)
+            ):
+                lm_u = self.detector._lms.get("us")
+                if lm_u is not None:
+                    cur_lm_u = lm_u.mean_log_prob(rendered)
+                    if cur_lm_u <= -1.95 and (lm_u.mean_log_prob(typo.to_text.lower()) - cur_lm_u) >= 0.25:
+                        morph_or_split_u = False
+                        if "us" in self.detector._typo_engines:
+                            from .typo_model import (
+                                best_missing_space_split_zipf,
+                                is_valid_morph_form,
+                            )
+
+                            w2z_u = self.detector._typo_engines["us"].index.word_to_zipf
+                            if (
+                                best_missing_space_split_zipf(rendered, "en", w2z_u) >= 3.0
+                                or is_valid_morph_form(rendered, "us", w2z_u)
+                            ):
+                                morph_or_split_u = True
+                        if not morph_or_split_u:
+                            deep_internal_omit_ok = True
+                            min_idle_z = min(min_idle_z, 2.5)
             was_deferred_omit = typo.kind == "omit"
             if (
                 not final_char_ok
                 or typo.kind == "case"
-                or (typo.kind == "omit" and not closed_punct and not lead_omit_ok)
+                or (
+                    typo.kind == "omit"
+                    and not closed_punct
+                    and not lead_omit_ok
+                    and not deep_internal_omit_ok
+                )
                 or typo.to_zipf < min_idle_z
                 or (
                     typo.kind == "repeat"
@@ -1222,7 +1273,7 @@ class RetypeDaemon:
                 if (
                     typo is None
                     and not is_prefix
-                    and self._word_lead_echo_bounced
+                    and (self._word_lead_echo_bounced or (self._word_swap_echo_held and bool(prev_w.swap_final_char)))
                     and not prev_w.extra_triggers
                     and prev_w.keys
                     and keys[0] == prev_w.keys[-1]
@@ -1233,6 +1284,7 @@ class RetypeDaemon:
                             keys,
                             current_layout,
                             echo_ch,
+                            from_swap=(not self._word_lead_echo_bounced and self._word_swap_echo_held),
                         )
                         if (
                             echo_typo is not None
@@ -1315,6 +1367,7 @@ class RetypeDaemon:
             self._word_mash_pairs.clear()
             self._word_lead_echo_arm = None
             self._word_lead_echo_bounced = False
+            self._word_swap_echo_held = False
             self._recent_switches.appendleft(
                 {
                     "time": time.strftime("%H:%M:%S"),
@@ -1859,6 +1912,7 @@ class RetypeDaemon:
             self._word_key_down_ts, self._word_key_up_ts, mash_pairs
         )
         lead_echo_bounced = self._word_lead_echo_bounced
+        swap_echo_held = self._word_swap_echo_held
         word_first_key_ts = self._word_first_key_ts
         poisoned = self._buf_poisoned
         prior_chain = list(self._word_chain)
@@ -1868,6 +1922,7 @@ class RetypeDaemon:
         self._word_mash_pairs.clear()
         self._word_lead_echo_arm = None
         self._word_lead_echo_bounced = False
+        self._word_swap_echo_held = False
         self._word_first_key_ts = 0.0
         self._word_mid_switched = False
         self._word_idle_corrected = False
@@ -2348,7 +2403,7 @@ class RetypeDaemon:
                                 typo = leaked_typo
                         if (
                             typo is None
-                            and lead_echo_bounced
+                            and (lead_echo_bounced or (swap_echo_held and bool(prev_w.swap_final_char)))
                             and prev_w.keys
                             and keys[0] == prev_w.keys[-1]
                         ):
@@ -2358,6 +2413,7 @@ class RetypeDaemon:
                                     keys,
                                     current_layout,
                                     echo_ch,
+                                    from_swap=(not lead_echo_bounced and swap_echo_held),
                                 )
                                 if echo_typo is not None:
                                     typo = echo_typo
@@ -2428,17 +2484,23 @@ class RetypeDaemon:
                             if ch_om and len(ch_om) == 1 and ch_om.isalpha():
                                 omit_appended_ch = ch_om.lower() if current_layout == "us" else ch_om
                         pre_typo_keys: Optional[List[KeyStroke]] = None
+                        swap_final_ch = ""
                         if (
                             trigger.code == KEY_SPACE
                             and typo.kind == "swap"
                             and not replaced_prev_word
-                            and len(keys) == len(typo.keys) >= 4
+                            and len(keys) == len(typo.keys) >= 3
                             and keys[:-2] == typo.keys[:-2]
                             and keys[-2] == typo.keys[-1]
                             and keys[-1] == typo.keys[-2]
                             and keys[-1] != keys[-2]
                         ):
-                            pre_typo_keys = list(keys)
+                            if len(keys) >= 4:
+                                pre_typo_keys = list(keys)
+                            if current_layout == "us":
+                                ch_sw = render_keystrokes([typo.keys[-1]], current_layout)
+                                if ch_sw and len(ch_sw) == 1 and ch_sw.isascii() and ch_sw.isalpha():
+                                    swap_final_ch = ch_sw.lower()
                         fixed_completed = CompletedWord(
                             keys=typo.keys,
                             trigger=trigger,
@@ -2447,6 +2509,7 @@ class RetypeDaemon:
                             timestamp=now,
                             back_correctable=False,
                             omit_appended_char=omit_appended_ch,
+                            swap_final_char=swap_final_ch,
                             pre_typo_keys=pre_typo_keys,
                         )
                         self._last_completed = fixed_completed
@@ -3134,6 +3197,7 @@ class RetypeDaemon:
                 self._word_mash_pairs.clear()
                 self._word_lead_echo_arm = None
                 self._word_lead_echo_bounced = False
+                self._word_swap_echo_held = False
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._last_completed = None
@@ -3181,8 +3245,18 @@ class RetypeDaemon:
             if val == 1 and self._pending_typo_undo is not None:
                 t_lay, t_norm, t_ts, _, t_bs_active = self._pending_typo_undo
                 if (time.monotonic() - t_ts) <= _TYPO_UNDO_WINDOW_S and t_bs_active:
-                    if code == KEY_BACKSPACE and (self._held_mods & (CTRL_KEYS | META_KEYS | ALT_KEYS)):
-                        self._suppress_typo(t_lay, t_norm, "word-delete")
+                    # Explicit Ctrl/Cmd+Z immediately suppresses the typo fix.
+                    # Ctrl/Cmd/Alt+Backspace (word-delete) only arms cursor-edit tracking above
+                    # without permanently suppressing upfront: if the user actually wanted the
+                    # original token they will retype it next (triggering immediate suppression
+                    # via _is_typo_blocked_by_user), whereas deleting a correctly fixed word to
+                    # rephrase a sentence ('reoslved' -> 'resolved' -> Ctrl+BS -> different word)
+                    # must not suppress future fixes of that typo for the rest of the session.
+                    if (
+                        code == KEY_BACKSPACE
+                        and (self._held_mods & (CTRL_KEYS | META_KEYS | ALT_KEYS))
+                    ):
+                        self._pending_typo_undo = (t_lay, t_norm, t_ts, 0, False)
                     elif (
                         code == KEY_Z
                         and (self._held_mods & (CTRL_KEYS | META_KEYS))
@@ -3280,6 +3354,7 @@ class RetypeDaemon:
                 self._word_mash_pairs.clear()
                 self._word_lead_echo_arm = None
                 self._word_lead_echo_bounced = False
+                self._word_swap_echo_held = False
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._buf_poisoned = True
@@ -3304,6 +3379,7 @@ class RetypeDaemon:
                     self._word_first_key_ts = 0.0
                     self._word_lead_echo_arm = None
                     self._word_lead_echo_bounced = False
+                    self._word_swap_echo_held = False
             elif self._word_chain:
                 if self._word_chain[-1].extra_triggers:
                     self._word_chain[-1].extra_triggers.pop()
@@ -3323,6 +3399,7 @@ class RetypeDaemon:
                     self._word_mash_pairs.clear()
                     self._word_lead_echo_arm = None
                     self._word_lead_echo_bounced = False
+                    self._word_swap_echo_held = False
                     self._word_first_key_ts = prev.timestamp if self._word_buf else 0.0
                     self._bs_popped_count += 1
                     self._word_mid_switched = False
@@ -3383,6 +3460,7 @@ class RetypeDaemon:
                         self._word_mash_pairs.clear()
                         self._word_lead_echo_arm = None
                         self._word_lead_echo_bounced = False
+                        self._word_swap_echo_held = False
                         self._word_mid_switched = False
                         self._word_chain.clear()
                         return
@@ -3460,6 +3538,7 @@ class RetypeDaemon:
                 self._word_mash_pairs.clear()
                 self._word_lead_echo_arm = None
                 self._word_lead_echo_bounced = False
+                self._word_swap_echo_held = False
                 self._word_mid_switched = False
                 self._word_chain.clear()
                 self._last_completed = None
@@ -3542,6 +3621,7 @@ class RetypeDaemon:
                     self._word_mash_pairs.clear()
                     self._word_lead_echo_arm = None
                     self._word_lead_echo_bounced = False
+                    self._word_swap_echo_held = False
                     if (
                         val == 1
                         and not shift
@@ -3561,6 +3641,8 @@ class RetypeDaemon:
                             and 0.0 <= (ev.timestamp - space_down_ts) <= 0.25
                         ):
                             self._word_lead_echo_arm = (code, ev.timestamp)
+                            if prev_w.swap_final_char:
+                                self._word_swap_echo_held = True
                 elif (
                     val == 1
                     and is_same_key_chatter
