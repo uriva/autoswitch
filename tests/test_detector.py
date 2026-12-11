@@ -6470,6 +6470,77 @@ class TestDetector(unittest.TestCase):
                     f"False positive ie/ei swap on {safe!r}",
                 )
 
+    def test_hebrew_plural_icm_transposition_swaps_and_safety(self) -> None:
+        """6+ char strictly-OOV Hebrew masculine-plural rollover typos ('-יCם' -> '-Cים',
+        e.g. 'טוקינם' -> 'טוקנים', 'הטוקינם' -> 'הטוקנים', 'בטוקינם' -> 'בטוקנים',
+        'קלייניטם' -> 'קליינטים', 'פילטירם' -> 'פילטרים', 'ספריניטם' -> 'ספרינטים')
+        must be corrected while protecting real Hebrew words, '-יתם'/'-יהם'/'-יכם' endings,
+        possessive/object '-ם' stems (including sofit-normalized and Hif'il future forms),
+        proclitic+word compounds, names/loanwords, and English typed on Hebrew layout."""
+        for typed, expected in [
+            ("טוקינם", "טוקנים"),
+            ("טוקינם.", "טוקנים."),
+            ("(טוקינם)", "(טוקנים)"),
+            ("הטוקינם", "הטוקנים"),
+            ("בטוקינם", "בטוקנים"),
+            ("לטוקינם", "לטוקנים"),
+            ("וטוקינם", "וטוקנים"),
+            ("שטוקינם", "שטוקנים"),
+            ("מטוקינם", "מטוקנים"),
+            ("קלייניטם", "קליינטים"),
+            ("הקלייניטם", "הקליינטים"),
+            ("בקלייניטם", "בקליינטים"),
+            ("הטריגירם", "הטריגרים"),
+            ("פילטירם", "פילטרים"),
+            ("ספריניטם", "ספרינטים"),
+            ("דוקירם", "דוקרים"),
+            ("פוסיטם", "פוסטים"),
+        ]:
+            with self.subTest(typed=typed):
+                r = self.det.suggest_minor_typo(string_to_keystrokes(typed, "il"), "il")
+                self.assertIsNotNone(r, f"Expected Hebrew plural swap fix for {typed!r}")
+                self.assertEqual(r.kind, "swap")
+                self.assertEqual(r.to_text, expected)
+
+        # Zero false positives on real Hebrew words, inflections, possessives, names,
+        # loanwords, and English typed on Hebrew layout
+        for safe in (
+            # Real plural/singular forms
+            "טוקנים", "הטוקנים", "קליינטים", "פילטרים", "שולחן", "מחשב", "דפדפן",
+            # 2pl past '-יתם', 3pl/2pl possessives '-יהם'/'-יכם'
+            "ראיתם", "עשיתם", "הייתם", "ניסיתם", "חיכיתם", "שריתם", "השריתם",
+            "עליהם", "אליהם", "אחיהם", "ביניהם", "דבריהם", "פניהם",
+            "עליכם", "אליכם", "חייכם", "דבריכם", "מסיכם",
+            # Possessive / object suffix '-ם' on real stems (incl. sofit & Hif'il future)
+            "הגדירם", "העבירם", "החזירם", "הזכירם", "הכירם", "הדפיסם", "להדפיסם",
+            "הענישם", "ומחירם", "מכשירם", "מושיעם", "מבינם", "מחליפם",
+            "מעדיפם", "מפתיחם", "תקינם", "מדידם", "ונכחידם", "תכחידם", "יכחידם",
+            "שיחזירם", "וכשיחזירם", "שמחליפם",
+            # Israeli/foreign names, slang, and loanwords (+ proclitics)
+            "אבירם", "לאבירם", "עמירם", "ועמירם", "נירם",
+            "אופירם", "פולירם", "פילם", "והפילם",
+            "מינימום", "מקסימום", "מדיום", "פודיום", "טיטניום", "אלומיניום",
+        ):
+            with self.subTest(safe=safe):
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(string_to_keystrokes(safe, "il"), "il"),
+                    f"False positive Hebrew plural swap on {safe!r}",
+                )
+
+        # Direct verification that morphological guard protects edge cases too
+        from retype.detector import _is_hebrew_icm_morph_protected
+        for morph_protected in ("מכינם", "לאחירם", "העוילם", "תכחידם", "וכשיחזירם", "שמחליפם"):
+            with self.subTest(morph_protected=morph_protected):
+                self.assertTrue(_is_hebrew_icm_morph_protected(morph_protected))
+
+        # English words typed on Hebrew layout must never trigger Hebrew plural swap
+        for en_word in ("ethno", "anthro", "hello", "world", "python", "tokens"):
+            with self.subTest(en_word=en_word):
+                ks_en = string_to_keystrokes(en_word, "us")
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(ks_en, "il"),
+                    f"False positive Hebrew plural swap on EN-in-IL {en_word!r}",
+                )
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

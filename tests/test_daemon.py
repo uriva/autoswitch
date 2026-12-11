@@ -6227,6 +6227,26 @@ class TestDaemonPassthrough(unittest.TestCase):
             dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "us"), trailing_space=True))
         self.assertEqual(d3.text, "weird wired quiet quite filed field Peice Feild ")
 
+    def test_hebrew_plural_icm_swap_passthrough_synthetic_sentences(self) -> None:
+        """End-to-end passthrough replay for 6+ char OOV Hebrew masculine-plural rollover
+        typos ('-יCם' -> '-Cים') using clean synthetic sentences, while leaving real Hebrew
+        words, morphological forms, names, and loanwords untouched."""
+        d1, dm1 = self._make_daemon("il")
+        for w in ("צריך", "לחסוך", "הרבה", "טוקינם", "בעבודה"):
+            dm1.process_events(_tap_keystrokes(d1, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d1.text, "צריך לחסוך הרבה טוקנים בעבודה ")
+
+        d2, dm2 = self._make_daemon("il")
+        for w in ("הקלייניטם", "שלחו", "בטוקינם", "ובדקו", "פילטירם"):
+            dm2.process_events(_tap_keystrokes(d2, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d2.text, "הקליינטים שלחו בטוקנים ובדקו פילטרים ")
+
+        # Real Hebrew words, '-יתם'/'-יהם'/'-יכם', possessives, names, and loanwords stay untouched
+        d3, dm3 = self._make_daemon("il")
+        for w in ("ראיתם", "עליהם", "שריתם", "הגדירם", "מבינם", "לאבירם", "פולירם", "מדיום"):
+            dm3.process_events(_tap_keystrokes(d3, string_to_keystrokes(w, "il"), trailing_space=True))
+        self.assertEqual(d3.text, "ראיתם עליהם שריתם הגדירם מבינם לאבירם פולירם מדיום ")
+
 
 class TestEnglishOnlyMode(unittest.TestCase):
     """Single-layout English-only mode (['us']): local typo correction with zero layout switches."""
