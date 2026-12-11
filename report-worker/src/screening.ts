@@ -1,12 +1,7 @@
-import {
-  callDecisionModel,
-  injectDecisionProvider,
-  injectGeminiDecisionToken,
-  injectJevToken,
-  injectRespanToken,
-  type DecisionAnswer,
-  type DecisionProvider,
-  type DecisionQuestion,
+import type {
+  DecisionAnswer,
+  DecisionProvider,
+  DecisionQuestion,
 } from "@uriv/chaff";
 import type {
   ReportCategory,
@@ -113,22 +108,23 @@ export function buildScreeningState(payload: ValidatedReportPayload): Record<str
   };
 }
 
-function runWithChaffInjectors<T>(
+async function runWithChaffInjectors<T>(
+  chaff: typeof import("@uriv/chaff"),
   config: ChaffScreeningConfig,
   fn: () => Promise<T>,
 ): Promise<T> {
   let wrapped: () => Promise<T> = fn;
   if (config.geminiApiKey) {
-    wrapped = injectGeminiDecisionToken(config.geminiApiKey)(wrapped);
+    wrapped = chaff.injectGeminiDecisionToken(config.geminiApiKey)(wrapped);
   }
   if (config.jevApiKey) {
-    wrapped = injectJevToken(config.jevApiKey)(wrapped);
+    wrapped = chaff.injectJevToken(config.jevApiKey)(wrapped);
   }
   if (config.respanApiKey) {
-    wrapped = injectRespanToken(config.respanApiKey)(wrapped);
+    wrapped = chaff.injectRespanToken(config.respanApiKey)(wrapped);
   }
   if (config.provider) {
-    wrapped = injectDecisionProvider(config.provider)(wrapped);
+    wrapped = chaff.injectDecisionProvider(config.provider)(wrapped);
   }
   return wrapped();
 }
@@ -231,9 +227,12 @@ export async function screenReportWithChaff(
   config: ChaffScreeningConfig = {},
 ): Promise<ScreeningResult> {
   try {
+    // Lazy-import @uriv/chaff inside request scope so Cloudflare Workers does not
+    // fail script startup on module-init crypto.randomUUID() inside @uri/gamla.
+    const chaff = await import("@uriv/chaff");
     const state = buildScreeningState(payload);
-    const answers = await runWithChaffInjectors(config, () =>
-      callDecisionModel(state, SCREENING_QUESTIONS)
+    const answers = await runWithChaffInjectors(chaff, config, () =>
+      chaff.callDecisionModel(state, SCREENING_QUESTIONS)
     );
     return evaluateScreeningAnswers(answers);
   } catch (error) {
