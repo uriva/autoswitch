@@ -6542,5 +6542,163 @@ class TestDetector(unittest.TestCase):
                     f"False positive Hebrew plural swap on EN-in-IL {en_word!r}",
                 )
 
+    def test_context_gated_short_3char_transpositions_and_safety(self) -> None:
+        """Context-gated 3-char lowercase English adjacent-swap typos ('seh' -> 'she',
+        'gte' -> 'get', 'ahd' -> 'had', 'ddi' -> 'did', 'hmi'/'ihm' -> 'him', 'aer' -> 'are')
+        must resolve cleanly in natural prose (both mid-sentence and at sentence start), while
+        preserving standalone tokens, uppercase/Title-Case acronyms & names ('SEH', 'Seh'),
+        Windows SEH / code contexts, real 3-letter words/identifiers, foreign phrases, and
+        Hebrew-on-US tokens."""
+        # Standalone 'seh' and other 3-letter acronym/code collisions must stay untouched
+        for standalone in ("seh", "SEH", "Seh", "gte", "GTE", "ahd", "nto", "aws", "fro"):
+            with self.subTest(standalone=standalone):
+                self.assertIsNone(
+                    self.det.suggest_minor_typo(string_to_keystrokes(standalone, "us"), "us"),
+                    f"Standalone {standalone!r} must not fire context-free",
+                )
+
+        # Positive mid-sentence & sentence-start (BOS) prose fixes
+        for prev_ctx, prev_w, cur_w, expected in [
+            (("I", "think"), "seh", "will", "she will"),
+            (("I", "think"), "seh", "said", "she said"),
+            (("I", "think"), "seh", "doesn't", "she doesn't"),
+            (("I", "think"), "seh", "wants", "she wants"),
+            (("because",), "seh", "told", "she told"),
+            (("told", "me"), "seh", "wants", "she wants"),
+            (("if",), "seh", "comes", "she comes"),
+            ((), "seh", "said", "she said"),
+            ((), "seh", "will", "she will"),
+            ((), "seh", "was", "she was"),
+            ((), "seh", "has", "she has"),
+            ((), "seh", "can", "she can"),
+            ((), "seh", "told", "she told"),
+            ((), "seh", "just", "she just"),
+            ((), "seh", "doesn't", "she doesn't"),
+            ((), "seh", "said,", "she said,"),
+            (("we", "will"), "gte", "there", "get there"),
+            (("going", "to"), "gte", "better", "get better"),
+            (("they",), "ahd", "already", "had already"),
+            (("I",), "ddi", "not", "did not"),
+            (("tell",), "hmi", "what", "him what"),
+            (("give",), "ihm", "some", "him some"),
+            (("we",), "aer", "going", "are going"),
+        ]:
+            with self.subTest(prev=prev_ctx, w1=prev_w, w2=cur_w):
+                res = self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_w, "us"),
+                    string_to_keystrokes(cur_w, "us"),
+                    "us",
+                    prev_context_words=prev_ctx,
+                )
+                self.assertIsNotNone(res, f"Expected fix for {prev_ctx} {prev_w!r} {cur_w!r}")
+                assert res is not None
+                self.assertTrue(res[1])
+                self.assertEqual(res[0].to_text, expected)
+
+        # Negative safety checks: Windows SEH, uppercase/Title-Case, code predecessors,
+        # acronyms, names, foreign phrases, Hebrew-on-US, ambiguous rivals, and real 3-char words
+        for prev_ctx, prev_w, cur_w in [
+            # Uppercase / Title-Case SEH & names
+            ((), "SEH", "said"),
+            ((), "Seh", "said"),
+            (("I", "think"), "SEH", "will"),
+            (("I", "think"), "Seh", "will"),
+            # Windows SEH & code contexts
+            (("windows",), "seh", "handler"),
+            (("windows",), "seh", "is"),
+            (("windows",), "seh", "can"),
+            (("use",), "seh", "for"),
+            (("the",), "seh", "chain"),
+            (("enable",), "seh", "in"),
+            (("with",), "seh", "enabled"),
+            (("exception", "handling"), "seh", "is"),
+            (("exception", "handling"), "seh", "can"),
+            ((), "seh", "handler"),
+            ((), "seh", "chain"),
+            ((), "seh", "table"),
+            ((), "seh", "try"),
+            (("win32",), "seh", "will"),
+            (("c++",), "seh", "will"),
+            (("foo_bar",), "seh", "said"),
+            # Foreign & Hebrew-on-US
+            (("ich",), "seh", "das"),
+            (("ich",), "seh", "dich"),
+            (("das",), "ist", "gut"),
+            (("mit",), "ihm", "reden"),
+            (("ils",), "ont", "fait"),
+            (("en",), "ese", "momento"),
+            (("akuo",), "seh", "ktu"),
+            (("tbh",), "aer", "kt"),
+            # Tech acronyms, names, idioms, ambiguous rivals
+            (("use",), "aws", "for"),
+            (("I", "think"), "aws", "is"),
+            (("if", "x"), "gte", "5"),
+            (("value",), "gte", "zero"),
+            (("the",), "hse", "report"),
+            (("I", "think"), "hse", "will"),
+            (("the",), "wto", "ruled"),
+            (("in",), "ist", "timezone"),
+            (("your",), "otp", "is"),
+            (("enter",), "otp", "here"),
+            (("my", "friend"), "rae", "said"),
+            (("my", "friend"), "mya", "said"),
+            (("to", "and"), "fro", "between"),
+            (("yea", "or"), "nay", "on"),
+            (("went",), "nto", "the"),
+            (("coming",), "fro", "home"),
+            # Real 3-letter words and dev/CLI/code identifiers
+            (("run",), "ssh", "now"),
+            (("use",), "sed", "to"),
+            (("we",), "set", "this"),
+            (("the",), "seq", "is"),
+            (("check",), "env", "now"),
+            (("in",), "dev", "mode"),
+            (("the",), "src", "file"),
+            (("the",), "cli", "tool"),
+            (("the",), "api", "call"),
+            (("the",), "sdk", "works"),
+            (("the",), "jwt", "token"),
+            (("in",), "sql", "now"),
+            (("the",), "xml", "file"),
+            (("the",), "css", "style"),
+            (("the",), "dom", "tree"),
+            (("run",), "npm", "install"),
+            (("run",), "git", "status"),
+            (("open",), "vim", "now"),
+            (("high",), "cpu", "load"),
+            (("the",), "gpu", "runs"),
+            (("more",), "ram", "now"),
+            (("use",), "tls", "here"),
+            (("use",), "ssl", "now"),
+            (("check",), "dns", "now"),
+            (("over",), "tcp", "now"),
+            (("over",), "udp", "now"),
+            (("the",), "url", "works"),
+            (("the",), "uri", "works"),
+            (("at",), "eof", "now"),
+            (("got",), "nan", "here"),
+            (("is",), "nil", "now"),
+            (("it",), "was", "good"),
+            (("i",), "saw", "that"),
+            (("is",), "not", "good"),
+            (("a",), "ton", "of"),
+            (("right",), "now", "we"),
+            (("my",), "own", "way"),
+            (("ask",), "who", "did"),
+            (("see",), "how", "it"),
+        ]:
+            with self.subTest(safe_prev=prev_ctx, safe_w1=prev_w, safe_w2=cur_w):
+                res = self.det.suggest_context_typo(
+                    string_to_keystrokes(prev_w, "us"),
+                    string_to_keystrokes(cur_w, "us"),
+                    "us",
+                    prev_context_words=prev_ctx,
+                )
+                self.assertIsNone(
+                    res,
+                    f"False positive short-swap fix on {prev_ctx} {prev_w!r} {cur_w!r}: {res}",
+                )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

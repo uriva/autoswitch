@@ -6414,6 +6414,35 @@ class TestEnglishOnlyMode(unittest.TestCase):
                     )
                 self.assertEqual(d.text, expected)
 
+    def test_context_gated_short_3char_transpositions_daemon_replay(self) -> None:
+        """End-to-end daemon replay for context-gated 3-char adjacent-swap typos like
+        'seh' -> 'she' in both mid-sentence and sentence-start prose, while preserving
+        uppercase/Title-Case SEH, standalone 'seh', Windows SEH, code identifiers, and
+        foreign phrases."""
+        for typed_sentence, expected in [
+            ("I think seh will come tomorrow", "I think she will come tomorrow "),
+            ("seh said hello to everyone", "she said hello to everyone "),
+            ("okay. seh told me yesterday", "okay. she told me yesterday "),
+            ("because seh wants to help", "because she wants to help "),
+            ("we will gte there soon", "we will get there soon "),
+            # Safety: uppercase SEH, Title-Case Seh, standalone, Windows SEH, code, foreign
+            ("SEH said hello", "SEH said hello "),
+            ("Seh said hello", "Seh said hello "),
+            ("seh", "seh "),
+            ("windows seh handler works", "windows seh handler works "),
+            ("use seh for exception handling", "use seh for exception handling "),
+            ("win32 seh will catch it", "win32 seh will catch it "),
+            ("ich seh das nicht", "ich seh das nicht "),
+            ("use aws for the cli tool", "use aws for the cli tool "),
+        ]:
+            with self.subTest(sentence=typed_sentence):
+                d, dm = self._make_single_layout_daemon(passthrough=True)
+                for w in typed_sentence.split(" "):
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d.text, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
