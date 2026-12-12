@@ -7353,6 +7353,49 @@ class TestDetector(unittest.TestCase):
                 res = self.det.suggest_minor_typo(string_to_keystrokes(safe, "il"), "il")
                 self.assertIsNone(res, f"False positive Hebrew sofit-graze fix on {safe!r}")
 
+    def test_seven_char_compound_adjacent_swap_zero_fp(self) -> None:
+        """7-char lowercase OOV single adjacent-swap into an attested 7-char (3+4 or 4+3)
+        English compound recovers typos (including with trailing punctuation) while protecting
+        unattested synthetic compounds, deep word prefixes, Title-Case names, and words with
+        high-frequency 1-edit deletion/substitution rivals."""
+        positives = [
+            ("drywlal", "drywall"),
+            ("drywlal,", "drywall,"),
+            ("dryawll", "drywall"),
+            ("dryawll,", "drywall,"),
+            ("airdorp", "airdrop"),
+            ("subtsak", "subtask"),
+            ("ovrefit", "overfit"),
+            ("keyohle", "keyhole"),
+            ("cutoevr", "cutover"),
+        ]
+        for typed, expected in positives:
+            with self.subTest(pos=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(res, f"Expected 7-char compound swap fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+                self.assertEqual(res.kind, "swap")
+
+        # Must not hijack 1-edit fat-finger typos of common words into rare compounds
+        win = self.det.suggest_minor_typo(string_to_keystrokes("winrdow", "us"), "us")
+        self.assertIsNotNone(win)
+        assert win is not None
+        self.assertEqual(win.to_text, "window")
+
+        negatives = [
+            "gnudate",
+            "handcra",
+            "Drywlal",
+            "aslsess",
+            "losisng",
+            "DRYWLAL",
+        ]
+        for safe in negatives:
+            with self.subTest(neg=safe):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us")
+                self.assertIsNone(res, f"False positive 7-char compound swap on {safe!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
