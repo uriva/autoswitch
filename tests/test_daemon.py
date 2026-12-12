@@ -6747,6 +6747,62 @@ class TestEnglishOnlyMode(unittest.TestCase):
                     )
                 self.assertEqual(d.text, expected)
 
+    def test_adjacent_semicolon_to_l_daemon_replay(self) -> None:
+        """End-to-end daemon replay for adjacent-key ';' typed instead of 'l'
+        (both leading and mid-word), while leaving comments, code, and trailing ';' untouched."""
+        def _make_bilingual(initial_layout: str = "us", passthrough: bool = True):
+            desktop = (
+                SimulatedPassthroughDesktop(initial_layout=initial_layout)
+                if passthrough
+                else SimulatedDesktop(initial_layout=initial_layout)
+            )
+            cfg = Config(
+                enabled=True,
+                layouts=["us", "il"],
+                min_word_length=2,
+                key_delay_ms=0.0,
+                pre_delete_settle_ms=0.0,
+                switch_settle_ms=0.0,
+                switch_timeout_ms=100.0,
+            )
+            self.shared_detector.ignore_words = set()
+            daemon = RetypeDaemon(
+                config=cfg,
+                layout_mgr=desktop,
+                detector=self.shared_detector,
+                monitor=desktop,
+                vkbd=desktop,
+            )
+            return desktop, daemon
+
+        for typed_sentence, expected in [
+            (";et's go", "let's go "),
+            (";ook at this", "look at this "),
+            ("check the ;ocal setup", "check the local setup "),
+            ("p;ease check this", "please check this "),
+            ("we are a;ready done", "we are already done "),
+            ("we';l see soon", "we'll see soon "),
+            # Safety: comments, code, trailing semicolons, real-word remainders
+            (";end of file", ";end of file "),
+            (";comment line", ";comment line "),
+            ("run foo;bar now", "run foo;bar now "),
+            ("return; next", "return; next "),
+        ]:
+            with self.subTest(en_only=typed_sentence):
+                d, dm = self._make_single_layout_daemon(passthrough=True)
+                for w in typed_sentence.split(" "):
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d.text, expected)
+            with self.subTest(bilingual=typed_sentence):
+                d_bi, dm_bi = _make_bilingual(initial_layout="us", passthrough=True)
+                for w in typed_sentence.split(" "):
+                    dm_bi.process_events(
+                        _tap_keystrokes(d_bi, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d_bi.text, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
