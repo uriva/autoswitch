@@ -7611,6 +7611,49 @@ class TestDetector(unittest.TestCase):
                     res = self.det.suggest_minor_typo(ks, "us")
                     self.assertIsNone(res, f"False positive ';->l' fix on {typed!r}: {res}")
 
+    def test_four_char_leading_adjacent_web_noise_typos_zero_fp(self) -> None:
+        """Low-Zipf web-noise 4-char leading adjacent-key fat-finger typos ('nbut' -> 'but',
+        'fthe' -> 'the', 'qand' -> 'and', 'rthe' -> 'the') fix cleanly while protecting
+        Title/UPPER, borderline/real tokens, and 'o fthe' -> 'of the' space-shift override."""
+        for typed, expected in [
+            ("nbut", "but"),
+            ("fthe", "the"),
+            ("qand", "and"),
+            ("rthe", "the"),
+        ]:
+            with self.subTest(pos=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(res, f"Expected 4-char leading insert fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.kind, "insert")
+                self.assertEqual(res.to_text, expected)
+
+        for typed in [
+            "Nbut", "NBUT", "Fthe", "FTHE", "Qand", "Rthe",
+            "esee", "asee", "eway", "eshe", "gher", "hyou", "bhad",
+            "bhas", "tyou", "zall", "zare", "swas", "wany", "kout", "sany",
+        ]:
+            with self.subTest(neg=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNone(res, f"False positive 4-char leading insert on {typed!r}: {res}")
+
+        # Space-shift override keeps 'o fthe' -> 'of the' and 'o rthe' -> 'or the' intact
+        for w1, w2, expected in [
+            ("o", "fthe", "of the"),
+            ("o", "rthe", "or the"),
+            ("fo", "rthe", "for the"),
+        ]:
+            with self.subTest(space_override=(w1, w2)):
+                sp = self.det.suggest_space_shift_typo(
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                )
+                self.assertIsNotNone(sp)
+                assert sp is not None
+                self.assertEqual(sp.to_text, expected)
+                self.assertIn("insert", sp.override_kinds)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
