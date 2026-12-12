@@ -18,7 +18,7 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 import wordfreq
 
-from .keyboard_align import AlignResult, SkipBigramIndex, keyboard_align
+from .keyboard_align import AlignResult, MODERN_EN_SUPPLEMENT, SkipBigramIndex, keyboard_align
 from .neural_lm import NeuralCharLM
 
 _EN_MORPH_PREFIXES = (
@@ -69,7 +69,12 @@ def is_us_uk_spelling_twin(a: str, b: str) -> bool:
 
 
 def _single_zipf(word: str, lang: str) -> float:
-    return wordfreq.zipf_frequency(word, lang)
+    z = wordfreq.zipf_frequency(word, lang)
+    if lang == "en":
+        sup = MODERN_EN_SUPPLEMENT.get(word, 0.0)
+        if sup > z:
+            return sup
+    return z
 
 
 def best_missing_space_split_zipf(word: str, lang: str, word_to_zipf: Dict[str, float]) -> float:

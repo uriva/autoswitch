@@ -22,6 +22,7 @@ from .keycodes import (
     string_to_keystrokes,
 )
 from .neural_lm import NeuralCharLM
+from .keyboard_align import MODERN_EN_SUPPLEMENT
 from .typo_model import NoisyChannelTypoEngine
 
 # Map XKB layout codes to ISO 639-1 language codes used by models & wordfreq
@@ -1809,7 +1810,10 @@ def _single_token_zipf(word: str, lang: str) -> float:
         toks = wordfreq.tokenize(word, lang)
         if len(toks) != 1 or toks[0] != word:
             return 0.0
-    return float(wordfreq.zipf_frequency(word, lang))
+    return float(wordfreq.zipf_frequency(word, lang)) if lang != "en" else max(
+        float(wordfreq.zipf_frequency(word, lang)),
+        MODERN_EN_SUPPLEMENT.get(word, 0.0),
+    )
 
 
 def _compound_zipf(word: str, lang: str) -> float:
@@ -2195,6 +2199,10 @@ class LanguageDetector:
         allow_wordfreq = (len(core) >= 2) or (len(core) == 1 and core == text)
         if allow_wordfreq and _is_clean_script_token(core, lang):
             zipf = float(wordfreq.zipf_frequency(core, lang))
+            if lang == "en":
+                sup_z = MODERN_EN_SUPPLEMENT.get(core.lower(), 0.0)
+                if sup_z > zipf:
+                    zipf = sup_z
             # Handle hyphenated compounds naturally if compound isn't in wordfreq
             if zipf == 0.0 and "-" in core:
                 parts = [p for p in core.split("-") if p]
@@ -8467,6 +8475,65 @@ class LanguageDetector:
                                         picked = (bc_s6, bz_s6, dlm_s6)
                         if picked is not None:
                             kind = "spell"
+                elif (
+                    len(sk6) < len(low) - 1
+                    and not has_apos
+                    and not _filename_stem
+                    and not has_triple
+                ):
+                    # Generalized multi-double-run shifted-double recovery (abb <-> aab) for 6+ char
+                    # lowercase OOV English words with 2+ double runs (e.g. 'deppseek' -> 'deepseek',
+                    # 'frrewheel' -> 'freewheel', 'deppfreeze' -> 'deepfreeze', 'sllepless' -> 'sleepless'):
+                    # identical dedup skeleton, same length, and Hamming distance == 1.
+                    cands_sk_multi: Set[str] = set()
+                    for i_sm in range(len(low) - 1):
+                        if low[i_sm] != low[i_sm + 1]:
+                            if i_sm + 2 < len(low) and low[i_sm + 1] == low[i_sm + 2]:
+                                c_sm = low[: i_sm + 1] + low[i_sm] + low[i_sm + 2 :]
+                                if _dedup_skeleton(c_sm) == sk6:
+                                    cands_sk_multi.add(c_sm)
+                            if i_sm - 1 >= 0 and low[i_sm - 1] == low[i_sm]:
+                                c_sm = low[:i_sm] + low[i_sm + 1] + low[i_sm + 1 :]
+                                if _dedup_skeleton(c_sm) == sk6:
+                                    cands_sk_multi.add(c_sm)
+                    cands_sk_multi.discard(low)
+                    if cands_sk_multi:
+                        if cur_lm is None:
+                            cur_lm = lm.mean_log_prob(low)
+                        if cur_lm <= -2.40:
+                            skm_scored: List[Tuple[float, str]] = []
+                            for c_sm in cands_sk_multi:
+                                z_tok = _single_token_zipf(c_sm, "en")
+                                z_cmp = max(
+                                    _target_compound_zipf(c_sm, "en"),
+                                    _target_compound7_zipf(c_sm, "en"),
+                                )
+                                if z_cmp < 3.9 and len(c_sm) >= 8:
+                                    z_cmp2 = _compound_zipf(c_sm, "en")
+                                    if z_cmp2 >= 3.8:
+                                        z_cmp = z_cmp2
+                                z_eff = max(z_tok, z_cmp if z_cmp >= 3.8 else 0.0)
+                                if z_eff >= 2.2:
+                                    skm_scored.append((z_eff, c_sm))
+                            if skm_scored:
+                                skm_scored.sort(reverse=True)
+                                bz_sm, bc_sm = skm_scored[0]
+                                if bz_sm >= 3.4 and (
+                                    len(skm_scored) == 1 or (bz_sm - skm_scored[1][0]) >= 1.2
+                                ):
+                                    rival_floor_sm = max(2.5, bz_sm - 1.2)
+                                    has_rival_sm = any(
+                                        rv_sm != bc_sm
+                                        and _single_token_zipf(rv_sm, "en") >= rival_floor_sm
+                                        for rv_sm in (
+                                            cands_rep | cands_swap | cands_ins | cands_omit
+                                        )
+                                    )
+                                    if not has_rival_sm:
+                                        dlm_sm = lm.mean_log_prob(bc_sm) - cur_lm
+                                        if dlm_sm >= 0.20:
+                                            picked = (bc_sm, bz_sm, dlm_sm)
+                                            kind = "spell"
         elif (
             picked is None
             and layout == "us"

@@ -7667,6 +7667,109 @@ class TestDetector(unittest.TestCase):
                 self.assertEqual(sp.to_text, expected)
                 self.assertIn("insert", sp.override_kinds)
 
+    def test_modern_en_vocab_supplement_zero_fp(self) -> None:
+        """Curated post-2022 modern English tech/AI vocabulary supplement fixes typos into
+        modern terms (e.g. 'depesesek' -> 'deepseek', 'chatgtp' -> 'chatgpt',
+        'supabse' -> 'supabase', 'vercle' -> 'vercel', 'ollmaa' -> 'ollama') with zero FPs."""
+        import wordfreq
+        from retype.keyboard_align import MODERN_EN_SUPPLEMENT
+
+        # Structural invariants on the curated supplement
+        self.assertGreaterEqual(len(MODERN_EN_SUPPLEMENT), 15)
+        self.assertLessEqual(len(MODERN_EN_SUPPLEMENT), 30)
+        for word, z in MODERN_EN_SUPPLEMENT.items():
+            self.assertTrue(word.isascii() and word.isalpha() and word.islower(), word)
+            self.assertGreaterEqual(len(word), 6, word)
+            self.assertLessEqual(z, 4.0, word)
+            self.assertLess(wordfreq.zipf_frequency(word, "en"), z, word)
+
+        # Excluded collision-prone words must not be in the supplement
+        for excluded in (
+            "pydantic", "qwen", "grok", "bun", "vite",
+            "mistral", "cursor", "claude", "whisper", "stable",
+        ):
+            self.assertNotIn(excluded, MODERN_EN_SUPPLEMENT)
+
+        # Positive typo fixes into modern vocabulary
+        for typed, expected in [
+            ("depesesek", "deepseek"),
+            ("chatgtp", "chatgpt"),
+            ("chtagpt", "chatgpt"),
+            ("supabse", "supabase"),
+            ("vercle", "vercel"),
+            ("ollmaa", "ollama"),
+            ("midjounrey", "midjourney"),
+            ("fastpai", "fastapi"),
+            ("nextsj", "nextjs"),
+            ("langchian", "langchain"),
+            ("huggingfcace", "huggingface"),
+            ("anthorpic", "anthropic"),
+            ("posthgo", "posthog"),
+            ("clickhosue", "clickhouse"),
+            ("openruoter", "openrouter"),
+            ("elevenlbass", "elevenlabs"),
+        ]:
+            with self.subTest(pos=typed):
+                ks = string_to_keystrokes(typed, "us")
+                res = self.det.suggest_minor_typo(ks, "us")
+                self.assertIsNotNone(res, f"Expected modern vocab fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        # Every supplement word itself stays untouched and stays in US layout
+        for word in sorted(MODERN_EN_SUPPLEMENT):
+            with self.subTest(self_protect=word):
+                ks = string_to_keystrokes(word, "us")
+                self.assertIsNone(self.det.suggest_minor_typo(ks, "us"))
+                self.assertIsNone(self.det.detect(ks, "us", ["us", "il"]))
+
+        # Zero-FP negatives: neighbors, excluded terms, and inflected/app derivatives
+        for safe in (
+            "llama", "openair", "openal", "tercel", "vergel", "nexts", "anthropoid",
+            "pydantic", "pedantic", "qwen", "grok", "mistral", "cursor", "claude",
+            "whisper", "stable", "deepseeks", "chatgpts", "supabasedb", "vercelapp",
+            "ollamapull", "nextjsapp", "fastapipy",
+        ):
+            with self.subTest(neg=safe):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us")
+                self.assertIsNone(res, f"False positive modern-vocab fix on {safe!r}: {res}")
+
+    def test_multi_double_run_shifted_double_zero_fp(self) -> None:
+        """Generalized multi-double-run shifted-double recovery (abb <-> aab, same dedup
+        skeleton, same length, Hamming distance 1) fixes 'deppseek' -> 'deepseek',
+        'frrewheel' -> 'freewheel', 'deppfreeze' -> 'deepfreeze', 'sllepless' -> 'sleepless',
+        'addresedd' -> 'addressed', and 'commiitee' -> 'committee' with zero FPs."""
+        for typed, expected in [
+            ("deppseek", "deepseek"),
+            ("frrewheel", "freewheel"),
+            ("deppfreeze", "deepfreeze"),
+            ("sllepless", "sleepless"),
+            ("addresedd", "addressed"),
+            ("commiitee", "committee"),
+            # Existing single-double shifted-double and repeat non-regressions
+            ("schhol", "school"),
+            ("sttret", "street"),
+            ("paywwal", "paywall"),
+            ("beekkeeper", "beekeeper"),
+        ]:
+            with self.subTest(pos=typed):
+                ks = string_to_keystrokes(typed, "us")
+                res = self.det.suggest_minor_typo(ks, "us")
+                self.assertIsNotNone(res, f"Expected shifted-double fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        for safe in (
+            "Deppseek", "DEPPSEEK", "Frrewheel", "FRREWHEEL", "Deppfreeze",
+            "deepseek", "freewheel", "deepfreeze", "sleepless", "addressed",
+            "committee", "beekeeper", "bookkeeper", "balloon", "coffee",
+            "llvmmemory", "sshmapped", "ttcpprobe", "ddockertag", "ooauthtoken",
+            "kkafkatopic", "nnginxconf",
+        ):
+            with self.subTest(neg=safe):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us")
+                self.assertIsNone(res, f"False positive shifted-double fix on {safe!r}: {res}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

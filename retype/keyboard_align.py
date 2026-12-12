@@ -14,6 +14,38 @@ from typing import Dict, List, Optional, Sequence, Set, Tuple
 import numpy as np
 import wordfreq
 
+# Curated post-2022 modern English tech/AI vocabulary absent from or severely
+# under-represented in pre-2023 wordfreq snapshots (len >= 6, unambiguous,
+# conservative Zipf 3.8, never overriding higher wordfreq frequencies).
+# Collision-prone words (e.g. pydantic/pedantic, qwen/wen, grok/grow, bun, vite,
+# mistral, cursor, claude, whisper, stable) are intentionally excluded.
+MODERN_EN_SUPPLEMENT: Dict[str, float] = {
+    "anthropic": 3.8,
+    "chatgpt": 3.8,
+    "chromadb": 3.8,
+    "clickhouse": 3.8,
+    "deepseek": 3.8,
+    "elevenlabs": 3.8,
+    "excalidraw": 3.8,
+    "fastapi": 3.8,
+    "huggingface": 3.8,
+    "langchain": 3.8,
+    "langgraph": 3.8,
+    "llamaindex": 3.8,
+    "midjourney": 3.8,
+    "nextjs": 3.8,
+    "notebooklm": 3.8,
+    "ollama": 3.8,
+    "openai": 3.8,
+    "openrouter": 3.8,
+    "posthog": 3.8,
+    "supabase": 3.8,
+    "sveltekit": 3.8,
+    "tailwindcss": 3.8,
+    "turborepo": 3.8,
+    "vercel": 3.8,
+}
+
 # Physical staggered (row, col) key coordinates per layout
 KEY_POS: Dict[str, Dict[str, Tuple[int, float]]] = {
     "us": {
@@ -402,6 +434,12 @@ class SkipBigramIndex:
         # neighborhoods are extremely sparse and high-precision.
         min_freq_long = 10.0 ** ((min_zipf - 0.25) - 9.0)
         freq_dict = wordfreq.get_frequency_dict(self.lang)
+        if self.lang == "en":
+            freq_dict = dict(freq_dict)
+            for mw, mz in MODERN_EN_SUPPLEMENT.items():
+                mf = 10.0 ** (mz - 9.0)
+                if freq_dict.get(mw, 0.0) < mf:
+                    freq_dict[mw] = mf
         short_filtered = [
             (freq, w)
             for w, freq in freq_dict.items()
