@@ -12614,6 +12614,58 @@ class LanguageDetector:
                         True,
                     )
 
+        # Pillar 2 (Mode B5): 2-char lowercase English adjacent-swap typos resolved with left +
+        # right context (including sentence start when prev_context_words is empty), e.g.
+        # 'ew have' -> 'we have', 'ew need' -> 'we need', 'so ew did' -> 'so we did',
+        # 'will eb there' -> 'will be there', 'made yb the' -> 'made by the'.
+        # Protects interjections/slang ('ew gross', 'ew no', 'ew really', 'fo sho', 'need ot pay'),
+        # uppercase/Title-Case ('EW', 'Ew'), and code/numeric predecessors ('win32 ew ...').
+        if (
+            layout == "us"
+            and "us" in self._ctx_resolvers
+            and c1.islower()
+            and c2.islower()
+            and w1 == c1
+            and w2.startswith(c2)
+            and len(l1) == 2
+            and _is_clean_script_token(l1, "en")
+            and _is_clean_script_token(l2, "en")
+            and w1 not in self.ignore_words
+            and w2.lower() not in self.ignore_words
+            and l2 not in self.ignore_words
+            and (
+                not prev_context_words
+                or (
+                    bool(prev_context_words[-1])
+                    and _is_clean_script_token(prev_context_words[-1].lower(), "en")
+                )
+            )
+        ):
+            ctx_prev_sw2 = [
+                w.lower() for w in prev_context_words if w and _is_clean_script_token(w.lower(), "en")
+            ][-3:]
+            sw2_res = self._ctx_resolvers["us"].resolve_short_swap2_with_right_context(
+                ctx_prev_sw2, l1, l2
+            )
+            if sw2_res is not None and sw2_res.target != l1 and sw2_res.target not in self.ignore_words:
+                k_sw2 = string_to_keystrokes(sw2_res.target, layout)
+                if k_sw2:
+                    return (
+                        TypoDecision(
+                            layout=layout,
+                            from_text=f"{w1} {w2}",
+                            to_text=f"{sw2_res.target} {w2}",
+                            keys=k_sw2 + [KeyStroke(KEY_SPACE, False)] + list(cur_keys),
+                            kind="ctx",
+                            reason=(
+                                f"typo:ctx(short-swap2, lp:{sw2_res.ctx_lp:.1f}, "
+                                f"gain:{sw2_res.ctx_gain:+.1f}, m:{sw2_res.margin:+.1f})"
+                            ),
+                            to_zipf=sw2_res.target_zipf,
+                        ),
+                        True,
+                    )
+
         return None
 
     def suggest_trigram_context_typo(

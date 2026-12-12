@@ -7396,6 +7396,71 @@ class TestDetector(unittest.TestCase):
                 res = self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us")
                 self.assertIsNone(res, f"False positive 7-char compound swap on {safe!r}")
 
+    def test_short_two_char_swap_right_context_zero_fp(self) -> None:
+        """2-char lowercase English adjacent-swap lookahead resolves high-confidence
+        subject/function swaps at sentence start and mid-sentence while protecting
+        interjections, slang, acronyms, uppercase/Title-Case, and code predecessors."""
+        positives = [
+            ([], "ew", "have", "we have"),
+            ([], "ew", "are", "we are"),
+            ([], "ew", "need", "we need"),
+            ([], "ew", "should", "we should"),
+            ([], "ew", "can", "we can"),
+            ([], "ew", "will", "we will"),
+            ([], "ew", "were", "we were"),
+            ([], "ew", "got", "we got"),
+            (["so"], "ew", "did", "we did"),
+            (["and"], "ew", "are", "we are"),
+            (["if"], "ew", "can", "we can"),
+            (["will"], "eb", "able", "be able"),
+            (["it", "will"], "eb", "a", "be a"),
+            (["was", "done"], "yb", "the", "by the"),
+        ]
+        for prev, w1, w2, expected in positives:
+            with self.subTest(pos=(prev, w1, w2)):
+                res = self.det.suggest_context_typo(
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=prev,
+                )
+                self.assertIsNotNone(res, f"Expected 2-char swap fix for {prev} {w1!r} {w2!r}")
+                assert res is not None
+                self.assertTrue(res[1])
+                self.assertEqual(res[0].to_text, expected)
+
+        negatives = [
+            ([], "ew", "gross"),
+            ([], "ew", "no"),
+            ([], "ew", "what"),
+            ([], "ew", "that"),
+            ([], "ew", "why"),
+            ([], "ew", "stop"),
+            ([], "ew", "really"),
+            ([], "ew", "i"),
+            (["oh"], "ew", "gross"),
+            (["said"], "ew", "no"),
+            ([], "Ew", "have"),
+            ([], "EW", "ARE"),
+            ([], "fo", "sho"),
+            ([], "fo", "real"),
+            (["need"], "ot", "pay"),
+            (["working"], "ot", "this"),
+            (["can"], "od", "on"),
+            (["pure"], "ro", "water"),
+            (["at"], "eb", "games"),
+            (["win32"], "ew", "are"),
+        ]
+        for prev, w1, w2 in negatives:
+            with self.subTest(neg=(prev, w1, w2)):
+                res = self.det.suggest_context_typo(
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=prev,
+                )
+                self.assertIsNone(res, f"False positive 2-char swap on {prev} {w1!r} {w2!r}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
