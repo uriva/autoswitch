@@ -7611,6 +7611,62 @@ class TestDetector(unittest.TestCase):
                     res = self.det.suggest_minor_typo(ks, "us")
                     self.assertIsNone(res, f"False positive ';->l' fix on {typed!r}: {res}")
 
+    def test_four_char_leading_adjacent_web_typo_zero_fp(self) -> None:
+        """4-char leading adjacent-key fat-finger insertion with low-Zipf web-noise frequency
+        (0 < cur_z <= 1.4, cur_lm <= -3.30, Δlm >= 1.50, z >= 6.5, no DL=1 rival >= 5.0)
+        fixes 'nbut' -> 'but', 'fthe' -> 'the', 'rthe' -> 'the' while protecting 'qand',
+        Title/UPPER, and real 4-letter words/names."""
+        for typed, expected in [
+            ("nbut", "but"),
+            ("fthe", "the"),
+            ("rthe", "the"),
+            ("vbut", "but"),
+            ("gbut", "but"),
+            ("hbut", "but"),
+        ]:
+            with self.subTest(pos=typed):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(typed, "us"), "us")
+                self.assertIsNotNone(res, f"Expected leading adjacent fix for {typed!r}")
+                self.assertEqual(res.to_text, expected)
+                self.assertEqual(res.kind, "insert")
+
+        for safe in (
+            "qand",
+            "Nbut",
+            "NBUT",
+            "Fthe",
+            "Rthe",
+            "kand",
+            "sand",
+            "band",
+            "hand",
+            "land",
+            "wand",
+            "mbut",
+            "fnot",
+            "tfor",
+        ):
+            with self.subTest(neg=safe):
+                res = self.det.suggest_minor_typo(string_to_keystrokes(safe, "us"), "us")
+                self.assertIsNone(res, f"False positive leading adjacent fix on {safe!r}: {res}")
+
+        # Shifted-space pairs with a truncated single-letter non-word ('o fthe', 'o rthe', 'fo rthe')
+        # must still advertise insert override so space-shift wins over single-word leading-insert.
+        for prev_w, cur_w, expected in [
+            ("o", "fthe", "of the"),
+            ("o", "rthe", "or the"),
+            ("fo", "rthe", "for the"),
+        ]:
+            with self.subTest(space_shift=f"{prev_w} {cur_w}"):
+                sp = self.det.suggest_space_shift_typo(
+                    string_to_keystrokes(prev_w, "us"),
+                    string_to_keystrokes(cur_w, "us"),
+                    "us",
+                )
+                self.assertIsNotNone(sp)
+                self.assertEqual(sp.to_text, expected)
+                self.assertIn("insert", sp.override_kinds)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

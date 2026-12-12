@@ -6803,6 +6803,28 @@ class TestEnglishOnlyMode(unittest.TestCase):
                     )
                 self.assertEqual(d_bi.text, expected)
 
+    def test_four_char_leading_adjacent_web_typo_daemon_replay(self) -> None:
+        """End-to-end daemon replay for 4-char leading adjacent-key web-noise typos
+        ('nbut' -> 'but', 'fthe' -> 'the', 'rthe' -> 'the') while preserving shifted-space
+        precedence ('o fthe' -> 'of the', 'o rthe' -> 'or the', 'fo rthe' -> 'for the')
+        and protecting 'qand'."""
+        for typed_sentence, expected in [
+            ("looks good, nbut try again", "looks good, but try again "),
+            ("check rthe log", "check the log "),
+            ("open fthe file", "open the file "),
+            ("part o fthe plan", "part of the plan "),
+            ("this o rthe other", "this or the other "),
+            ("wait fo rthe signal", "wait for the signal "),
+            ("word qand stays", "word qand stays "),
+        ]:
+            with self.subTest(sentence=typed_sentence):
+                d, dm = self._make_single_layout_daemon(passthrough=True)
+                for w in typed_sentence.split(" "):
+                    dm.process_events(
+                        _tap_keystrokes(d, string_to_keystrokes(w, "us"), trailing_space=True)
+                    )
+                self.assertEqual(d.text, expected)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

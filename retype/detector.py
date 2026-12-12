@@ -7309,22 +7309,27 @@ class LanguageDetector:
                 kind = "insert"
 
         # 4-char leading adjacent-key fat-finger insertion into ultra-high-frequency 3-char
-        # English words (e.g. 'jnot' -> 'not', 'dfor' -> 'for', 'uyou' -> 'you', 'gbut' -> 'but',
-        # 'qwho' -> 'who', 'jnow' -> 'now', 'fget' -> 'get'). Verified 20/20 (0/73,445 dict FPs).
+        # English words:
+        # 1) OOV (cur_z == 0.0): 'jnot' -> 'not', 'dfor' -> 'for', 'uyou' -> 'you', 'gbut' -> 'but',
+        #    'qwho' -> 'who', 'jnow' -> 'now', 'fget' -> 'get'. Verified 20/20 (0/73,445 dict FPs).
+        # 2) Low-Zipf attested web typos (0 < cur_z <= 1.4, cur_lm <= -3.30, Δlm >= 1.50, z >= 6.5,
+        #    no DL=1 rival with z >= 5.0): 'nbut' -> 'but', 'fthe' -> 'the', 'rthe' -> 'the'.
+        #    Exhaustively verified across all 26^4 4-letter strings: 3/3 pure typos, 0 dict/foreign/
+        #    stdlib/PATH/include FPs (protects 'qand' which has 'hand'/'land' rivals & French z=1.83).
         if (
             picked is None
             and layout == "us"
             and not has_apos
             and not is_title
             and len(low) == 4
-            and cur_z == 0.0
+            and cur_z <= 1.4
             and key_pos
             and low[0] != low[1]
             and _keys_adjacent(low[0], low[1], key_pos)
         ):
             if cur_lm is None:
                 cur_lm = lm.mean_log_prob(low)
-            if cur_lm <= -3.50:
+            if cur_z == 0.0 and cur_lm <= -3.50:
                 picked = _pick(
                     {low[1:]},
                     min_z=6.0,
@@ -7335,6 +7340,27 @@ class LanguageDetector:
                 )
                 if picked is not None:
                     kind = "insert"
+            elif cur_z > 0.0 and cur_lm <= -3.30:
+                cand_l4 = _pick(
+                    {low[1:]},
+                    min_z=6.5,
+                    min_gap=1.5,
+                    min_z_over_cur=3.0,
+                    min_dlm=1.50,
+                    allow_compound=False,
+                )
+                if cand_l4 is not None:
+                    best_l4 = cand_l4[0]
+                    dl1_l4: Set[str] = set(cands_swap) | set(cands_rep)
+                    for k4 in range(4):
+                        dl1_l4.add(low[:k4] + low[k4 + 1 :])
+                        for ch4 in alpha:
+                            dl1_l4.add(low[:k4] + ch4 + low[k4 + 1 :])
+                    dl1_l4.discard(low)
+                    dl1_l4.discard(best_l4)
+                    if not any(_single_token_zipf(rv, "en") >= 5.0 for rv in dl1_l4):
+                        picked = cand_l4
+                        kind = "insert"
 
         # 4-char internal adjacent-key fat-finger insertion into ultra-high-frequency 3-char
         # English words:
@@ -11354,11 +11380,16 @@ class LanguageDetector:
         elif a == l1 + l2[0] and b == l2[1:]:
             if (
                 lang == "en"
-                and z1 <= 3.65
-                and lm1 <= -2.10
                 and za >= 5.5
-                and (za - z1) >= 2.8
-                and dlm1 >= 0.40
+                and (
+                    (
+                        z1 <= 3.65
+                        and lm1 <= -2.10
+                        and (za - z1) >= 2.8
+                        and dlm1 >= 0.40
+                    )
+                    or (len(l1) == 1 and l1 not in ("a", "i"))
+                )
             ):
                 override_kinds = ("repeat", "insert")
 
