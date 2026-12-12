@@ -7462,5 +7462,68 @@ class TestDetector(unittest.TestCase):
                 self.assertIsNone(res, f"False positive 2-char swap on {prev} {w1!r} {w2!r}")
 
 
+
+    def test_uneng_swap_trigram_and_numeric_right_context_zero_fp(self) -> None:
+        """Un-English 4-6 char single adjacent swaps (e.g. lowercase acronym 'lsat' -> 'last')
+        resolve via ContextGRU-LM trigram context before time nouns and clean 1-2 digit integers,
+        while protecting real exam/acronym mentions, uppercase/Title-Case, 3-4 digit test scores,
+        and numeric technical phrases."""
+        positives = [
+            (["in"], "the", "lsat", "48", "last 48"),
+            (["in"], "the", "lsat", "48,", "last 48,"),
+            (["over"], "the", "lsat", "10", "last 10"),
+            (["we"], "met", "lsat", "night", "last night"),
+            (["in"], "the", "lsat", "time", "last time"),
+        ]
+        for prev, w0, w1, w2, expected in positives:
+            with self.subTest(pos=(prev, w0, w1, w2)):
+                res = self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0, "us"),
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=prev,
+                )
+                self.assertIsNotNone(res, f"Expected trigram swap fix for {prev} {w0} {w1!r} {w2!r}")
+                assert res is not None
+                self.assertEqual(res[1], 1)
+                self.assertEqual(res[0].to_text, expected)
+
+        negatives = [
+            (["taking"], "the", "lsat", "exam"),
+            (["taking"], "the", "lsat", "in"),
+            (["taking"], "the", "lsat", "next"),
+            (["study", "for"], "the", "lsat", "test"),
+            ([], "my", "lsat", "score"),
+            (["a"], "good", "lsat", "score"),
+            ([], "his", "lsat", "prep"),
+            (["passed"], "the", "lsat", "with"),
+            (["on"], "the", "lsat", "and"),
+            ([], "scored", "lsat", "170"),
+            ([], "my", "lsat", "165"),
+            ([], "with", "lsat", "175"),
+            (["got"], "an", "lsat", "170"),
+            (["on"], "the", "lsat", "170"),
+            (["in"], "the", "LSAT", "48"),
+            (["in"], "the", "Lsat", "48"),
+            (["encode"], "in", "utf", "8"),
+            (["hash"], "with", "sha", "256"),
+            (["in"], "the", "top", "10"),
+            ([], "the", "top", "5"),
+            ([], "over", "http", "2"),
+            ([], "on", "port", "80"),
+        ]
+        for prev, w0, w1, w2 in negatives:
+            with self.subTest(neg=(prev, w0, w1, w2)):
+                res = self.det.suggest_trigram_context_typo(
+                    string_to_keystrokes(w0, "us"),
+                    string_to_keystrokes(w1, "us"),
+                    string_to_keystrokes(w2, "us"),
+                    "us",
+                    prev_context_words=prev,
+                )
+                self.assertIsNone(res, f"False positive trigram fix on {prev} {w0} {w1!r} {w2!r}")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

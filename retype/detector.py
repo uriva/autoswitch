@@ -12697,17 +12697,18 @@ class LanguageDetector:
         w2 = render_keystrokes(cur_keys, layout)
         if not w0 or not w1 or not w2:
             return None
-        if (
-            any(c in NON_PROSE_CHARS for c in w0)
-            or any(c in NON_PROSE_CHARS for c in w1)
-            or any(c in NON_PROSE_CHARS for c in w2)
-        ):
-            return None
-
         c0 = _strip_outer_punct(w0, layout)
         c1 = _strip_outer_punct(w1, layout)
         c2 = _strip_outer_punct(w2, layout)
         if not c0 or not c1 or not c2:
+            return None
+        _w2_num2 = layout == "us" and c2.isascii() and c2.isdigit() and 1 <= len(c2) <= 2
+        if (
+            any(c in NON_PROSE_CHARS for c in w0)
+            or any(c in NON_PROSE_CHARS for c in w1)
+            or (not _w2_num2 and any(c in NON_PROSE_CHARS for c in w2))
+            or (_w2_num2 and any(c in NON_PROSE_CHARS and not c.isdigit() for c in w2))
+        ):
             return None
 
         if layout == "il":
@@ -13315,17 +13316,20 @@ class LanguageDetector:
 
         # Pillar 2 (Mode B): Generalized Neural Context LM trigram disambiguation for English
         # real-word single swaps & adjacent grazes ('how ware you' -> 'how are you',
-        # 'i want top go' -> 'i want to go', 'going ot the' -> 'going to the', etc.).
+        # 'i want top go' -> 'i want to go', 'in the lsat 48' -> 'in the last 48').
+        # Accepts either a lowercase English next word or a clean 1-2 digit integer duration/count
+        # (protects 3-4 digit test scores, years, ports, hash lengths like 'lsat 170', 'sha 256').
+        _tri_alpha_next = c2.islower() and _is_clean_script_token(l2, "en")
+        _tri_num2_next = c2.isascii() and c2.isdigit() and 1 <= len(c2) <= 2
         if (
             "us" in self._ctx_resolvers
             and c1.islower()
-            and c2.islower()
+            and (_tri_alpha_next or _tri_num2_next)
             and w1 == c1
             and w2.startswith(c2)
             and not w0.endswith((".", "!", "?", ";", ":", ","))
             and _is_clean_script_token(l0, "en")
             and _is_clean_script_token(l1, "en")
-            and _is_clean_script_token(l2, "en")
             and w0.lower() not in self.ignore_words
             and l0 not in self.ignore_words
             and w1 not in self.ignore_words
@@ -13336,7 +13340,7 @@ class LanguageDetector:
                 w.lower() for w in prev_context_words if w and _is_clean_script_token(w.lower(), "en")
             ][-3:] + [l0]
             en_tri = self._ctx_resolvers["us"].resolve_trigram(ctx_prev_en_t, l1, l2)
-            if en_tri is None and len(l1) == 2:
+            if en_tri is None and _tri_alpha_next and len(l1) == 2:
                 en_tri = self._ctx_resolvers["us"].resolve_short_sub_trigram(ctx_prev_en_t, l1, l2)
             if en_tri is not None and en_tri.target != l1 and en_tri.target not in self.ignore_words:
                 k_tri_en = string_to_keystrokes(en_tri.target, layout)
