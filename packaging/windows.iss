@@ -1,6 +1,6 @@
 ; Inno Setup script for Retype (per-user install, no UAC admin prompt required)
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.1"
+  #define MyAppVersion "0.2.2"
 #endif
 
 #define MyAppName "Retype"
