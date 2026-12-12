@@ -7524,6 +7524,93 @@ class TestDetector(unittest.TestCase):
                 )
                 self.assertIsNone(res, f"False positive trigram fix on {prev} {w0} {w1!r} {w2!r}")
 
+    def test_adjacent_semicolon_to_l_substitution_zero_fp(self) -> None:
+        """Adjacent-key ';' typed in place of 'l' on US QWERTY fixes both leading
+        (';ook' -> 'look', ";et's" -> "let's", ';ocal' -> 'local', ';ittle' -> 'little')
+        and mid-word ('p;ease' -> 'please', 'a;ready' -> 'already', 'rea;ly' -> 'really',
+        "we';l" -> "we'll") slips while protecting code, comments, emoticons, real-word
+        remainders, two-word semicolon joins, and trailing/repeated semicolons."""
+        positives = [
+            (";et's", "let's"),
+            (";et's,", "let's,"),
+            ("(;et's", "(let's"),
+            (";ook", "look"),
+            (";ittle", "little"),
+            (";ocal", "local"),
+            (";ater", "later"),
+            (";evel", "level"),
+            (";ikely", "likely"),
+            (";ooking", "looking"),
+            (";imit", "limit"),
+            (";aunch", "launch"),
+            (";ength", "length"),
+            ("p;ease", "please"),
+            ("P;ease", "Please"),
+            ("a;ready", "already"),
+            ("A;ready", "Already"),
+            ("a;ways", "always"),
+            ("rea;ly", "really"),
+            ("probab;y", "probably"),
+            ("bui;d", "build"),
+            ("cou;d", "could"),
+            ("wou;d", "would"),
+            ("shou;d", "should"),
+            ("examp;e", "example"),
+            ("resu;ts", "results"),
+            ("prob;em", "problem"),
+            ("we';l", "we'll"),
+            ("you';l", "you'll"),
+            ("they';l", "they'll"),
+        ]
+        for typed, expected in positives:
+            with self.subTest(pos=typed):
+                ks = string_to_keystrokes(typed, "us")
+                res = self.det.suggest_minor_typo(ks, "us")
+                self.assertIsNotNone(res, f"Expected ';->l' fix for {typed!r}")
+                assert res is not None
+                self.assertEqual(res.to_text, expected)
+
+        # Existing stray-insert ';' rules continue to delete grazed ';' next to l/p/o/'
+        for typed, expected in [
+            ("l;ike", "like"),
+            ("reall;y", "really"),
+            ("let;'s", "let's"),
+            ("p;ay", "pay"),
+            ("fi;le", "file"),
+            ("do;ne", "done"),
+            ("fi;led", "filed"),
+            ("sp;it", "spit"),
+        ]:
+            with self.subTest(stray_insert=typed):
+                ks = string_to_keystrokes(typed, "us")
+                res = self.det.suggest_minor_typo(ks, "us")
+                self.assertIsNotNone(res)
+                assert res is not None
+                self.assertEqual(res.kind, "insert")
+                self.assertEqual(res.to_text, expected)
+
+        # Zero-FP negatives: comments, real-word remainders, code, emoticons, trailing/multi ';'
+        negatives = [
+            ";end", ";else", ";and", ";all", ";ink", ";ate", ";earn", ";east",
+            ";ast", ";ord", ";oop", ";aws", ";oss", ";et", ";ib", ";og",
+            ";ive", ";ist", ";ike", ";abel", ";uke", ";eft", ";comment", ";todo",
+            ";let", ";loop", ";list", ";load", ";local", ";log", ";Let's",
+            ";Et's", ";ET'S", ";LOCAL", ";;et's", ";et's;", ";)", ";-)", ";p",
+            ";d", ":et's", "well;", "return;", "let's;", "foo;",
+            "foo;bar", "out;put", "a;b", "o;d",
+            "c;i", "f;y", "if;fi", "go;to", "is;and", "we;come", "know;edge",
+            "re;ease", "ta;king", "wa;king", "wor;d",
+            "he;lo", "co;or", "po;ice", "so;id", "be;ow", "go;den",
+            "a;so", "fi;e", "wi;l", "on;y", "he;p", "we;l",
+            "P;EASE", "A;READY", "p;Ease", "a;Ready", "foo;bar;baz",
+        ]
+        for typed in negatives:
+            with self.subTest(neg=typed):
+                ks = string_to_keystrokes(typed, "us")
+                if ks:
+                    res = self.det.suggest_minor_typo(ks, "us")
+                    self.assertIsNone(res, f"False positive ';->l' fix on {typed!r}: {res}")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
