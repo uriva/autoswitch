@@ -799,7 +799,33 @@ class ContextTypoResolver:
             and left_gain >= 9.0
             and right_gain >= 2.5
         )
-        if not (ok_real or ok_webnoise or ok_strong_swap or ok_webnoise_echo):
+        # Un-English 4-6 char single adjacent-swap gate (e.g. lowercase acronym 'lsat' with
+        # illegal 'ls-' onset, cur_lm <= -3.20 -> 'last' before time/duration phrases like
+        # 'in the lsat 48', 'we met lsat night', 'the lsat time'): requires strong orthographic
+        # jump plus independent left & right ContextGRU-LM confirmation so real exam mentions
+        # ('taking the lsat exam', 'my lsat score', 'his lsat prep', 'scored lsat 170') stay untouched.
+        ok_uneng_swap = False
+        if (
+            best_is_std
+            and self.layout == "us"
+            and 4 <= len(typed) <= 6
+            and 0.0 < zw <= 2.8
+            and best_z >= 5.5
+            and (best_z - zw) >= 3.0
+            and best_al.dl_ops == 1
+            and (best_al.swap_xhand + best_al.swap_shand) == 1
+            and lp_left_best >= -8.5
+            and left_gain >= 7.5
+            and right_gain >= 3.0
+            and best_gain >= 11.0
+            and margin >= 3.0
+        ):
+            cur_lm_usw = self.typo_engine.char_lm.mean_log_prob(typed)
+            if cur_lm_usw <= -3.20 and (
+                self.typo_engine.char_lm.mean_log_prob(best_w) - cur_lm_usw
+            ) >= 1.0:
+                ok_uneng_swap = True
+        if not (ok_real or ok_webnoise or ok_strong_swap or ok_webnoise_echo or ok_uneng_swap):
             return None
         return ContextSuggestion(best_w, best_z, best_lp, best_gain, margin, best_cost, "trigram")
 
