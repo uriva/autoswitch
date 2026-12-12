@@ -5610,6 +5610,67 @@ class LanguageDetector:
                         if dlm_r7 >= 0.20:
                             picked = (bc_r7, bz_r7, dlm_r7)
                             kind = "repeat"
+            if (
+                picked is None
+                and not is_title
+                and len(low) == 7
+                and cur_lm <= -2.90
+                and _compound_zipf(low, "en") < 3.0
+                and _target_compound7_zipf(low, "en") < 3.0
+            ):
+                # 7-char lowercase OOV single adjacent-swap into an attested 7-char (3+4 or 4+3)
+                # English compound (e.g. 'drywlal'/'dryawll' -> 'drywall', 'airdorp' -> 'airdrop',
+                # 'subtsak' -> 'subtask', 'ovrefit' -> 'overfit', 'keyohle' -> 'keyhole').
+                # Requires attested target (z >= 1.0), strong compound score (c7 >= 4.0),
+                # clean LM improvement (best_lm >= -2.90, Δlm >= +0.50), no competing real-word
+                # swap (z >= 2.5) or 1-edit deletion/adjacent-sub/omission rival (z >= 3.5),
+                # and not a deep prefix of a real English word. Verified 0 hits across all 44,724
+                # 7-char wordfreq EN words (even ignoring cur_z), stdlib, /usr/include, and PATH.
+                swap7_scored = [
+                    (cz, c)
+                    for c in cands_swap
+                    if _single_token_zipf(c, "en") >= 1.0
+                    for cz in (_target_compound7_zipf(c, "en"),)
+                    if cz >= 4.0
+                ]
+                if swap7_scored:
+                    swap7_scored.sort(reverse=True)
+                    bz_s7, bc_s7 = swap7_scored[0]
+                    if (
+                        (len(swap7_scored) == 1 or (bz_s7 - swap7_scored[1][0]) >= 1.0)
+                        and not any(
+                            _single_token_zipf(c, "en") >= 2.5
+                            for c in cands_swap
+                            if c != bc_s7
+                        )
+                    ):
+                        has_dl1_rival_s7 = any(
+                            _single_token_zipf(rv, "en") >= 3.5 for rv in cands_omit
+                        )
+                        if not has_dl1_rival_s7:
+                            for j_s7 in range(7):
+                                if _single_token_zipf(low[:j_s7] + low[j_s7 + 1 :], "en") >= 3.5:
+                                    has_dl1_rival_s7 = True
+                                    break
+                                for adj_s7 in _US_ADJ_KEYS.get(low[j_s7], ()):
+                                    if (
+                                        _single_token_zipf(
+                                            low[:j_s7] + adj_s7 + low[j_s7 + 1 :], "en"
+                                        )
+                                        >= 3.5
+                                    ):
+                                        has_dl1_rival_s7 = True
+                                        break
+                                if has_dl1_rival_s7:
+                                    break
+                        if not has_dl1_rival_s7:
+                            blm_s7 = lm.mean_log_prob(bc_s7)
+                            dlm_s7 = blm_s7 - cur_lm
+                            if blm_s7 >= -2.90 and dlm_s7 >= 0.50:
+                                low_ks_s7 = string_to_keystrokes(low, "us")
+                                if low_ks_s7 and not self.is_deep_prefix(low_ks_s7, "us"):
+                                    picked = (bc_s7, bz_s7, dlm_s7)
+                                    kind = "swap"
         elif (
             layout == "us"
             and cur_z == 0.0
